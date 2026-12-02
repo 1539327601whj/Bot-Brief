@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 import time
 from datetime import datetime
@@ -31,7 +32,10 @@ from warehouse.schema import SchemaMismatch, assert_schema, check_schema
 from warehouse.sync import SyncOutcome, combine
 from warehouse.sync.events import sync_events
 from warehouse.sync.etf_catalog import sync_etf_catalog
-from warehouse.sync.financials import sync_stock_financials
+from warehouse.sync.financials import (
+    DEFAULT_ETF_EARNINGS_LIMIT,
+    sync_etf_constituent_earnings,
+)
 from warehouse.sync.index_profile import sync_index_detail
 from warehouse.sync.industry import sync_industry_boards
 from warehouse.sync.instruments import load_index_pool, pool_rows, upsert_instruments
@@ -145,41 +149,21 @@ def _run_news_refresh(clients: Clients) -> SyncOutcome:
     return combine("NEWS_REFRESH", parts)
 
 
+def _etf_earnings_limit() -> int:
+    raw = (os.environ.get("WAREHOUSE_ETF_EARNINGS_LIMIT") or "").strip()
+    if not raw:
+        return DEFAULT_ETF_EARNINGS_LIMIT
+    try:
+        return max(1, min(int(raw), 100))
+    except ValueError:
+        logger.warning("WAREHOUSE_ETF_EARNINGS_LIMIT=%r 非法，回退默认 %s", raw, DEFAULT_ETF_EARNINGS_LIMIT)
+        return DEFAULT_ETF_EARNINGS_LIMIT
+
+
 def _run_etf_earnings(clients: Clients) -> SyncOutcome:
-    today = now_beijing().date()
-    rows = clients.db.query_all(
-        """
-        WITH latest AS (
-            SELECT index_code, MAX(as_of) AS as_of FROM md_index_constituent
-            WHERE as_of BETWEEN DATE_SUB(%s, INTERVAL 6 MONTH) AND %s AND weight > 0
-            GROUP BY index_code
-        ), eligible AS (
-            SELECT c.stock_code, SUM(c.weight) AS tracked_weight
-            FROM md_index_constituent c JOIN latest l
-              ON c.index_code = l.index_code AND c.as_of = l.as_of
-            WHERE c.weight > 0 AND c.stock_code REGEXP '^(00|30|60|68)[0-9]{4}$'
-            GROUP BY c.stock_code
-        )
-        SELECT e.stock_code FROM eligible e
-        WHERE NOT EXISTS (
-            SELECT 1 FROM md_financial_report f WHERE f.stock_code = e.stock_code
-              AND f.fetched_at >= DATE_SUB(%s, INTERVAL 30 DAY)
-              AND f.report_date >= DATE_SUB(%s, INTERVAL 9 MONTH)
-              AND f.revenue_yoy IS NOT NULL AND f.net_profit_yoy IS NOT NULL
-              AND f.net_profit IS NOT NULL AND COALESCE(f.available_from, f.announce_date) <= %s
-        )
-        ORDER BY e.tracked_weight DESC, e.stock_code
-        LIMIT 8
-        """,
-        (today, today, today, today, today),
+    return sync_etf_constituent_earnings(
+        clients.db, clients.eastmoney, limit=_etf_earnings_limit(), today=now_beijing().date()
     )
-    if not rows:
-        return SyncOutcome("EMPTY", detail={"reason": "暂无待补齐的 A 股指数成分股财报"})
-    parts: dict[str, SyncOutcome] = {}
-    for row in rows:
-        code = row["stock_code"]
-        parts[code] = sync_stock_financials(clients.db, clients.eastmoney, code)
-    return combine("DAILY_ETF_EARNINGS", parts)
 
 
 def _run_etf_news(clients: Clients) -> SyncOutcome:
@@ -313,6 +297,13 @@ def _schedule(clients: Clients, now: datetime) -> None:
         logger.exception("每日任务入队失败")
 
 
+def _schedule_bucket(config: Config, now: datetime) -> tuple:
+    in_batch = now.hour >= config.batch_start_hour
+    in_industry = (now.hour, now.minute) >= (config.industry_start_hour, config.industry_start_minute)
+    news_hour = now.hour if config.news_refresh_enabled else -1
+    return (now.date(), in_batch, in_industry, news_hour)
+
+
 def _yield_to_interactive(clients: Clients) -> None:
     """批量任务之间给交互链路让路：最近 30 秒用户查询过，就缓一秒。"""
     try:
@@ -324,10 +315,31 @@ def _yield_to_interactive(clients: Clients) -> None:
 
 def run_loop(clients: Clients, *, drain: bool = False, max_jobs: int | None = None) -> int:
     processed = 0
+    last_schedule_bucket = None
+    last_reclaim_at = 0.0
     while True:
         now = now_beijing()
-        _schedule(clients, now)
-        job = jobs.claim_next(clients.db)
+        bucket = _schedule_bucket(clients.config, now)
+        if bucket != last_schedule_bucket:
+            _schedule(clients, now)
+            last_schedule_bucket = bucket
+        mono = time.monotonic()
+        if mono - last_reclaim_at >= 300.0:
+            try:
+                reclaimed = jobs.reclaim_stale_running(clients.db)
+                if reclaimed:
+                    logger.warning("回收了 %s 条超时 RUNNING 任务", reclaimed)
+            except Exception:  # noqa: BLE001 - 回收失败不阻断主循环
+                logger.exception("回收超时 RUNNING 任务失败")
+            last_reclaim_at = mono
+        try:
+            job = jobs.claim_next(clients.db)
+        except Exception:  # noqa: BLE001 - DB 瞬断不应直接杀掉 worker
+            logger.exception("领取同步任务失败，稍后重试")
+            if drain or max_jobs is not None:
+                return 1
+            time.sleep(max(clients.config.job_poll_seconds, 5.0))
+            continue
         if job is None:
             if drain or max_jobs is not None:
                 return 0
@@ -357,31 +369,37 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     clients = build_clients(config)
-
     try:
-        report = check_schema(clients.db) if args.check_schema else assert_schema(clients.db)
-    except SchemaMismatch as exc:
-        logger.error("%s", exc)
-        return 2
-    except Exception as exc:  # noqa: BLE001 - DB 不可达
-        logger.error("schema 自检无法完成: %s", exc)
-        return 2
+        try:
+            report = check_schema(clients.db) if args.check_schema else assert_schema(clients.db)
+        except SchemaMismatch as exc:
+            logger.error("%s", exc)
+            return 2
+        except Exception as exc:  # noqa: BLE001 - DB 不可达
+            logger.error("schema 自检无法完成: %s", exc)
+            return 2
 
-    if args.check_schema:
-        logger.info("schema ok tables=%s database=%s", report.checked_tables, report.database)
-        return 0
+        if args.check_schema:
+            logger.info("schema ok tables=%s database=%s", report.checked_tables, report.database)
+            return 0
 
-    if args.once:
-        return run_loop(clients, max_jobs=1)
-    if args.drain:
-        return run_loop(clients, drain=True)
+        if args.once:
+            return run_loop(clients, max_jobs=1)
+        if args.drain:
+            return run_loop(clients, drain=True)
 
-    logger.info("warehouse worker started (batch start %02d:00)", config.batch_start_hour)
-    try:
-        return run_loop(clients)
-    except KeyboardInterrupt:
-        logger.info("worker stopped")
-        return 0
+        logger.info("warehouse worker started (batch start %02d:00)", config.batch_start_hour)
+        try:
+            return run_loop(clients)
+        except KeyboardInterrupt:
+            logger.info("worker stopped")
+            return 0
+    finally:
+        try:
+            clients.http.session.close()
+        except Exception:  # noqa: BLE001
+            pass
+        clients.db.close()
 
 
 if __name__ == "__main__":

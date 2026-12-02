@@ -33,7 +33,13 @@ export default function Admin() {
     }
     setLoading(true)
     api.get('/admin/invite-codes')
-      .then(res => setCodes(res.data?.data || []))
+      .then(res => {
+        if (res.data?.code === 200) {
+          setCodes(res.data?.data || [])
+        } else {
+          setMsg('❌ 加载失败：' + (res.data?.message || ''))
+        }
+      })
       .catch(err => {
         if (err?.response?.status !== 401) setMsg('❌ 加载失败：' + (err?.response?.data?.message || ''))
       })
@@ -48,6 +54,10 @@ export default function Admin() {
     setMsg('')
     try {
       const res = await api.post(`/admin/invite-codes?count=${count}`)
+      if (res.data?.code !== 200) {
+        setMsg('❌ 生成失败：' + (res.data?.message || '请稍后重试'))
+        return
+      }
       const newCodes: InviteCode[] = res.data?.data || []
       setMsg(`✅ 已生成 ${newCodes.length} 个邀请码：${newCodes.map(c => c.code).join(' / ')}`)
       load()

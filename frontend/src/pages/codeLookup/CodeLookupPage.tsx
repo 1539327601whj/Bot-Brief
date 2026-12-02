@@ -77,23 +77,29 @@ export default function CodeLookupPage() {
     const q = input.trim()
     if (q.length < 2 || codeReady) {
       setSuggestions([])
+      setSearching(false)
       return
     }
     const token = ++searchSeq.current
+    const controller = new AbortController()
     setSearching(true)
     const timer = window.setTimeout(async () => {
       try {
-        const res = await api.get('/code-lookup/v2/search', { params: { q } })
-        if (token !== searchSeq.current) return
+        const res = await api.get('/code-lookup/v2/search', { params: { q }, signal: controller.signal })
+        if (token !== searchSeq.current || controller.signal.aborted) return
         const data = res.data?.code === 200 ? (res.data.data as SearchHit[]) : []
         setSuggestions(Array.isArray(data) ? data.slice(0, 8) : [])
       } catch {
-        if (token === searchSeq.current) setSuggestions([])
+        if (token === searchSeq.current && !controller.signal.aborted) setSuggestions([])
       } finally {
         if (token === searchSeq.current) setSearching(false)
       }
     }, 250)
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+      setSearching(false)
+    }
   }, [input, codeReady])
 
   const submit = useCallback((raw?: string) => {
@@ -153,7 +159,7 @@ export default function CodeLookupPage() {
             value={input}
             onChange={event => setInput(event.target.value)}
             onKeyDown={event => {
-              if (event.key !== 'Enter' || coreLoading) return
+              if (event.nativeEvent.isComposing || event.key !== 'Enter' || coreLoading) return
               if (codeReady) { submit(); return }
               if (suggestions.length > 0) submit(suggestions[0].code)
             }}

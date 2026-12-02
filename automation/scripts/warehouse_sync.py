@@ -42,6 +42,12 @@ from warehouse.rate_limit import RateLimited, SourceCooling  # noqa: E402
 from warehouse.schema import SchemaMismatch, check_schema  # noqa: E402
 from warehouse.sync import SyncOutcome, combine  # noqa: E402
 from warehouse.sync.etf_catalog import sync_etf_catalog  # noqa: E402
+from warehouse.sync.financials import (  # noqa: E402
+    DEFAULT_ETF_EARNINGS_LIMIT,
+    DEFAULT_STOCK_FUNDAMENTALS_LIMIT,
+    sync_etf_constituent_earnings,
+    sync_top_stock_fundamentals,
+)
 from warehouse.sync.index_profile import sync_index_detail  # noqa: E402
 from warehouse.sync.industry import sync_industry_boards  # noqa: E402
 from warehouse.sync.instruments import (  # noqa: E402
@@ -162,6 +168,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="只补 ETF 目录（搜索用），不取行情不取估值")
     parser.add_argument("--stock-catalog", action="store_true",
                         help="只补 A 股目录（搜索用），不取行情不取估值")
+    parser.add_argument("--etf-earnings", action="store_true",
+                        help="按权重补齐一批缺失近期可比财报的 A 股指数成分股")
+    parser.add_argument("--earnings-limit", type=int, default=DEFAULT_ETF_EARNINGS_LIMIT,
+                        help=f"--etf-earnings 本批最多抓多少只成分股（默认 {DEFAULT_ETF_EARNINGS_LIMIT}）")
+    parser.add_argument("--etf-prices", action="store_true",
+                        help="批量同步指数池内所有代表 ETF 的长历史前复权日线进 md_price_daily")
+    parser.add_argument("--stock-fundamentals", action="store_true",
+                        help="按最新快照市值优先补齐一批高关注个股的多期财报与同源 PE 历史")
+    parser.add_argument("--fundamentals-limit", type=int, default=DEFAULT_STOCK_FUNDAMENTALS_LIMIT,
+                        help=f"--stock-fundamentals 本批最多补多少只个股（默认 {DEFAULT_STOCK_FUNDAMENTALS_LIMIT}）")
     parser.add_argument("--check-schema", action="store_true", help="只做 schema 自检")
     parser.add_argument("--proxy", action="store_true", help="信任系统代理（默认 False）")
     parser.add_argument("--json", action="store_true", help="只输出 JSON 摘要")
@@ -193,7 +209,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not any([args.index is not None, args.etf is not None, args.stock,
-                args.daily, args.etf_catalog, args.stock_catalog]):
+                args.daily, args.etf_catalog, args.stock_catalog,
+                args.etf_earnings, args.etf_prices, args.stock_fundamentals]):
         parser.print_help()
         return 1
 
@@ -244,6 +261,39 @@ def main(argv: list[str] | None = None) -> int:
         results["stockCatalog"] = _run(
             "A 股目录", lambda: sync_stock_catalog(clients.db, clients.eastmoney)
         ).as_dict()
+
+    if args.etf_earnings:
+        results["etfEarnings"] = _run(
+            "ETF 成分股财报补齐",
+            lambda: sync_etf_constituent_earnings(
+                clients.db, clients.eastmoney, limit=args.earnings_limit
+            ),
+        ).as_dict()
+
+    if args.stock_fundamentals:
+        results["stockFundamentals"] = _run(
+            "个股多期财报与PE历史补齐",
+            lambda: sync_top_stock_fundamentals(
+                clients.db, clients.eastmoney, limit=args.fundamentals_limit
+            ),
+        ).as_dict()
+
+    if args.etf_prices:
+        price_parts = {}
+        for entry in pool:
+            etf_code = str(entry.get("etfCode") or "").upper()
+            if not etf_code:
+                continue
+            price_parts[etf_code] = _run(
+                f"{etf_code} ETF长日线",
+                lambda etf_code=etf_code: sync_price_series(
+                    clients.db, clients.eastmoney, clients.tencent,
+                    instrument_code=asset_instrument_code("ETF", etf_code),
+                    asset_type="ETF", raw_code=etf_code,
+                    market=guess_market(etf_code, "ETF"),
+                ),
+            )
+        results["etfPrices"] = combine("ETF_POOL_PRICES", price_parts).as_dict()
 
     if args.index is not None:
         wanted = args.index or [str(entry.get("indexCode")) for entry in pool]

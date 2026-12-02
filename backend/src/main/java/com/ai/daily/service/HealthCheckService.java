@@ -34,7 +34,9 @@ public class HealthCheckService {
     public Map<String, Object> snapshot() {
         Map<String, Object> checks = new LinkedHashMap<>();
         boolean database = pingDatabase();
-        boolean jwt = jwtSecret != null && jwtSecret.getBytes(java.nio.charset.StandardCharsets.UTF_8).length >= 32;
+        boolean jwt = jwtSecret != null
+                && !com.ai.daily.security.JwtService.DEFAULT_DEV_SECRET.equals(jwtSecret)
+                && jwtSecret.getBytes(java.nio.charset.StandardCharsets.UTF_8).length >= 32;
         boolean ingest = ingestToken != null && !ingestToken.isBlank();
         boolean mail = mailHost != null && !mailHost.isBlank() && mailUsername != null && !mailUsername.isBlank();
         boolean encryption = pushChannelCrypto != null && pushChannelCrypto.isAvailable();

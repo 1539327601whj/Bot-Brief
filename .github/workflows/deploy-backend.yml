@@ -38,6 +38,7 @@ jobs:
           archive="backend-source-${short_sha}.tar.gz"
           tar -czf "$RUNNER_TEMP/$archive" \
             backend/pom.xml \
+            backend/settings.xml \
             backend/src \
             backend/Dockerfile \
             backend/.dockerignore \
@@ -45,8 +46,10 @@ jobs:
             automation/.dockerignore \
             automation/requirements.txt \
             automation/poll_loop.py \
-            automation/scripts/logging_setup.py \
-            automation/scripts/daily_report.py \
+            automation/warehouse_worker.py \
+            automation/warehouse \
+            automation/agents \
+            automation/scripts \
             docker-compose.yml
           (cd "$RUNNER_TEMP" && sha256sum "$archive" > "$archive.sha256")
           echo "archive=$archive" >> "$GITHUB_OUTPUT"

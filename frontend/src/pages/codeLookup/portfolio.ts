@@ -5,6 +5,7 @@ export const GROUPS = [
   { key: 'chinext', label: '创业板' },
   { key: 'csi300', label: '沪深 300' },
   { key: 'dividend', label: '红利' },
+  { key: 'overseas', label: '海外（纳指/标普）' },
   { key: 'gold', label: '黄金' },
 ] as const
 export type AssetGroup = typeof GROUPS[number]['key']
@@ -22,6 +23,7 @@ export const emptyPortfolio: Portfolio = {
     chinext: { weight: 0, floor: 1, benchmark: '' },
     csi300: { weight: 0, floor: 1, benchmark: '510300' },
     dividend: { weight: 0, floor: 1, benchmark: '' },
+    overseas: { weight: 0, floor: 1, benchmark: '513100' },
     gold: { weight: 0, floor: 1, benchmark: '' },
   },
   holdings: [],
@@ -31,9 +33,24 @@ export function readPortfolio(key: string): Portfolio {
   try {
     const raw = localStorage.getItem(key)
     if (raw) {
-      const value: Portfolio = JSON.parse(raw)
-      if (value.capital >= 0 && Array.isArray(value.holdings)
-        && GROUPS.every(({ key: group }) => value.allocations?.[group])) return value
+      const value = JSON.parse(raw) as Partial<Portfolio>
+      if (typeof value.capital === 'number' && value.capital >= 0 && Array.isArray(value.holdings)
+        && value.allocations && typeof value.allocations === 'object') {
+        const merged = { ...emptyPortfolio.allocations }
+        const existingBenchmarks = new Set(
+          Object.values(value.allocations)
+            .map(a => a?.benchmark?.trim())
+            .filter((b): b is string => !!b),
+        )
+        for (const { key: group } of GROUPS) {
+          if (value.allocations[group]) {
+            merged[group] = value.allocations[group]
+          } else if (existingBenchmarks.has(merged[group].benchmark)) {
+            merged[group] = { ...merged[group], benchmark: '' }
+          }
+        }
+        return { capital: value.capital, allocations: merged, holdings: value.holdings }
+      }
     }
   } catch {
     // Storage can be unavailable or contain an older record.
@@ -97,6 +114,11 @@ export function suggestedEntry(core: CoreView, group: AssetGroup, hasFloor: bool
     if (!isGoldFund(core) || core.etfResearch?.gold?.lowPrice !== true) {
       return { tranches: 0, reason: '等待确认黄金 ETF 进入低位区间' }
     }
+  } else if (group === 'overseas') {
+    const lowEnough = action === 'BUILD_GRADUALLY' || research?.lowPrice === true
+    if (!lowEnough || core.decision?.longTerm?.key === 'DOWN') {
+      return { tranches: 0, reason: '海外 ETF 需低位或进场时机确认且非长期下行；日常定投请优先核对场内溢价与场外联接' }
+    }
   } else {
     if (research?.lowPrice !== true || !research.candidate || action !== 'BUILD_GRADUALLY') {
       return { tranches: 0, reason: '需要低位、底层盈利支撑和进场时机同时确认' }
@@ -110,14 +132,26 @@ export function suggestedEntry(core: CoreView, group: AssetGroup, hasFloor: bool
     && volume?.volumeVsPrevious20 != null && volume.volumeVsPrevious20 > 1
     && volume.closeChange != null && volume.closeChange > 0
     && core.decision?.longTerm?.key === 'UP'
-  return { tranches: confirmation ? 2 : 1, reason: confirmation
+  const overseasSuffix = group === 'overseas' ? '（QDII 场内若溢价偏高，优先考虑场外联接基金定投）' : ''
+  return { tranches: confirmation ? 2 : 1, reason: (confirmation
     ? '已有底仓，长短期趋势得到放量收涨的支持'
-    : '价格已在低位，短期出现企稳信号，可评估分批进场' }
+    : '价格已在低位，短期出现企稳信号，可评估分批进场') + overseasSuffix }
 }
 
 export function isGoldFund(core: CoreView) {
   return core.etfResearch?.gold != null
     || (/黄金|上海金/.test(core.name ?? '') && !/黄金股|黄金产业|金矿/.test(core.name ?? ''))
+}
+
+export function inferAssetGroup(core: CoreView): AssetGroup | undefined {
+  if (isGoldFund(core)) return 'gold'
+  const text = `${core.name ?? ''} ${core.trackingIndexCode ?? ''}`
+  if (/纳指|纳斯达克|标普|恒生|中概|德国|DAX|NDX|SP500|HSTECH|MSCI中国|香港/.test(text)) return 'overseas'
+  if (/红利|低波/.test(text)) return 'dividend'
+  if (/沪深300|000300/.test(text)) return 'csi300'
+  if (/创业板|399006/.test(text)) return 'chinext'
+  if (/科技|半导体|芯片|人工智能|科创|5G|信息|新能源车/.test(text)) return 'technology'
+  return undefined
 }
 
 export function closedPrices(points: PricePoint[], now = new Date()) {

@@ -17,6 +17,10 @@ from warehouse.sources.news import SOURCE_NEWS  # noqa: E402
 from warehouse.sync import SyncOutcome  # noqa: E402
 from warehouse.sync.events import sync_events  # noqa: E402
 from warehouse.sync.etf_catalog import etf_rows, sync_etf_catalog  # noqa: E402
+from warehouse.sync.financials import (  # noqa: E402
+    sync_etf_constituent_earnings,
+    sync_top_stock_fundamentals,
+)
 from warehouse.sync.index_profile import sync_csindex_detail  # noqa: E402
 from warehouse.sync.instruments import (  # noqa: E402
     _pool_items,
@@ -475,6 +479,98 @@ class IndexProfileRateLimitTest(unittest.TestCase):
             sync_csindex_detail(
                 FakeDb(), self.LimitedCsindex(), "SZ399975", "399975",
             )
+
+
+class EtfConstituentEarningsSyncTest(unittest.TestCase):
+    class FakeEast:
+        def __init__(self):
+            self.called = []
+
+        def fetch_financial_reports(self, code):
+            self.called.append(code)
+            return ([{
+                "report_date": date(2026, 9, 30),
+                "report_type": "Q3",
+                "announce_date": date(2026, 10, 28),
+                "available_from": date(2026, 10, 28),
+                "revenue": 100.0,
+                "revenue_yoy": 12.0,
+                "net_profit": 20.0,
+                "net_profit_yoy": 15.0,
+            }], [])
+
+    def test_syncs_missing_constituents_with_clamped_limit(self):
+        db = FakeDb(query_results=[[{"stock_code": "600519"}, {"stock_code": "300750"}]])
+        east = self.FakeEast()
+
+        outcome = sync_etf_constituent_earnings(db, east, limit=15, today=date(2026, 12, 2))
+
+        self.assertEqual(outcome.status, "OK")
+        self.assertEqual(east.called, ["600519", "300750"])
+        self.assertEqual(outcome.rows, 2)
+
+    def test_empty_pending_list_skips_fetch(self):
+        db = FakeDb(query_results=[[]])
+        east = self.FakeEast()
+
+        outcome = sync_etf_constituent_earnings(db, east, limit=15, today=date(2026, 12, 2))
+
+        self.assertEqual(outcome.status, "EMPTY")
+        self.assertEqual(east.called, [])
+
+
+class TopStockFundamentalsSyncTest(unittest.TestCase):
+    class FakeEast:
+        def __init__(self, fail_valuation_on=None):
+            self.fin_called = []
+            self.val_called = []
+            self.fail_valuation_on = fail_valuation_on
+
+        def fetch_financial_reports(self, code):
+            self.fin_called.append(code)
+            return ([{
+                "report_date": date(2025, 12, 31),
+                "report_type": "ANNUAL",
+                "announce_date": date(2026, 4, 15),
+                "available_from": date(2026, 4, 15),
+                "revenue": 1200.0,
+                "revenue_yoy": 14.0,
+                "net_profit": 210.0,
+                "net_profit_yoy": 18.0,
+                "ocf": 240.0,
+            }], [])
+
+        def fetch_valuation_history(self, code):
+            self.val_called.append(code)
+            if self.fail_valuation_on == code:
+                raise RateLimited("eastmoney-valuation")
+            return [{
+                "trade_date": date(2026, 12, 1),
+                "pe_ttm": 15.6,
+                "pb_mrq": 2.4,
+                "close_price": 45.2,
+            }]
+
+    def test_syncs_financials_and_valuations_for_pending_top_stocks(self):
+        db = FakeDb(query_results=[[{"stock_code": "600519"}, {"stock_code": "300750"}]])
+        east = self.FakeEast()
+
+        outcome = sync_top_stock_fundamentals(db, east, limit=10, today=date(2026, 12, 2))
+
+        self.assertEqual(outcome.status, "OK")
+        self.assertEqual(east.fin_called, ["600519", "300750"])
+        self.assertEqual(east.val_called, ["600519", "300750"])
+        self.assertEqual(outcome.rows, 4)
+
+    def test_propagates_rate_limit_immediately_without_continuing(self):
+        db = FakeDb(query_results=[[{"stock_code": "600519"}, {"stock_code": "300750"}]])
+        east = self.FakeEast(fail_valuation_on="600519")
+
+        with self.assertRaises(RateLimited):
+            sync_top_stock_fundamentals(db, east, limit=10, today=date(2026, 12, 2))
+
+        self.assertEqual(east.fin_called, ["600519"])
+        self.assertEqual(east.val_called, ["600519"])
 
 
 if __name__ == "__main__":

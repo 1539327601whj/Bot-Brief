@@ -62,6 +62,10 @@ export default function History() {
   }, [rangeStart, rangeEnd])
   const [keyword, setKeyword] = useState(debouncedKeyword)
 
+  useEffect(() => {
+    setKeyword(debouncedKeyword)
+  }, [debouncedKeyword])
+
   const updateParams = useCallback((patch: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams)
     Object.entries(patch).forEach(([key, value]) => {

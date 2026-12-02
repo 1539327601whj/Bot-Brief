@@ -83,7 +83,8 @@ public final class VerdictEngine {
         risks.addAll(flagRisks(flags));
         if (score.coverage() != null
                 && score.coverage().compareTo(BigDecimal.valueOf(0.70)) < 0) {
-            risks.add(Reason.plain("数据覆盖率 " + display(score.coverage()) + "%，"
+            BigDecimal coveragePct = score.coverage().multiply(BigDecimal.valueOf(100));
+            risks.add(Reason.plain("数据覆盖率 " + display(coveragePct) + "%，"
                     + "结论主要反映已拿到的部分"));
         }
         for (String note : score.notes()) {

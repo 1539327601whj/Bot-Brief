@@ -19,6 +19,9 @@ import java.util.Map;
 @Component
 public class JwtService {
 
+    public static final String DEFAULT_DEV_SECRET =
+            "dev-secret-please-change-in-production-must-be-at-least-32-bytes-long";
+
     @Value("${jwt.secret}")
     private String secret;
 

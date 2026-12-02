@@ -88,6 +88,8 @@ services:
       DB_PORT: ${DB_PORT}
       DB_NAME: ${DB_NAME}
       # 生产环境必须给独立的只写 md_* 账号；不配就退回应用账号并打 WARN。
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
       WAREHOUSE_DB_USER: ${WAREHOUSE_DB_USER:-}
       WAREHOUSE_DB_PASSWORD: ${WAREHOUSE_DB_PASSWORD:-}
       BACKEND_API_URL: ${POLLER_BACKEND_URL:-http://backend:8081}

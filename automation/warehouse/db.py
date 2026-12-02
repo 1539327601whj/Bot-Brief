@@ -120,8 +120,8 @@ class WarehouseDb:
     # 查询 / 执行
     # ------------------------------------------------------------------
     def execute(self, sql: str, params: Sequence[Any] | None = None) -> int:
-        conn = self.connection()
         try:
+            conn = self.connection()
             with conn.cursor() as cursor:
                 return cursor.execute(sql, tuple(params or ()))
         except Exception as exc:
@@ -130,16 +130,16 @@ class WarehouseDb:
     def execute_many(self, sql: str, rows: Sequence[Sequence[Any]]) -> int:
         if not rows:
             return 0
-        conn = self.connection()
         try:
+            conn = self.connection()
             with conn.cursor() as cursor:
                 return cursor.executemany(sql, [tuple(row) for row in rows])
         except Exception as exc:
             raise WarehouseDbError(f"SQL 批量执行失败: {type(exc).__name__}: {exc}") from exc
 
     def query_all(self, sql: str, params: Sequence[Any] | None = None) -> list[dict[str, Any]]:
-        conn = self.connection()
         try:
+            conn = self.connection()
             with conn.cursor() as cursor:
                 cursor.execute(sql, tuple(params or ()))
                 return list(cursor.fetchall())
@@ -152,9 +152,12 @@ class WarehouseDb:
 
     @contextmanager
     def transaction(self):
-        """显式事务。调用方负责 commit / rollback；异常时自动 rollback。"""
-        conn = self.connection()
-        conn.begin()
+        """显式事务上下文：正常退出自动 commit，异常时自动 rollback。"""
+        try:
+            conn = self.connection()
+            conn.begin()
+        except Exception as exc:
+            raise WarehouseDbError(f"开启事务失败: {type(exc).__name__}: {exc}") from exc
         try:
             yield conn
         except Exception:

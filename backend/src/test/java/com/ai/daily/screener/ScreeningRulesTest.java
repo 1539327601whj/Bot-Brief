@@ -802,6 +802,51 @@ class ScreeningRulesTest {
                 .anyMatch(r -> r.contains("近 5 年年化 -1.1%"))
                 .anyMatch(r -> r.contains("近 3 年最大回撤 62%"))
                 .anyMatch(r -> r.contains("尚未回到前期高点"));
+        assertThat(picked.get(0).prospect()).isNotNull();
+        assertThat(picked.get(0).prospect().sunsetRisk()).isTrue();
+    }
+
+    @Test
+    void excludeLongTermWeakFiltersOutSunsetStocksAndCountsSkipped() {
+        List<StockRow> pool = new ArrayList<>();
+        Map<String, PricePosition> positions = new HashMap<>();
+        for (int i = 0; i < 6; i++) {
+            StockRow r = withPe(row(String.format("6011%02d", i), "S" + i, "行业" + i),
+                    String.valueOf(8 + i));
+            pool.add(r);
+            PricePosition p = new PricePosition();
+            p.setAvailable(true);
+            p.setPricePercentile(BigDecimal.valueOf(20 + i * 5));
+            p.setDrawdownFromHigh(BigDecimal.valueOf(8 + i));
+            p.setAnnualizedVolatility(BigDecimal.valueOf(20 + i));
+            // 最便宜的前两只是夕阳下行，后面四只长期向上
+            if (i < 2) {
+                p.setThreeYearCagr(new BigDecimal("-6.00"));
+                p.setFiveYearCagr(new BigDecimal("-2.00"));
+                p.setMaxDrawdownThreeYear(new BigDecimal("58.00"));
+                p.setThreeYearDrawdownRecovered(false);
+            } else {
+                p.setThreeYearCagr(new BigDecimal("11.00"));
+                p.setFiveYearCagr(new BigDecimal("9.50"));
+                p.setMaxDrawdownThreeYear(new BigDecimal("22.00"));
+                p.setThreeYearDrawdownRecovered(true);
+            }
+            positions.put(r.getCode(), p);
+        }
+
+        ScreenerParams params = new ScreenerParams();
+        params.setExcludeLongTermWeak(true);
+        ScreeningRules.Selection sel = ScreeningRules.select(
+                pool, ScreeningRules.Bucket.STEADY, params.normalized(), positions,
+                new ScreeningRules.Constraints(3, Set.of(), new HashMap<>(), 1, 2));
+
+        assertThat(sel.skippedByLongTerm()).isEqualTo(2);
+        assertThat(sel.picked()).isNotEmpty();
+        assertThat(sel.picked()).allSatisfy(s -> {
+            assertThat(s.prospect()).isNotNull();
+            assertThat(s.prospect().sunsetRisk()).isFalse();
+            assertThat(s.row().getCode()).isNotIn("601100", "601101");
+        });
     }
 
     // ================= 指数块的条件判定 =================

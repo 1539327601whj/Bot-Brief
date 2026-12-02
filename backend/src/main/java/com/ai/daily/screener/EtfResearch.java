@@ -3,7 +3,9 @@ package com.ai.daily.screener;
 import com.ai.daily.screener.v2.FredRates;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRepository.ConstituentEarnings;
+import com.ai.daily.warehouse.WarehouseRows.FinancialReport;
 import com.ai.daily.warehouse.WarehouseRows.PriceBar;
+import com.ai.daily.warehouse.WarehouseRows.ValuationPoint;
 import com.ai.daily.warehouse.WarehouseSchemaGuard;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -85,6 +87,111 @@ public class EtfResearch {
         } catch (DataAccessException ex) {
             log.warn("读取 ETF 成分股财报失败，指数数目={}", indexCodes.size(), ex);
             return unavailable(indexCodes, "本次读取成分股财报失败");
+        }
+    }
+
+    public record StockWarehouseData(List<FinancialReport> financials, List<ValuationPoint> valuations) {
+        public static final StockWarehouseData EMPTY = new StockWarehouseData(List.of(), List.of());
+    }
+
+    /**
+     * 批量读取数据仓库 {@code md_price_daily} 中的 ETF 前复权长日线（按同源选源，绝不混源）。
+     *
+     * <p>仓库未就绪或读库异常时返回空 Map，不影响低估精选主链路。
+     */
+    public Map<String, List<PricePositionCalculator.Bar>> warehouseEtfBars(
+            List<String> etfCodes, LocalDate from, int limit) {
+        return warehouseBarsByPrefix(etfCodes, "ETF:", from, limit);
+    }
+
+    /**
+     * 批量读取数据仓库 {@code md_price_daily} 中的个股前复权长日线（按同源选源，绝不混源）。
+     *
+     * <p>用于短名单个股在命中新鲜本地长日线时免去东财实时日线外呼；仓库未就绪或读库异常时返回空 Map。
+     */
+    public Map<String, List<PricePositionCalculator.Bar>> warehouseStockBars(
+            List<String> stockCodes, LocalDate from, int limit) {
+        return warehouseBarsByPrefix(stockCodes, "STOCK:", from, limit);
+    }
+
+    private Map<String, List<PricePositionCalculator.Bar>> warehouseBarsByPrefix(
+            List<String> rawCodes, String prefix, LocalDate from, int limit) {
+        if (rawCodes == null || rawCodes.isEmpty() || from == null) return Map.of();
+        try {
+            if (!schemaGuard.isReady()) return Map.of();
+            List<String> instrumentCodes = rawCodes.stream()
+                    .filter(code -> code != null && !code.isBlank())
+                    .map(code -> prefix + code.trim())
+                    .distinct()
+                    .toList();
+            if (instrumentCodes.isEmpty()) return Map.of();
+            Map<String, List<EtfPriceSeriesSelector.Point>> byCode = new HashMap<>();
+            for (PriceBar row : repository.pricesFromBatch(instrumentCodes, EtfPriceSeriesSelector.QFQ, from)) {
+                if (row.instrumentCode() == null || !row.instrumentCode().startsWith(prefix)) continue;
+                String rawCode = row.instrumentCode().substring(prefix.length());
+                byCode.computeIfAbsent(rawCode, k -> new java.util.ArrayList<>())
+                        .add(new EtfPriceSeriesSelector.Point(
+                                row.tradeDate(), row.closePrice(), row.source(), row.adjType()));
+            }
+            Map<String, List<PricePositionCalculator.Bar>> out = new HashMap<>();
+            byCode.forEach((code, points) -> {
+                List<PricePositionCalculator.Bar> selected = EtfPriceSeriesSelector.select(points, limit);
+                if (!selected.isEmpty()) out.put(code, selected);
+            });
+            return out;
+        } catch (DataAccessException ex) {
+            log.warn("读取数据仓库 {} 长日线失败，退回常规链路：{}", prefix, ex.toString());
+            return Map.of();
+        }
+    }
+
+    /**
+     * 批量读取短名单个股的本地仓库多期财报与同源估值历史（零外呼，严格防前视）。
+     *
+     * <p>估值序列仅读 {@code eastmoney-valueanalysis}，严禁与行情快照 {@code f115} 混用。
+     * 仓库未就绪或读库异常时返回空 Map，由上层按「待同步」降级展示。
+     */
+    public Map<String, StockWarehouseData> warehouseStockData(List<String> stockCodes, LocalDate asOf) {
+        if (stockCodes == null || stockCodes.isEmpty() || asOf == null) return Map.of();
+        try {
+            if (!schemaGuard.isReady()) return Map.of();
+            List<String> distinct = stockCodes.stream()
+                    .filter(code -> code != null && !code.isBlank())
+                    .map(String::trim)
+                    .distinct()
+                    .toList();
+            if (distinct.isEmpty()) return Map.of();
+
+            Map<String, List<FinancialReport>> finByCode = new HashMap<>();
+            Map<String, Map<LocalDate, FinancialReport>> dedupFin = new HashMap<>();
+            for (FinancialReport r : repository.financialsAvailableAsOfBatch(distinct, asOf, asOf.minusYears(6))) {
+                if (r.stockCode() == null || r.reportDate() == null) continue;
+                dedupFin.computeIfAbsent(r.stockCode(), k -> new LinkedHashMap<>())
+                        .putIfAbsent(r.reportDate(), r);
+            }
+            dedupFin.forEach((code, byDate) -> finByCode.put(code, List.copyOf(byDate.values())));
+
+            List<String> instrumentCodes = distinct.stream().map(c -> "STOCK:" + c).toList();
+            Map<String, List<ValuationPoint>> valByCode = new HashMap<>();
+            for (ValuationPoint v : repository.valuationSeriesBatch(
+                    instrumentCodes, StockProspectRules.VALUATION_SOURCE, asOf.minusYears(10))) {
+                if (v.instrumentCode() == null || !v.instrumentCode().startsWith("STOCK:")) continue;
+                String code = v.instrumentCode().substring("STOCK:".length());
+                valByCode.computeIfAbsent(code, k -> new java.util.ArrayList<>()).add(v);
+            }
+
+            Map<String, StockWarehouseData> out = new HashMap<>();
+            for (String code : distinct) {
+                List<FinancialReport> fins = finByCode.getOrDefault(code, List.of());
+                List<ValuationPoint> vals = valByCode.getOrDefault(code, List.of());
+                if (!fins.isEmpty() || !vals.isEmpty()) {
+                    out.put(code, new StockWarehouseData(fins, List.copyOf(vals)));
+                }
+            }
+            return out;
+        } catch (DataAccessException ex) {
+            log.warn("批量读取个股仓库财报与估值历史失败，将按待同步展示：{}", ex.toString());
+            return Map.of();
         }
     }
 

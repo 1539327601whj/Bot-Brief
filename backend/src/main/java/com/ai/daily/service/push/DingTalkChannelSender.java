@@ -12,6 +12,7 @@ import org.springframework.web.client.RestTemplate;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -64,7 +65,7 @@ public class DingTalkChannelSender implements ChannelSender {
 
         ResponseEntity<String> response;
         try {
-            response = restTemplate.postForEntity(url, msg, String.class);
+            response = restTemplate.postForEntity(URI.create(url), msg, String.class);
         } catch (RestClientException e) {
             throw new IllegalStateException("钉钉请求失败");
         }

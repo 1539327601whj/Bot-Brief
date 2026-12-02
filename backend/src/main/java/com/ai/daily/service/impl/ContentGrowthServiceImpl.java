@@ -388,10 +388,25 @@ public class ContentGrowthServiceImpl implements ContentGrowthService {
             return "作品平台必须与目标账号平台一致";
         }
         if (tooLong(row.getWorkUrl(), 1000) || tooLong(row.getCoverUrl(), 1000)) return "作品或封面链接不能超过 1000 个字符";
+        if (!isSafeOptionalHttpUrl(row.getWorkUrl()) || !isSafeOptionalHttpUrl(row.getCoverUrl())) {
+            return "作品或封面链接仅支持 http:// 或 https://";
+        }
         if (tooLong(row.getContentType(), 40)) return "内容类型不能超过 40 个字符";
         if (hasNegative(row.getPlayCount(), row.getLikeCount(), row.getCommentCount(), row.getCollectCount(),
                 row.getShareCount(), row.getFollowerGain())) return "数据指标不能为负数";
         return null;
+    }
+
+    private boolean isSafeOptionalHttpUrl(String value) {
+        if (value == null || value.isBlank()) return true;
+        try {
+            java.net.URI uri = java.net.URI.create(value.trim());
+            String scheme = uri.getScheme();
+            return scheme != null && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    && uri.getHost() != null && !uri.getHost().isBlank();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private ContentWork findExisting(ContentGrowthDTO.WorkImportRow row,

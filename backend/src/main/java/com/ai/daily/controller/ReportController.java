@@ -346,7 +346,7 @@ public class ReportController {
     }
 
     private boolean invalidIngestToken(String token) {
-        return ingestToken == null || ingestToken.isBlank() || !ingestToken.equals(token);
+        return com.ai.daily.security.IngestTokens.invalid(ingestToken, token);
     }
 
     private LocalDateTime parseStart(String startDate) {

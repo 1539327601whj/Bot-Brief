@@ -6,6 +6,8 @@
  * 那些方案用的是 OS 级加密，比任何客户端 JS 方案都安全。
  */
 
+import { safeGetItem, safeSetItem } from './safeStorage'
+
 const KEY = 'briefmind_saved_accounts'
 const MAX_ACCOUNTS = 6
 
@@ -19,7 +21,7 @@ export interface SavedAccount {
 
 function readRaw(): SavedAccount[] {
   try {
-    const s = localStorage.getItem(KEY)
+    const s = safeGetItem(KEY)
     if (!s) return []
     const arr = JSON.parse(s)
     return Array.isArray(arr) ? arr : []
@@ -41,10 +43,10 @@ export function saveAccount(a: SavedAccount) {
     lastLoginAt: a.lastLoginAt || new Date().toISOString(),
   })
   const truncated = list.slice(0, MAX_ACCOUNTS)
-  localStorage.setItem(KEY, JSON.stringify(truncated))
+  safeSetItem(KEY, JSON.stringify(truncated))
 }
 
 export function removeSavedAccount(email: string) {
   const list = readRaw().filter(a => a.email !== email)
-  localStorage.setItem(KEY, JSON.stringify(list))
+  safeSetItem(KEY, JSON.stringify(list))
 }

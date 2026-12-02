@@ -258,7 +258,11 @@ export default function ShopAnalytics() {
         if (current && nextStores.some(store => store.id === current)) return current
         return nextStores[0]?.id
       })
-    } catch (e) { setNotice({ type: 'error', text: errorText(e, '加载店铺失败') }) }
+      if (nextStores.length === 0) setLoading(false)
+    } catch (e) {
+      setNotice({ type: 'error', text: errorText(e, '加载店铺失败') })
+      setLoading(false)
+    }
   }
   const loadOverview = async (nextStoreId = storeId, nextRange = range) => {
     if (isDemo) {

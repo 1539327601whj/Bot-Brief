@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import api from '../../../utils/api'
 import { num, signedPct } from '../format'
-import { applyFill, compareReturns, GROUPS, groupAmounts, isGoldFund, readPortfolio, suggestedEntry,
+import { applyFill, compareReturns, GROUPS, groupAmounts, inferAssetGroup, readPortfolio, suggestedEntry,
   type AssetGroup, type Portfolio } from '../portfolio'
 import type { CoreView, PricePoint, SeriesView } from '../types'
 
@@ -132,8 +132,8 @@ function CurrentEtf({ core, code, portfolio, persist }: {
   persist: (update: (current: Portfolio) => Portfolio, success: string) => boolean
 }) {
   const holding = portfolio.holdings.find(item => item.code === code)
-  const inferred = isGoldFund(core) ? 'gold'
-    : GROUPS.find(({ key }) => portfolio.allocations[key].benchmark === code)?.key
+  const inferred = GROUPS.find(({ key }) => portfolio.allocations[key].benchmark === code)?.key
+    ?? inferAssetGroup(core)
   const [choice, setChoice] = useState<AssetGroup | ''>('')
   const group = holding?.group || choice || inferred
   const amounts = group ? groupAmounts(portfolio, group) : null
@@ -183,7 +183,11 @@ function CurrentEtf({ core, code, portfolio, persist }: {
               <div><label>计划底仓 / 已持波段</label><b>{displayTranches(amounts.floor, amounts.budget)} / {displayTranches(amounts.wave, amounts.budget)}</b><p>按该类合计持仓成本</p></div>
             </div>}
             {configured && amounts.used > amounts.budget && <p>该类实际持仓成本已超过计划额度。</p>}
-            {reduce > 0 && amounts && <p>位置偏高且短期走弱，可评估减少波段仓。按持仓成本计，本次参考上限 {displayTranches(reduce, amounts.budget)}，约 {money(reduce)}。</p>}
+            {highPosition && group === 'dividend' && (
+              <p>红利类处于偏高位置：按长期持有收息思路，可放缓新增节奏，不因短期波动轻易清掉底仓。</p>
+            )}
+            {reduce > 0 && amounts && group !== 'dividend' && <p>位置偏高且短期走弱，可评估减少波段仓。按持仓成本计，本次参考上限 {displayTranches(reduce, amounts.budget)}，约 {money(reduce)}。</p>}
+            {group === 'overseas' && <p className="cl-note">海外 QDII 场内常出现高溢价，定投前建议核对实时折溢价，溢价偏高时优先考虑场外联接基金。</p>}
           </>
         ) : <p>请选择该 ETF 的资产类别，以计算参考仓位。</p>}
       </div>

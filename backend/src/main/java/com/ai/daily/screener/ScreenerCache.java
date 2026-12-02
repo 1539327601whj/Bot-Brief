@@ -123,7 +123,7 @@ public class ScreenerCache {
             universeAt = LocalDateTime.now(SHANGHAI);
             // 取数成功说明链路是通的，冷却没必要再挂着。只清**清单那一路**（东财）的冷却：
             // 快照成功并不证明腾讯也恢复了，顺手把它的冷却也抹掉等于替它宣布解封。
-            cooldowns.remove(MarketDataClient.PROVIDER_EASTMONEY);
+            clearCooldown(MarketDataClient.PROVIDER_EASTMONEY);
             log.info("全市场快照已刷新：{} 条（清单 {} 条，剔除 {} 条）",
                     fresh == null ? 0 : fresh.rows().size(),
                     fresh == null ? 0 : fresh.listedCount(),
@@ -273,11 +273,24 @@ public class ScreenerCache {
     // 日线
     // ==================================================================
 
+    private static final int MAX_KLINE_CACHE_ENTRIES = 2000;
+    private static final long FAILED_KLINE_TTL_MINUTES = 2;
+
     public Optional<MarketDataClient.KlineOutcome> kline(String secid) {
         KlineEntry e = klines.get(secid);
         if (e == null) return Optional.empty();
         LocalDateTime now = LocalDateTime.now(SHANGHAI);
-        if (!e.stamp().equals(LocalDate.now(SHANGHAI))) return Optional.empty();
+        if (!e.stamp().equals(LocalDate.now(SHANGHAI))) {
+            klines.remove(secid, e);
+            return Optional.empty();
+        }
+        if (!e.outcome().ok()) {
+            if (now.isAfter(e.at().plusMinutes(FAILED_KLINE_TTL_MINUTES))) {
+                klines.remove(secid, e);
+                return Optional.empty();
+            }
+            return Optional.of(e.outcome());
+        }
         if (isTradingHours(now.toLocalTime())
                 && now.isAfter(e.at().plusMinutes(klineIntradayTtlMinutes))) {
             return Optional.empty();
@@ -286,10 +299,19 @@ public class ScreenerCache {
     }
 
     public void putKlines(Map<String, MarketDataClient.KlineOutcome> fetched) {
+        if (fetched == null || fetched.isEmpty()) return;
         LocalDate today = LocalDate.now(SHANGHAI);
         LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        if (klines.size() >= MAX_KLINE_CACHE_ENTRIES) {
+            klines.entrySet().removeIf(entry -> !today.equals(entry.getValue().stamp()));
+            if (klines.size() >= MAX_KLINE_CACHE_ENTRIES) {
+                klines.clear();
+            }
+        }
         fetched.forEach((secid, outcome) -> {
-            // 失败的也缓存，避免同一批里反复重试同一个死掉的代码
+            if (outcome == null || outcome.throttled()) {
+                return;
+            }
             klines.put(secid, new KlineEntry(outcome, today, now));
         });
     }

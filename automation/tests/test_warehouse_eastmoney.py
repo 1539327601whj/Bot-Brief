@@ -297,6 +297,36 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(http.calls[3][2]["secids"],
                          "1.600519,0.300274,0.000001,1.600000")
 
+    def test_fetch_valuation_history_uses_raw_unquoted_filter(self):
+        """RPT_VALUEANALYSIS_DET 的 filter 必须原样拼在 URL 上且不加引号。"""
+        http = FakeHttp({
+            "reportName=RPT_VALUEANALYSIS_DET": {
+                "success": True,
+                "result": {
+                    "pages": 1,
+                    "data": [{
+                        "TRADE_DATE": "2025-09-30 00:00:00",
+                        "PE_TTM": 18.5,
+                        "PB_MRQ": 3.2,
+                        "PS_TTM": 2.1,
+                        "CLOSE_PRICE": 100.0,
+                    }],
+                },
+            },
+        })
+        rows = client(http).fetch_valuation_history("300274")
+        self.assertEqual(len(rows), 1)
+        url = http.calls[0][1]
+        self.assertIn("filter=(SECURITY_CODE=300274)", url)
+        self.assertNotIn("%28", url)
+        self.assertNotIn('"', url)
+        self.assertIsNone(http.calls[0][2])
+
+    def test_fetch_valuation_history_rejects_invalid_code(self):
+        http = FakeHttp({})
+        with self.assertRaises(SourceError):
+            client(http).fetch_valuation_history("300274\")")
+
 
 if __name__ == "__main__":
     unittest.main()

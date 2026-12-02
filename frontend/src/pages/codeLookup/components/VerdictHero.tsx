@@ -119,7 +119,7 @@ export default function VerdictHero({ core, portfolioManaged }: Props) {
         </div>
       </div>
 
-      <BuyZoneCard zone={buyZone} code={core.code} />
+      <BuyZoneCard zone={buyZone} code={core.code} assetType={core.assetType} />
     </section>
   )
 }

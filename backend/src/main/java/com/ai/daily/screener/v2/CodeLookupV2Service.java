@@ -651,7 +651,7 @@ public class CodeLookupV2Service {
     }
 
     private static BigDecimal percentChange(BigDecimal current, BigDecimal baseline) {
-        if (baseline == null || baseline.compareTo(BigDecimal.ZERO) == 0) {
+        if (current == null || baseline == null || baseline.compareTo(BigDecimal.ZERO) == 0) {
             return null;
         }
         return current.subtract(baseline)

@@ -62,6 +62,11 @@ public class ScreenerParams {
     private BigDecimal revenueGrowthMin;
     /** 高级：净利同比下限 % */
     private BigDecimal profitGrowthMin;
+    /**
+     * 排除长期走弱 / 夕阳风险个股（3/5 年股价长期下行、深回撤未修复或年报 3 年营收净利双降）。
+     * API 未传时默认 false 保持既有口径与单测向后兼容；前端筛选面板默认开启。
+     */
+    private Boolean excludeLongTermWeak;
 
     public static ScreenerParams defaults() {
         return new ScreenerParams().normalized();
@@ -105,6 +110,7 @@ public class ScreenerParams {
         p.debtRatioMax = percentOrNull(debtRatioMax, "资产负债率上限");
         p.revenueGrowthMin = anyOrNull(revenueGrowthMin, "营收同比下限");
         p.profitGrowthMin = anyOrNull(profitGrowthMin, "净利同比下限");
+        p.excludeLongTermWeak = Boolean.TRUE.equals(excludeLongTermWeak);
 
         p.excludedIndustries = new ArrayList<>();
         if (excludedIndustries != null) {

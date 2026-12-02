@@ -34,6 +34,10 @@ def now_beijing():
     """获取当前北京时间"""
     return datetime.now(BEIJING_TZ)
 
+
+def _redact_webhook_url(text):
+    return re.sub(r"([?&]key=)[^&\s'\"\\]+", r"\1***", str(text), flags=re.IGNORECASE)
+
 # ─── 推送 Spring Boot 后端 ─────────────────────────────────────────
 
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
@@ -347,9 +351,9 @@ def push_to_wechat(content, webhook_url, max_retries=3):
             if resp.status_code not in RETRYABLE_STATUS_CODES and errcode not in WECHAT_RETRYABLE_ERRCODES:
                 return False
         except (requests.ConnectionError, requests.Timeout) as e:
-            logger.warning("⚠️ 企业微信推送失败: %s", e)
+            logger.warning("⚠️ 企业微信推送失败: %s", _redact_webhook_url(e))
         except requests.RequestException as e:
-            logger.exception("❌ 企业微信推送失败且不可重试: %s", e)
+            logger.error("❌ 企业微信推送失败且不可重试: %s: %s", type(e).__name__, _redact_webhook_url(e))
             return False
         if attempt < max_retries - 1:
             time.sleep(attempt + 1)
@@ -872,35 +876,43 @@ def call_llm_with_retry(prompt, max_retries=3):
             logger.warning("⚠️ 未配置 %s，跳过 %s", api_key_env, description)
             continue
 
-        client = OpenAI(api_key=api_key, base_url=base_url)
+        client = OpenAI(api_key=api_key, base_url=base_url, timeout=60.0)
         retries = max_retries if model_index == 0 else max(1, max_retries - 1)
-        for attempt in range(retries + 1):
-            try:
-                logger.info("🤖 正在调用 %s (尝试 %s/%s)...", description, attempt + 1, retries + 1)
-                response = client.chat.completions.create(
-                    model=model_name,
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=0.3,
-                    max_tokens=2000,
-                    extra_body={"thinking": {"type": "disabled"}}
-                )
-                content = extract_llm_content(response, description)
-                logger.info("✅ 成功使用模型: %s", description)
-                return content
-            except Exception as e:
-                last_error = e
-                error_str = str(e).lower()
-                retryable = isinstance(e, InvalidLLMResponseError) or any(marker in error_str for marker in (
-                    "408", "429", "500", "502", "503", "504", "rate limit",
-                    "unavailable", "timeout", "connection"
-                ))
-                if retryable and attempt < retries:
-                    wait_time = (attempt + 1) * 3
-                    logger.warning("⚠️ %s 响应无效或服务繁忙，等待 %s 秒后重试: %s", description, wait_time, e)
-                    time.sleep(wait_time)
-                    continue
-                logger.exception("❌ %s 本轮失败: %s", description, e)
-                break
+        try:
+            for attempt in range(retries + 1):
+                try:
+                    logger.info("🤖 正在调用 %s (尝试 %s/%s)...", description, attempt + 1, retries + 1)
+                    response = client.chat.completions.create(
+                        model=model_name,
+                        messages=[{"role": "user", "content": prompt}],
+                        temperature=0.3,
+                        max_tokens=2000,
+                        extra_body={"thinking": {"type": "disabled"}}
+                    )
+                    content = extract_llm_content(response, description)
+                    logger.info("✅ 成功使用模型: %s", description)
+                    return content
+                except Exception as e:
+                    last_error = e
+                    error_str = str(e).lower()
+                    retryable = isinstance(e, InvalidLLMResponseError) or any(marker in error_str for marker in (
+                        "408", "429", "500", "502", "503", "504", "rate limit",
+                        "unavailable", "timeout", "connection"
+                    ))
+                    if retryable and attempt < retries:
+                        wait_time = (attempt + 1) * 3
+                        logger.warning("⚠️ %s 响应无效或服务繁忙，等待 %s 秒后重试: %s", description, wait_time, e)
+                        time.sleep(wait_time)
+                        continue
+                    logger.exception("❌ %s 本轮失败: %s", description, e)
+                    break
+        finally:
+            close = getattr(client, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001
+                    pass
         if model_index < len(LLM_MODELS) - 1:
             next_model = LLM_MODELS[model_index + 1].get("description", "备用模型")
             logger.warning("⚠️ 降级到 %s...", next_model)

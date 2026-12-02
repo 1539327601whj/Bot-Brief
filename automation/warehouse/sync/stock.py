@@ -16,7 +16,7 @@ from typing import Any
 
 from ..db import WarehouseDb
 from ..normalize import asset_instrument_code, eastmoney_secid, guess_market, now_beijing
-from ..rate_limit import RateLimited
+from ..rate_limit import RateLimited, SourceCooling
 from ..sources.eastmoney import EastmoneyClient
 from ..sources.news import NewsClients
 from . import SyncOutcome, combine
@@ -40,10 +40,10 @@ def sync_stock_detail(
 ) -> SyncOutcome:
     stamp = fetched_at or now_beijing()
     parts: dict[str, SyncOutcome] = {}
-    limited: RateLimited | None = None
+    limited: RateLimited | SourceCooling | None = None
 
     def safe(loader) -> SyncOutcome:
-        """单段失败只记录；限流也先记下，等所有段跑完再抛给任务层。
+        """单段失败只记录；限流/冷却也先记下，等所有段跑完再抛给任务层。
 
         财务走 datacenter-web、资金流走 push2，是**不同的域名族**；
         一个被限流不代表另一个也挂，丢掉能拿的那一段是纯损失。
@@ -51,7 +51,7 @@ def sync_stock_detail(
         nonlocal limited
         try:
             return loader()
-        except RateLimited as exc:
+        except (RateLimited, SourceCooling) as exc:
             limited = exc
             return SyncOutcome("FAILED", error=str(exc))
         except Exception as exc:  # noqa: BLE001 - 单段失败隔离
@@ -74,7 +74,7 @@ def sync_stock_detail(
         else:
             industry = quote.get("industry")
             parts["instrument"] = sync_quote_instruments(db, quotes, stamp)
-    except RateLimited as exc:
+    except (RateLimited, SourceCooling) as exc:
         parts["instrument"] = SyncOutcome("FAILED", error=str(exc))
         limited = exc
     except Exception as exc:  # noqa: BLE001
@@ -91,7 +91,7 @@ def sync_stock_detail(
                 policy_subject=industry,
                 fetched_at=stamp,
             )
-        except RateLimited as exc:
+        except (RateLimited, SourceCooling) as exc:
             parts["events"] = SyncOutcome("FAILED", error=str(exc))
             limited = exc
 

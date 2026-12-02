@@ -261,6 +261,7 @@ public class ReportQueryService {
         LocalDate today = LocalDate.now(BEIJING);
         LocalTime now = LocalTime.now(BEIJING).withSecond(0).withNano(0);
         Subscription subscription = subscriptionService.getOrCreateForUser(userId);
+        java.util.Set<LocalTime> seenTimes = new java.util.HashSet<>();
         for (SubscriptionDTO.TopicScheduleItemDTO item : subscriptionPreferences.enabledTopicItemsOn(subscription, today)) {
             LocalTime time;
             try {
@@ -269,7 +270,7 @@ public class ReportQueryService {
                 log.warn("跳过无效订阅时刻: userId={}, time={}", userId, item.getTime());
                 continue;
             }
-            if (time.isAfter(now)) continue;
+            if (time.isAfter(now) || !seenTimes.add(time)) continue;
             List<SubscriptionDTO.TopicScheduleItemDTO> slotItems =
                     subscriptionPreferences.enabledTopicItemsAt(subscription, time, today);
             reportAssemblyService.assembleForWebIfReadyItems(userId, today, time, slotItems);

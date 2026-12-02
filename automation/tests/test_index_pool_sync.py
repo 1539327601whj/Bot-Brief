@@ -66,8 +66,9 @@ def history(trade_date=None, pe=13.5, percentile=48.8, rows=1200):
 
 
 def bars(count=300):
+    start = datetime(2023, 1, 1, tzinfo=timezone(timedelta(hours=8))).date()
     return [{
-        "date": f"2026-{1 + day // 28:02d}-{1 + day % 28:02d}",
+        "date": (start + timedelta(days=day)).isoformat(),
         "open": 4.0,
         "close": 4.1,
         "high": 4.2,
@@ -394,14 +395,15 @@ class PriceBackfillTests(unittest.TestCase):
             pushed["etf"] = etf
             return True
 
-        with patch.object(report, "fetch_etf_daily_prices_from_tencent", Mock(return_value=bars(400))), \
+        sample = bars(sync.POOL_PRICE_BARS + 100)
+        with patch.object(report, "fetch_etf_daily_prices_from_tencent", Mock(return_value=sample)), \
                 patch.object(report, "fetch_cached_etf_prices", Mock(return_value=[])), \
                 patch.object(report, "push_etf_price_history", fake_push):
             failures = sync.sync_pool_prices([fund])
 
         self.assertEqual(failures, [])
         self.assertEqual(len(pushed["prices"]), sync.POOL_PRICE_BARS)
-        self.assertEqual(pushed["prices"][-1]["date"], bars(400)[-1]["date"])
+        self.assertEqual(pushed["prices"][-1]["date"], sample[-1]["date"])
 
     def test_the_shanghai_shenzhen_prefix_comes_from_the_pool_market_field(self):
         self.assertEqual(sync.etf_identity(csindex_fund("000300", etf="510300"))["sina_code"], "sh510300")

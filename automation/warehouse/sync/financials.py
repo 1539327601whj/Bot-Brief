@@ -11,13 +11,14 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Sequence
 
 from ..db import WarehouseDb
 from ..normalize import now_beijing
-from ..sources.eastmoney import SOURCE_FINANCIAL, EastmoneyClient
-from . import SyncOutcome
+from ..sources.eastmoney import SOURCE_FINANCIAL, SOURCE_VALUATION, EastmoneyClient
+from . import SyncOutcome, combine
+from .valuations import sync_stock_valuation
 
 logger = logging.getLogger(__name__)
 
@@ -92,4 +93,120 @@ def sync_stock_financials(
     )
 
 
-__all__ = ["FINANCIAL_COLUMNS", "financial_rows", "sync_stock_financials"]
+DEFAULT_ETF_EARNINGS_LIMIT = 15
+DEFAULT_STOCK_FUNDAMENTALS_LIMIT = 10
+
+
+def sync_etf_constituent_earnings(
+    db: WarehouseDb,
+    eastmoney: EastmoneyClient,
+    *,
+    limit: int = DEFAULT_ETF_EARNINGS_LIMIT,
+    today: date | None = None,
+) -> SyncOutcome:
+    """按全池权重总和优先补齐缺失近期可比财报的 A 股指数成分股。"""
+    as_of = today or now_beijing().date()
+    safe_limit = max(1, min(int(limit), 100))
+    rows = db.query_all(
+        """
+        WITH latest AS (
+            SELECT index_code, MAX(as_of) AS as_of FROM md_index_constituent
+            WHERE as_of BETWEEN DATE_SUB(%s, INTERVAL 6 MONTH) AND %s AND weight > 0
+            GROUP BY index_code
+        ), eligible AS (
+            SELECT c.stock_code, SUM(c.weight) AS tracked_weight
+            FROM md_index_constituent c JOIN latest l
+              ON c.index_code = l.index_code AND c.as_of = l.as_of
+            WHERE c.weight > 0 AND c.stock_code REGEXP '^(00|30|60|68)[0-9]{4}$'
+            GROUP BY c.stock_code
+        )
+        SELECT e.stock_code FROM eligible e
+        WHERE NOT EXISTS (
+            SELECT 1 FROM md_financial_report f WHERE f.stock_code = e.stock_code
+              AND f.fetched_at >= DATE_SUB(%s, INTERVAL 30 DAY)
+              AND f.report_date >= DATE_SUB(%s, INTERVAL 9 MONTH)
+              AND f.revenue_yoy IS NOT NULL AND f.net_profit_yoy IS NOT NULL
+              AND f.net_profit IS NOT NULL AND COALESCE(f.available_from, f.announce_date) <= %s
+        )
+        ORDER BY e.tracked_weight DESC, e.stock_code
+        LIMIT %s
+        """,
+        (as_of, as_of, as_of, as_of, as_of, safe_limit),
+    )
+    if not rows:
+        return SyncOutcome("EMPTY", detail={"reason": "暂无待补齐的 A 股指数成分股财报"})
+    parts: dict[str, SyncOutcome] = {}
+    for row in rows:
+        code = row["stock_code"]
+        parts[code] = sync_stock_financials(db, eastmoney, code)
+    return combine("DAILY_ETF_EARNINGS", parts)
+
+
+def sync_top_stock_fundamentals(
+    db: WarehouseDb,
+    eastmoney: EastmoneyClient,
+    *,
+    limit: int = DEFAULT_STOCK_FUNDAMENTALS_LIMIT,
+    today: date | None = None,
+) -> SyncOutcome:
+    """按最新全市场快照市值优先补齐高关注个股的多期财报与同源 PE 历史（ADR-016）。
+
+    遇到 429/限流会直接向上抛出 ``RateLimited`` / ``SourceCooling``，绝不自动重试。
+    """
+    as_of = today or now_beijing().date()
+    safe_limit = max(1, min(int(limit), 50))
+    rows = db.query_all(
+        """
+        WITH latest_snap AS (
+            SELECT MAX(snapshot_trade_date) AS trade_date FROM screener_universe_stock
+        )
+        SELECT s.stock_code
+        FROM screener_universe_stock s
+        JOIN latest_snap ls ON ls.trade_date = s.snapshot_trade_date
+        WHERE s.is_etf = 0
+          AND s.stock_code REGEXP '^(00|30|60|68)[0-9]{4}$'
+          AND s.pe_ttm > 0 AND s.pe_ttm <= 45
+          AND s.pb > 0 AND s.pb <= 12
+          AND COALESCE(s.stock_name, '') NOT REGEXP '^(ST|\\*ST)|退'
+          AND COALESCE(s.industry, '') NOT IN ('银行','保险','证券','多元金融','信托','房地产','房地产开发','房地产服务')
+          AND (
+              NOT EXISTS (
+                  SELECT 1 FROM md_financial_report f
+                  WHERE f.stock_code = s.stock_code
+                    AND f.fetched_at >= DATE_SUB(%s, INTERVAL 30 DAY)
+              )
+              OR NOT EXISTS (
+                  SELECT 1 FROM md_valuation_daily v
+                  WHERE v.instrument_code = CONCAT('STOCK:', s.stock_code)
+                    AND v.source = %s
+                    AND v.fetched_at >= DATE_SUB(%s, INTERVAL 30 DAY)
+              )
+          )
+        ORDER BY COALESCE(s.total_market_cap, s.float_market_cap, 0) DESC, s.stock_code ASC
+        LIMIT %s
+        """,
+        (as_of, SOURCE_VALUATION, as_of, safe_limit),
+    )
+    if not rows:
+        return SyncOutcome("EMPTY", detail={"reason": "暂无待补齐的高市值候选个股财报/估值历史"})
+
+    parts: dict[str, SyncOutcome] = {}
+    for row in rows:
+        code = row["stock_code"]
+        stock_parts = {
+            "financials": sync_stock_financials(db, eastmoney, code),
+            "valuation": sync_stock_valuation(db, eastmoney, code),
+        }
+        parts[code] = combine(f"STOCK:{code}", stock_parts)
+    return combine("STOCK_FUNDAMENTALS_BACKFILL", parts)
+
+
+__all__ = [
+    "DEFAULT_ETF_EARNINGS_LIMIT",
+    "DEFAULT_STOCK_FUNDAMENTALS_LIMIT",
+    "FINANCIAL_COLUMNS",
+    "financial_rows",
+    "sync_etf_constituent_earnings",
+    "sync_stock_financials",
+    "sync_top_stock_fundamentals",
+]

@@ -50,19 +50,23 @@ export default function ReportDetail() {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    let cancelled = false
     setReport(null)
     setNavigation(null)
     setLoading(true)
     api.get(`/reports/${id}`)
-      .then(r => setReport(r.data?.data))
+      .then(r => { if (!cancelled) setReport(r.data?.data) })
       .catch(() => {/* 401 已由 interceptor 处理 */})
-      .finally(() => setLoading(false))
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
   }, [id])
 
   // 同版次的简报导览：总数、当前位置、有序 id，用于上一篇 / 下一篇与页码跳转。
   useEffect(() => {
+    let cancelled = false
     api.get(`/reports/${id}/navigation`)
       .then(r => {
+        if (cancelled) return
         const data = r.data?.data
         if (!data || !Array.isArray(data.ids)) {
           setNavigation(null)
@@ -75,7 +79,8 @@ export default function ReportDetail() {
           total: Number(data.total) || ids.length,
         })
       })
-      .catch(() => setNavigation(null))
+      .catch(() => { if (!cancelled) setNavigation(null) })
+    return () => { cancelled = true }
   }, [id])
 
   const goBack = () => {

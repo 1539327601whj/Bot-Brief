@@ -167,7 +167,11 @@ public class ContentGrowthController {
         Long userId = currentUserId();
         if (userId == null) return Result.error(401, "未登录");
         log.info("AI 内容增长接口调用 user={} endpoint={}", userId, "topic-recommendations");
-        return Result.ok(contentGrowthService.recommendTopics(userId, request));
+        try {
+            return Result.ok(contentGrowthService.recommendTopics(userId, request));
+        } catch (IllegalArgumentException e) {
+            return Result.error(404, e.getMessage());
+        }
     }
 
     @PostMapping("/ai/rewrite-advice")
@@ -193,9 +197,8 @@ public class ContentGrowthController {
     public Result<CompetitorAccount> createCompetitor(@RequestBody ContentGrowthDTO.CompetitorRequest request) {
         Long userId = currentUserId();
         if (userId == null) return Result.error(401, "未登录");
-        if (request == null || blank(request.getPlatform()) || blank(request.getAccountName())) {
-            return Result.error(400, "平台和账号名不能为空");
-        }
+        String error = validateCompetitor(request);
+        if (error != null) return Result.error(400, error);
         return Result.ok(contentGrowthService.createCompetitor(userId, request));
     }
 
@@ -224,6 +227,7 @@ public class ContentGrowthController {
         String homepageError = ContentAccountBindRules.validateHomepage(request.getPlatform(), request.getHomepageUrl());
         if (homepageError != null) return homepageError;
         if (tooLong(request.getAvatarUrl(), 1000)) return "链接不能超过 1000 个字符";
+        if (!isSafeOptionalHttpUrl(request.getAvatarUrl())) return "头像链接仅支持 http:// 或 https://";
         if (tooLong(request.getAccountPositioning(), 500)) return "账号定位不能超过 500 个字符";
         if (request.getFollowerCount() != null && request.getFollowerCount() < 0) return "粉丝数不能为负数";
         return null;
@@ -237,10 +241,37 @@ public class ContentGrowthController {
         if (blank(request.getTitle())) return "作品标题不能为空";
         if (request.getTitle().trim().length() > 500) return "作品标题不能超过 500 个字符";
         if (tooLong(request.getWorkUrl(), 1000) || tooLong(request.getCoverUrl(), 1000)) return "链接不能超过 1000 个字符";
+        if (!isSafeOptionalHttpUrl(request.getWorkUrl()) || !isSafeOptionalHttpUrl(request.getCoverUrl())) {
+            return "作品与封面链接仅支持 http:// 或 https://";
+        }
         if (tooLong(request.getContentType(), 40)) return "内容类型不能超过 40 个字符";
         if (hasNegative(request.getPlayCount(), request.getLikeCount(), request.getCommentCount(), request.getCollectCount(),
                 request.getShareCount(), request.getFollowerGain())) return "数据指标不能为负数";
         return null;
+    }
+
+    private String validateCompetitor(ContentGrowthDTO.CompetitorRequest request) {
+        if (request == null || blank(request.getPlatform()) || blank(request.getAccountName())) {
+            return "平台和账号名不能为空";
+        }
+        if (!SUPPORTED_PLATFORMS.contains(request.getPlatform().trim())) return "不支持的内容平台";
+        if (request.getAccountName().trim().length() > 120) return "账号名不能超过 120 个字符";
+        if (tooLong(request.getHomepageUrl(), 1000)) return "主页链接不能超过 1000 个字符";
+        if (!isSafeOptionalHttpUrl(request.getHomepageUrl())) return "主页链接仅支持 http:// 或 https://";
+        if (tooLong(request.getNote(), 500)) return "备注不能超过 500 个字符";
+        return null;
+    }
+
+    private boolean isSafeOptionalHttpUrl(String value) {
+        if (value == null || value.isBlank()) return true;
+        try {
+            java.net.URI uri = java.net.URI.create(value.trim());
+            String scheme = uri.getScheme();
+            return scheme != null && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    && uri.getHost() != null && !uri.getHost().isBlank();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private boolean tooLong(String value, int max) {

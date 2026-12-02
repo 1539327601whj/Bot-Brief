@@ -143,11 +143,29 @@ class AShareObservationResult(TypedDict):
     error: Optional[str]
 
 
+import threading
+
+_HTTP_SESSION_LOCAL = threading.local()
 _HTTP_SESSION: Optional[requests.Session] = None
 _JSON_UNSET = object()
 
+_EASTMONEY_NO_RETRY_PREFIXES = (
+    "https://push2.eastmoney.com/",
+    "https://push2his.eastmoney.com/",
+    "https://datacenter-web.eastmoney.com/",
+    "https://api.fund.eastmoney.com/",
+    "http://push2.eastmoney.com/",
+    "http://push2his.eastmoney.com/",
+    "http://datacenter-web.eastmoney.com/",
+    "http://api.fund.eastmoney.com/",
+)
+
 DISCLAIMER = "数据说明：本报告汇总公开市场数据，仅用于核对数据、市场状态与风险；不同估值口径不可直接横向比较，不构成投资建议或买卖依据。"
 ETF_REFRESH_MARKER = "<!-- ETF_DATA_REFRESH:IOPV -->"
+
+
+def _redact_webhook_url(text: Any) -> str:
+    return re.sub(r"([?&]key=)[^&\s'\"\\]+", r"\1***", str(text), flags=re.IGNORECASE)
 
 
 def now_beijing() -> datetime:
@@ -156,6 +174,8 @@ def now_beijing() -> datetime:
 
 def build_http_session() -> requests.Session:
     session = requests.Session()
+    # 国内行情/估值链路禁止继承本机代理（如 7890），避免开发环境请求失败。
+    session.trust_env = False
     retry = Retry(
         total=2,
         connect=2,
@@ -170,15 +190,20 @@ def build_http_session() -> requests.Session:
     adapter = HTTPAdapter(max_retries=retry)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
+    # 东财按 IP 限流，绝不自动重试；requests 按最长前缀匹配适配器。
+    no_retry = HTTPAdapter(max_retries=0)
+    for prefix in _EASTMONEY_NO_RETRY_PREFIXES:
+        session.mount(prefix, no_retry)
     return session
 
 
 def http_get(url: str, **kwargs: Any) -> requests.Response:
-    """统一 GET；注入或 mock 本函数即可离线测试。"""
-    global _HTTP_SESSION
-    if _HTTP_SESSION is None:
-        _HTTP_SESSION = build_http_session()
-    return _HTTP_SESSION.get(url, **kwargs)
+    """统一 GET（线程隔离 Session）；注入或 mock 本函数即可离线测试。"""
+    session = getattr(_HTTP_SESSION_LOCAL, "session", None)
+    if session is None:
+        session = build_http_session()
+        _HTTP_SESSION_LOCAL.session = session
+    return session.get(url, **kwargs)
 
 
 def finite_positive(value: Any, maximum: Optional[float] = None) -> Optional[float]:
@@ -2703,9 +2728,9 @@ def push_to_wechat(content: str, webhook_url: str, max_attempts: int = 3) -> boo
             if resp.status_code not in RETRYABLE_STATUS_CODES and errcode not in WECHAT_RETRYABLE_ERRCODES:
                 return False
         except (requests.ConnectionError, requests.Timeout) as e:
-            logger.warning("⚠️ ETF 企业微信推送失败: %s", e)
+            logger.warning("⚠️ ETF 企业微信推送失败: %s", _redact_webhook_url(e))
         except requests.RequestException as e:
-            logger.exception("❌ ETF 企业微信推送失败且不可重试: %s", e)
+            logger.error("❌ ETF 企业微信推送失败且不可重试: %s: %s", type(e).__name__, _redact_webhook_url(e))
             return False
         if attempt < max_attempts - 1:
             time.sleep(attempt + 1)
@@ -2968,9 +2993,12 @@ def main() -> None:
     if dry_run:
         logger.warning("🧪 ETF_DRY_RUN 已开启，跳过本地报告文件写入")
     else:
-        with open(report_file, "w", encoding="utf-8") as f:
-            f.write(report)
-        logger.info("💾 已保存: %s", report_file)
+        try:
+            with open(report_file, "w", encoding="utf-8") as f:
+                f.write(report)
+            logger.info("💾 已保存: %s", report_file)
+        except OSError as e:
+            logger.warning("⚠️ 本地报告文件保存失败（不影响后续入库与推送）: %s", e)
 
     wx_content = convert_to_wework_markdown(build_wechat_report(snapshots, edition, stock_observations))
     run_id = os.environ.get("GITHUB_RUN_ID", "local")
@@ -2978,17 +3006,16 @@ def main() -> None:
     if dry_run:
         logger.warning("🧪 ETF_DRY_RUN 已开启，跳过后端报告存储和企业微信推送")
         logger.info("%s", wx_content)
-    else:
+    elif backend_configured:
         if not push_to_backend(edition, today, title, report, build_summary(snapshots), run_id):
             logger.error("❌ ETF 报告同步到后端失败，本次不继续推送")
             sys.exit(1)
-        if backend_configured:
-            logger.warning("📬 推送由后端订阅渠道负责，跳过脚本直推企业微信")
-        elif not push_to_wechat(wx_content, webhook_url):
-            logger.error("❌ ETF 企业微信推送失败，报告已入库")
+        logger.warning("📬 推送由后端订阅渠道负责，跳过脚本直推企业微信")
+    else:
+        if not push_to_wechat(wx_content, webhook_url):
+            logger.error("❌ ETF 企业微信推送失败")
             sys.exit(1)
-        else:
-            record_ops_delivery(edition, today, success=True)
+        record_ops_delivery(edition, today, success=True)
 
     logger.info("\n✅ 市场观察完成！(%s)", now_beijing().strftime('%H:%M:%S'))
 

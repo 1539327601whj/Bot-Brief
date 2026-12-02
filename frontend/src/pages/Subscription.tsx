@@ -3,7 +3,7 @@ import { ConfigProvider, TimePicker } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { Link } from 'react-router-dom'
 import dayjs from '../utils/dayjs'
-import api, { TOKEN_KEY } from '../utils/api'
+import api from '../utils/api'
 import { DEFAULT_WEEKDAY_FROM, DEFAULT_WEEKDAY_TO, WEEKDAY_OPTIONS, weekdaysOf } from '../utils/weekdays'
 import { MAX_INTENT_LENGTH, normalizeIntent, topicIntentHint, topicOverview } from '../utils/topicOverview'
 import { defaultSiteVisible, topicSiteVisible } from '../utils/topicVisibility'
@@ -160,7 +160,7 @@ const apiMessage = (error?: any, body?: any, fallback = '请求失败') => {
 }
 
 export default function Subscription() {
-  const { user, authReady, logout } = useAuth()
+  const { user, token, authReady, logout } = useAuth()
   const { theme } = useTheme()
   const isDemo = user?.accountType === 'DEMO'
   const isAdmin = user?.role === 'ADMIN'
@@ -511,11 +511,8 @@ export default function Subscription() {
     const topic = normalizeInterest(customInput)
     if (!topic) return showMessage('请输入感兴趣的内容', 'error')
     if (interestLength(topic) > MAX_INTEREST_LENGTH) return showMessage(`每个兴趣不能超过 ${MAX_INTEREST_LENGTH} 个字符`, 'error')
-    const exists = topics.some(name => interestKey(name) === interestKey(topic))
-    if (!exists && subscribedTopics.length >= MAX_INTERESTS) {
-      return showMessage(`兴趣总数不能超过 ${MAX_INTERESTS} 个`, 'error')
-    }
-    if (!exists && new Set([...topics, topic].map(interestKey)).size > MAX_INTERESTS) {
+    const alreadySubscribed = subscribedTopics.some(name => interestKey(name) === interestKey(topic))
+    if (!alreadySubscribed && subscribedTopics.length >= MAX_INTERESTS) {
       return showMessage(`兴趣总数不能超过 ${MAX_INTERESTS} 个`, 'error')
     }
     subscribeTopics([topic])
@@ -532,7 +529,7 @@ export default function Subscription() {
 
   const handleSave = async () => {
     if (isDemo) return
-    if (!localStorage.getItem(TOKEN_KEY)) {
+    if (!token) {
       showMessage('登录已过期，请退出后重新登录再保存', 'error')
       logout()
       return
@@ -911,7 +908,7 @@ export default function Subscription() {
                 disabled={isDemo}
                 placeholder="添加自定义兴趣，如：黄仁勋"
                 onChange={event => setCustomInput(event.target.value)}
-                onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addCustomInterest() } }}
+                onKeyDown={event => { if (!event.nativeEvent.isComposing && event.key === 'Enter') { event.preventDefault(); addCustomInterest() } }}
               />
               <button type="button" disabled={isDemo} onClick={addCustomInterest}>添加兴趣</button>
             </div>

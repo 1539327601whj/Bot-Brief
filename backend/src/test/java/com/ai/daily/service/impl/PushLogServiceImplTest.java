@@ -2,6 +2,7 @@ package com.ai.daily.service.impl;
 
 import com.ai.daily.entity.PushLog;
 import com.ai.daily.mapper.PushLogMapper;
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -44,13 +45,24 @@ class PushLogServiceImplTest {
         failed.setErrorMessage("企业微信返回失败");
         PushLogServiceImpl service = spy(new PushLogServiceImpl());
         doReturn(failed).when(service).getOne(any());
-        doReturn(true).when(service).updateById(failed);
+        doReturn(true).when(service).update(any(Wrapper.class));
 
         assertThat(service.claimScheduled(1L, 22L, 10L, "wechat", "scheduled:2026-08-31:20:00:1:10"))
                 .isEqualTo(7L);
-        assertThat(failed.getStatus()).isEqualTo("sending");
-        assertThat(failed.getReportId()).isEqualTo(22L);
-        assertThat(failed.getErrorMessage()).isNull();
+        verify(service).update(any(Wrapper.class));
+    }
+
+    @Test
+    void claimScheduledReturnsNullWhenCasRetryLosesRace() {
+        PushLog failed = new PushLog();
+        failed.setId(7L);
+        failed.setStatus("failed");
+        PushLogServiceImpl service = spy(new PushLogServiceImpl());
+        doReturn(failed).when(service).getOne(any());
+        doReturn(false).when(service).update(any(Wrapper.class));
+
+        assertThat(service.claimScheduled(1L, 22L, 10L, "wechat", "scheduled:2026-08-31:20:00:1:10"))
+                .isNull();
     }
 
     @Test
@@ -102,12 +114,11 @@ class PushLogServiceImplTest {
         PushLogServiceImpl service = spy(new PushLogServiceImpl());
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
         doReturn(null, failed).when(service).getOne(any());
-        doReturn(true).when(service).updateById(failed);
+        doReturn(true).when(service).update(any(Wrapper.class));
 
         assertThat(service.claimScheduled(1L, 20L, 10L, "wechat", "scheduled:2026-09-02:15:10:1:10"))
                 .isEqualTo(13L);
-        assertThat(failed.getStatus()).isEqualTo("sending");
-        verify(service).updateById(failed);
+        verify(service).update(any(Wrapper.class));
     }
 
     @Test

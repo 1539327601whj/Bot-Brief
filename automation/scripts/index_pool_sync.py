@@ -51,8 +51,9 @@ CSINDEX_CONCURRENCY = 3
 CSINDEX_JITTER_SECONDS = (0.1, 0.3)
 # 一轮最多取多少个中证指数。真到 200+ 条时按 INDEX_POOL_CSINDEX_MAX 往下压。
 INDEX_POOL_CSINDEX_MAX = 250
-# 池子里每只 ETF 推多少根日线。点击时按最近 250 根算价格位置，留一点余量。
-POOL_PRICE_BARS = 260
+# 池子里每只 ETF 推多少根日线。与 etf_report.PRICE_HISTORY_LIMIT（800，约 3.3 年）对齐，
+# 一次拉取零额外外呼，支持在低估精选里算出 3 年年化与 3 年最大回撤修复（ADR-015）。
+POOL_PRICE_BARS = 800
 # 与后端 MarketValuationHistoryServiceImpl.MAX_BATCH / 控制器 @Size 一致。
 VALUATION_INGEST_BATCH_SIZE = 250
 # 「本机今天已跑过」的硬哨兵。防的是调试时反复跑把中证官网惹毛，

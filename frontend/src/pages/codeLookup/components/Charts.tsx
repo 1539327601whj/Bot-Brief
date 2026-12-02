@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import type { EChartsOption } from 'echarts'
 import EChart, { type ChartColors } from '../../../components/EChart'
 import { useTheme } from '../../../context/ThemeContext'
@@ -41,22 +41,27 @@ function RangeSwitch({ range, onRange }: RangeProps) {
   )
 }
 
-/** 简单移动平均；窗口不足的位置返回 null，ECharts 会自然断线，而不是画一条假线。 */
+/** 简单移动平均；窗口不足或含缺失点时返回 null，避免滑窗累计和永久偏移。 */
 export function movingAverage(points: PricePoint[], window: number): Array<number | null> {
   const out: Array<number | null> = []
   let sum = 0
+  let validCount = 0
   for (let i = 0; i < points.length; i += 1) {
-    const close = points[i].close
-    if (close === null || close === undefined) {
-      out.push(null)
-      continue
-    }
-    sum += Number(close)
     if (i >= window) {
       const drop = points[i - window].close
-      if (drop !== null && drop !== undefined) sum -= Number(drop)
+      if (drop !== null && drop !== undefined) {
+        sum -= Number(drop)
+        validCount -= 1
+      }
     }
-    out.push(i >= window - 1 ? sum / window : null)
+    const close = points[i].close
+    if (close !== null && close !== undefined) {
+      sum += Number(close)
+      validCount += 1
+      out.push(validCount === window ? sum / window : null)
+    } else {
+      out.push(null)
+    }
   }
   return out
 }
@@ -78,10 +83,13 @@ interface PriceChartProps extends RangeProps {
 export function PriceChart({ points, interval, loading, note, zoneLow, zoneHigh, stopLoss,
   range, onRange }: PriceChartProps) {
   const { theme } = useTheme()
-  const hasOhlc = points.some(p => p.open !== null && p.high !== null && p.low !== null)
-  const ma20 = movingAverage(points, 20)
-  const ma60 = movingAverage(points, 60)
-  const ma250 = movingAverage(points, 250)
+  const hasOhlc = useMemo(
+    () => points.some(p => p.open !== null && p.high !== null && p.low !== null),
+    [points],
+  )
+  const ma20 = useMemo(() => movingAverage(points, 20), [points])
+  const ma60 = useMemo(() => movingAverage(points, 60), [points])
+  const ma250 = useMemo(() => movingAverage(points, 250), [points])
 
   const buildOption = useCallback((c: ChartColors): EChartsOption => {
     const categories = points.map(p => p.date)
@@ -168,7 +176,7 @@ export function PriceChart({ points, interval, loading, note, zoneLow, zoneHigh,
           showSymbol: false,
           lineStyle: { color: c.accentStrong, width: 1, type: 'dashed' },
         },
-        ...(priceSeries[0].type === 'candlestick' && marks.length > 0
+        ...(marks.length > 0
           ? [{
               name: '参考位',
               type: 'line' as const,
@@ -335,7 +343,10 @@ export function ValuationChart({ points, loading, note, range, onRange }: {
 
 export function FinancialTrendChart({ reports }: { reports: FinancialView[] }) {
   const { theme } = useTheme()
-  const ordered = [...reports].sort((a, b) => a.reportDate.localeCompare(b.reportDate))
+  const ordered = useMemo(
+    () => [...reports].sort((a, b) => a.reportDate.localeCompare(b.reportDate)),
+    [reports],
+  )
   const buildOption = useCallback((c: ChartColors): EChartsOption => ({
     animation: false,
     backgroundColor: 'transparent',
@@ -396,9 +407,14 @@ export function MoneyFlowChart({ points, loading, note }: {
   note: string | null
 }) {
   const { theme } = useTheme()
-  const ordered = [...points].sort((a, b) => a.date.localeCompare(b.date))
-  const inYi = (value: number | null) => (value === null ? null : Number(value) / 1e8)
-  const main = ordered.map(p => inYi(p.mainNet))
+  const ordered = useMemo(
+    () => [...points].sort((a, b) => a.date.localeCompare(b.date)),
+    [points],
+  )
+  const main = useMemo(
+    () => ordered.map(p => (p.mainNet === null ? null : Number(p.mainNet) / 1e8)),
+    [ordered],
+  )
 
   const buildOption = useCallback((c: ChartColors): EChartsOption => ({
     animation: false,
@@ -453,7 +469,10 @@ export function MoneyFlowChart({ points, loading, note }: {
 
 export function IndustryDonut({ items }: { items: IndustryView[] }) {
   const { theme } = useTheme()
-  const usable = items.filter((item): item is IndustryView & { weight: number } => item.weight !== null)
+  const usable = useMemo(
+    () => items.filter((item): item is IndustryView & { weight: number } => item.weight !== null),
+    [items],
+  )
   const buildOption = useCallback((c: ChartColors): EChartsOption => ({
     animation: false,
     backgroundColor: 'transparent',

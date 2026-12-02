@@ -50,17 +50,7 @@ jobs:
           rm -rf "$stage"
           mkdir -p "$stage/dist"
           cp -a frontend/dist/. "$stage/dist/"
-          printf '%s\n' \
-            'server {' \
-            '    listen 80;' \
-            '' \
-            '    location / {' \
-            '        root /usr/share/nginx/html;' \
-            '        index index.html index.htm;' \
-            '        try_files $uri $uri/ /index.html;' \
-            '    }' \
-            '}' \
-            > "$stage/default.conf"
+          cp frontend/nginx.conf "$stage/default.conf"
           tar -czf "$RUNNER_TEMP/$archive" -C "$stage" dist default.conf
           (cd "$RUNNER_TEMP" && sha256sum "$archive" > "$archive.sha256")
           echo "tag=$image_tag" >> "$GITHUB_OUTPUT"
@@ -171,7 +161,7 @@ jobs:
           test -d dist
           test -f default.conf
           base_image=""
-          for candidate in bot-brief-frontend:local bot-brief-frontend:previous nginx:alpine; do
+          for candidate in nginx:alpine bot-brief-frontend:local bot-brief-frontend:previous; do
             if docker image inspect "$candidate" >/dev/null 2>&1; then
               base_image="$candidate"
               break

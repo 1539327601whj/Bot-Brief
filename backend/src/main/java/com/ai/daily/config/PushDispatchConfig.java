@@ -21,6 +21,8 @@ public class PushDispatchConfig {
         executor.setQueueCapacity(200);
         executor.setThreadNamePrefix("push-dispatch-");
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(15);
         executor.initialize();
         log.info("推送分发线程池已初始化 core={} max={} queue={}", 4, 8, 200);
         return executor;
@@ -32,6 +34,9 @@ public class PushDispatchConfig {
         scheduler.setPoolSize(4);
         scheduler.setThreadNamePrefix("sched-");
         scheduler.setRemoveOnCancelPolicy(true);
+        scheduler.setWaitForTasksToCompleteOnShutdown(true);
+        scheduler.setAwaitTerminationSeconds(15);
+        scheduler.setErrorHandler(t -> log.error("定时任务执行异常", t));
         scheduler.initialize();
         log.info("推送调度线程池已初始化 poolSize={}", 4);
         return scheduler;

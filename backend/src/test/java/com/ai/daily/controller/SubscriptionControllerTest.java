@@ -94,7 +94,7 @@ class SubscriptionControllerTest {
 
         ArgumentCaptor<String> schedulesJson = ArgumentCaptor.forClass(String.class);
         verify(subscriptionService).updateForUser(anyLong(), any(), any(), schedulesJson.capture(), any(), any(), any(), any(), any());
-        assertThat(schedulesJson.getValue()).contains("11").doesNotContain("12");
+        assertThat(schedulesJson.getValue()).contains("\"channelIds\":[11]");
     }
 
     @Test

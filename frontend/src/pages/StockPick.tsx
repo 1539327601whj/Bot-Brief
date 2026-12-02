@@ -57,6 +57,44 @@ interface PricePosition {
   available: boolean
 }
 
+interface StockProspectDimension {
+  key: string
+  label: string
+  weight: number
+  score: number | null
+  coverage: number | null
+  note: string
+}
+
+interface StockProspect {
+  verdict: 'STRONG_PROSPECT' | 'SOLID_VALUE' | 'NEED_VERIFY' | 'WATCH_RISK' | string
+  verdictLabel: string
+  score: number | null
+  coverage: number
+  longTermTag: 'UP' | 'MIXED' | 'FLAT_OR_DOWN' | 'INSUFFICIENT' | string
+  longTermLabel: string
+  sunsetRisk: boolean
+  peg: number | null
+  pegBasis: string | null
+  pePercentile: number | null
+  valuationPeTtm: number | null
+  peHistoryCount: number | null
+  peWindowFrom: string | null
+  peAsOf: string | null
+  revenueCagr3y: number | null
+  profitCagr3y: number | null
+  ocfToNetProfit: number | null
+  goodwillRatio: number | null
+  receivableRatio: number | null
+  currentRatio: number | null
+  latestReportDate: string | null
+  warehouseFinancialHit: boolean
+  warehouseValuationHit: boolean
+  dimensions: StockProspectDimension[]
+  highlights: string[]
+  warnings: string[]
+}
+
 interface Selected {
   row: StockRow
   bucket: 'STEADY' | 'GROWTH'
@@ -67,6 +105,32 @@ interface Selected {
   risks: string[]
   degradations: string[]
   position: PricePosition | null
+  prospect?: StockProspect | null
+}
+
+interface EtfAssessmentDimension {
+  key: string
+  label: string
+  weight: number
+  score: number | null
+  coverage: number | null
+  notApplicable: boolean
+  note: string
+}
+
+interface EtfAssessment {
+  role: 'GROWTH_SWING' | 'CORE_BROAD' | 'DIVIDEND_HOLD' | 'OVERSEAS_CORE' | 'SECTOR_OTHER' | string
+  roleLabel: string
+  stage: 'LOW_PICK' | 'WATCH_MID' | 'HIGH_TRIM' | 'CAUTION_SUNSET' | 'INSUFFICIENT' | string
+  stageLabel: string
+  score: number | null
+  coverage: number
+  dimensions: EtfAssessmentDimension[]
+  highlights: string[]
+  risks: string[]
+  strategyTip: string
+  overseasPremiumNote: string | null
+  sunsetFlag: boolean
 }
 
 /**
@@ -118,6 +182,11 @@ interface IndexFundItem {
   qualification: 'qualified' | 'blocked' | 'unconfirmed' | 'no_conditions'
   /** 被哪条挡下 / 哪条判不了。`blocked`、`unconfirmed` 时非空。 */
   qualificationReasons: string[]
+  threeYearCagr?: number | null
+  fiveYearCagr?: number | null
+  maxDrawdownThreeYear?: number | null
+  threeYearDrawdownRecovered?: boolean | null
+  assessment?: EtfAssessment | null
 }
 
 /** 回显当时生效的条件（解析默认值之后）。后端一直有这一块，前端此前漏声明了。 */
@@ -135,6 +204,7 @@ interface ScreenerParamsView {
   excludedIndustries: string[]
   revenueGrowthMin: number | null
   profitGrowthMin: number | null
+  excludeLongTermWeak?: boolean | null
 }
 
 /**
@@ -179,6 +249,84 @@ interface HistoryPage {
 
 /** 类别顺序。**顺序在这里写死**，不按数据里出现的先后——那会随池子内容变来变去。 */
 const CATEGORY_ORDER = ['broad', 'strategy', 'sector', 'theme', 'overseas', 'other']
+
+const ROLE_TABS = [
+  { key: 'ALL', label: '全部策略' },
+  { key: 'GROWTH_SWING', label: '科技与创业板 · 波段' },
+  { key: 'CORE_BROAD', label: '核心宽基 · 攒底仓' },
+  { key: 'DIVIDEND_HOLD', label: '红利与价值 · 长持' },
+  { key: 'OVERSEAS_CORE', label: '海外优质 · 纳指标普' },
+  { key: 'SECTOR_OTHER', label: '传统与周期' },
+] as const
+
+const STAGE_TABS = [
+  { key: 'LOW_PICK', label: '低估与前景精选' },
+  { key: 'HIGH_TRIM', label: '高位止盈观察' },
+  { key: 'WATCH_MID', label: '中性 · 定投跟踪' },
+  { key: 'CAUTION_SUNSET', label: '夕阳 / 风险警示' },
+] as const
+
+function stageBadgeClass(stage: string): string {
+  switch (stage) {
+    case 'LOW_PICK':
+      return 'stage-low'
+    case 'HIGH_TRIM':
+      return 'stage-high'
+    case 'CAUTION_SUNSET':
+      return 'stage-caution'
+    case 'WATCH_MID':
+      return 'stage-mid'
+    default:
+      return 'stage-muted'
+  }
+}
+
+function verdictBadgeClass(verdict: string): string {
+  switch (verdict) {
+    case 'STRONG_PROSPECT':
+      return 'stage-low'
+    case 'SOLID_VALUE':
+      return 'stage-mid'
+    case 'WATCH_RISK':
+      return 'stage-caution'
+    default:
+      return 'stage-muted'
+  }
+}
+
+function longTermBadgeClass(tag: string): string {
+  switch (tag) {
+    case 'UP':
+      return 'stage-low'
+    case 'MIXED':
+      return 'stage-high'
+    case 'FLAT_OR_DOWN':
+      return 'stage-caution'
+    default:
+      return 'stage-muted'
+  }
+}
+
+function sortStocks(items: Selected[], sortBy: 'score' | 'prospect'): Selected[] {
+  if (sortBy === 'score') return items
+  return [...items].sort((a, b) => {
+    const sa = a.prospect?.score ?? -1
+    const sb = b.prospect?.score ?? -1
+    if (sb !== sa) return sb - sa
+    if (b.score !== a.score) return b.score - a.score
+    return a.row.code.localeCompare(b.row.code)
+  })
+}
+
+function compareByAssessmentScore(a: IndexFundItem, b: IndexFundItem) {
+  const sa = a.assessment?.score ?? -1
+  const sb = b.assessment?.score ?? -1
+  if (sb !== sa) return sb - sa
+  const pa = a.pePercentile ?? 999
+  const pb = b.pePercentile ?? 999
+  if (pa !== pb) return pa - pb
+  return a.indexCode.localeCompare(b.indexCode)
+}
 
 const CATEGORY_LABEL: Record<string, string> = {
   broad: '宽基',
@@ -237,6 +385,7 @@ interface Form {
   excludedIndustries: string[]
   revenueGrowthMin: string
   profitGrowthMin: string
+  excludeLongTermWeak: boolean
 }
 
 const DEFAULT_FORM: Form = {
@@ -253,6 +402,7 @@ const DEFAULT_FORM: Form = {
   excludedIndustries: [],
   revenueGrowthMin: '',
   profitGrowthMin: '',
+  excludeLongTermWeak: true,
 }
 
 /** 人工核实清单：这些事项没有数据源，只能由人去看公告。 */
@@ -357,6 +507,7 @@ function buildPayload(form: Form) {
     mode: form.mode,
     bucket: form.bucket,
     perBucket: Number(form.perBucket),
+    excludeLongTermWeak: form.excludeLongTermWeak,
   }
   const putNumber = (key: string, raw: string) => {
     if (raw.trim() === '') return
@@ -403,6 +554,7 @@ function paramRows(p: ScreenerParamsView): Array<[string, string]> {
   else rows.push(['资产负债率上限', '按档位默认（稳健 65% / 成长 75%）'])
   if (p.revenueGrowthMin !== null) rows.push(['营收同比下限', `${num(p.revenueGrowthMin)}%`])
   if (p.profitGrowthMin !== null) rows.push(['净利同比下限', `${num(p.profitGrowthMin)}%`])
+  rows.push(['排除长期走弱 / 夕阳标的', p.excludeLongTermWeak ? '已开启' : '未开启'])
   rows.push(['排除行业', p.excludedIndustries.length > 0 ? p.excludedIndustries.join('、') : '不排除'])
   return rows
 }
@@ -429,6 +581,7 @@ function formFromParams(p: ScreenerParamsView): Form {
     excludedIndustries: p.excludedIndustries ?? [],
     revenueGrowthMin: s(p.revenueGrowthMin),
     profitGrowthMin: s(p.profitGrowthMin),
+    excludeLongTermWeak: Boolean(p.excludeLongTermWeak),
   }
 }
 
@@ -487,10 +640,11 @@ function List({ title, items, tone }: { title: string; items: string[]; tone: 'r
 function StockCandidate({ item, rank }: { item: Selected; rank: number }) {
   const r = item.row
   const pos = item.position
+  const p = item.prospect ?? null
   const risky = item.risks.length > 0
 
   return (
-    <article className="stockpick-card">
+    <article className={`stockpick-card ${p ? `stockpick-stock-card ${verdictBadgeClass(p.verdict)}` : ''}`}>
       <header className="stockpick-card-head">
         <div>
           <h4>
@@ -503,7 +657,22 @@ function StockCandidate({ item, rank }: { item: Selected; rank: number }) {
             <span className={`stockpick-badge risk-${item.bucket === 'STEADY' ? 'low' : 'mid'}`}>
               风险等级 {item.bucket === 'STEADY' ? '中低' : '中'}
             </span>
-            <span className="stockpick-score">综合分 {num(item.score, 1)}</span>
+            {p && (
+              <span className={`stockpick-badge ${verdictBadgeClass(p.verdict)}`}>
+                {p.verdictLabel}
+              </span>
+            )}
+            {p && (
+              <span className={`stockpick-badge ${longTermBadgeClass(p.longTermTag)}`}>
+                {p.longTermLabel}
+              </span>
+            )}
+            <span className="stockpick-score">池内分 {num(item.score, 1)}</span>
+            {p && p.score !== null && (
+              <span className="stockpick-score">
+                前景分 {num(p.score, 1)} <em>· 覆盖 {(p.coverage * 100).toFixed(0)}%</em>
+              </span>
+            )}
           </div>
         </div>
       </header>
@@ -512,17 +681,102 @@ function StockCandidate({ item, rank }: { item: Selected; rank: number }) {
         <div><label>最新价</label><span>{num(r.price)}</span></div>
         <div><label>当日</label><span>{signed(r.pctChange)}</span></div>
         <div><label>PE(TTM)</label><span>{num(r.peTtm)}</span></div>
+        <div>
+          <label>{p?.pegBasis ? `PEG（${p.pegBasis}）` : 'PEG'}</label>
+          <span>{p?.peg == null ? '未确认' : num(p.peg, 2)}</span>
+        </div>
         <div><label>市净率</label><span>{num(r.pb)}</span></div>
         <div><label>股息率</label><span>{r.dividendYield === null ? '—' : `${num(r.dividendYield)}%`}</span></div>
         <div><label>ROE(加权)</label><span>{r.roe === null ? '—' : `${num(r.roe)}%`}</span></div>
         <div><label>资产负债率</label><span>{r.debtRatio === null ? '—' : `${num(r.debtRatio)}%`}</span></div>
         <div><label>毛利率</label><span>{r.grossMargin === null ? '—' : `${num(r.grossMargin)}%`}</span></div>
+        <div><label>营收同比</label><span>{signed(r.revenueGrowth)}</span></div>
+        <div><label>净利同比</label><span>{signed(r.profitGrowth)}</span></div>
         <div>
           <label>总市值</label>
           <span>{r.totalMarketCap === null && r.floatMarketCap === null ? '—' : yi((r.totalMarketCap ?? r.floatMarketCap ?? 0) / 1e8)}</span>
         </div>
         <div><label>成交额</label><span>{r.amount === null ? '—' : yi(r.amount / 1e8)}</span></div>
       </div>
+
+      {p && (
+        <div className="stockpick-prospect-box">
+          <h5>多期财报质量与本地同源估值核对（零外呼读仓库）</h5>
+          <div className="stockpick-numbers">
+            <div className={p.warehouseValuationHit ? '' : 'stockpick-cell-wide'}>
+              <label>自身 PE 历史分位（同源）</label>
+              <span className={p.warehouseValuationHit ? '' : 'stockpick-muted-val'}>
+                {p.pePercentile != null
+                  ? `${num(p.pePercentile, 1)}%（${p.peHistoryCount ?? '—'} 日 · 自 ${p.peWindowFrom ?? '—'}）`
+                  : '本地仓库待同步（点底部去代码查询可实时拉取）'}
+              </span>
+            </div>
+            <div>
+              <label>营收 3 年 CAGR</label>
+              <span className={p.revenueCagr3y == null ? 'stockpick-muted-val' : ''}>
+                {p.revenueCagr3y == null ? (p.warehouseFinancialHit ? '年报不足 3 年' : '仓库待同步') : signed(p.revenueCagr3y)}
+              </span>
+            </div>
+            <div>
+              <label>净利 3 年 CAGR</label>
+              <span className={p.profitCagr3y == null ? 'stockpick-muted-val' : ''}>
+                {p.profitCagr3y == null ? (p.warehouseFinancialHit ? '年报不足或亏损' : '仓库待同步') : signed(p.profitCagr3y)}
+              </span>
+            </div>
+            <div>
+              <label>经营现金流 / 净利</label>
+              <span className={p.ocfToNetProfit == null ? 'stockpick-muted-val' : ''}>
+                {p.ocfToNetProfit == null ? (p.warehouseFinancialHit ? '未披露或净利≤0' : '仓库待同步') : `${num(p.ocfToNetProfit, 2)}x`}
+              </span>
+            </div>
+            <div>
+              <label>商誉占净资产</label>
+              <span className={p.goodwillRatio == null ? 'stockpick-muted-val' : ''}>
+                {p.goodwillRatio == null ? (p.warehouseFinancialHit ? '未披露' : '仓库待同步') : `${num(p.goodwillRatio, 1)}%`}
+              </span>
+            </div>
+            <div>
+              <label>应收占营收</label>
+              <span className={p.receivableRatio == null ? 'stockpick-muted-val' : ''}>
+                {p.receivableRatio == null ? (p.warehouseFinancialHit ? '未披露' : '仓库待同步') : `${num(p.receivableRatio, 1)}%`}
+              </span>
+            </div>
+            <div>
+              <label>流动比率</label>
+              <span className={p.currentRatio == null ? 'stockpick-muted-val' : ''}>
+                {p.currentRatio == null ? (p.warehouseFinancialHit ? '未披露' : '仓库待同步') : `${num(p.currentRatio, 2)}x`}
+              </span>
+            </div>
+            <div>
+              <label>仓库最新财报期</label>
+              <span className={p.latestReportDate == null ? 'stockpick-muted-val' : ''}>
+                {p.latestReportDate ?? '仓库待同步'}
+              </span>
+            </div>
+          </div>
+
+          <div className="stockpick-factors">
+            {p.dimensions.map(d => (
+              <div key={d.key} className="stockpick-factor" title={d.note}>
+                <span className="stockpick-factor-label">{d.label}</span>
+                <span className="stockpick-factor-track">
+                  <span
+                    className={`stockpick-factor-fill ${d.score === null ? 'na' : ''}`}
+                    style={{ width: d.score === null ? '0%' : `${Math.max(0, Math.min(100, d.score))}%` }}
+                  />
+                </span>
+                <span className="stockpick-factor-value">
+                  {d.score === null ? '待补齐' : num(d.score, 1)}
+                  <em> · 权重 {d.weight}%</em>
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {p.highlights.length > 0 && <List title="前景与质量亮点" items={p.highlights} tone="reason" />}
+          {p.warnings.length > 0 && <List title="前景与财报风险提示" items={p.warnings} tone="risk" />}
+        </div>
+      )}
 
       <div className="stockpick-position">
         <h5>价格位置（前复权，非估值口径）</h5>
@@ -553,9 +807,9 @@ function StockCandidate({ item, rank }: { item: Selected; rank: number }) {
           <p className="stockpick-gap">未取到日线，价格位置维未计入本次得分。</p>
         )}
         <p className="stockpick-note">
-          个股在这个筛选口径下只有价格位置，没有 PE 历史分位：筛选器整池遍历，走的还是
-          指数那一个估值源，不逐只拉个股的 PE 长历史。想看单只个股的 PE 分位，
-          用「代码查询」——那里会按需取个股的 PE 历史序列。
+          {p?.warehouseValuationHit
+            ? `已命中本地仓库同源 PE 历史（eastmoney-valueanalysis，最新 PE ${num(p.valuationPeTtm)}，截止 ${p.peAsOf ?? '—'}），不与行情快照 f115 混用。`
+            : '该股尚未写入本地仓库 PE 历史；筛选页不逐只外呼东财估值历史，点下方「去代码查询」可按需实时拉取完整 PE 分位与六维诊断。'}
         </p>
       </div>
 
@@ -564,6 +818,12 @@ function StockCandidate({ item, rank }: { item: Selected; rank: number }) {
       <List title="入选理由（全部来自上方数字）" items={item.reasons} tone="reason" />
       {risky && <List title="风险清单" items={item.risks} tone="risk" />}
       {item.degradations.length > 0 && <List title="数据降级" items={item.degradations} tone="risk" />}
+
+      <div className="stockpick-card-foot">
+        <Link className="stockpick-detail-link" to={`/code-lookup?code=${encodeURIComponent(r.code)}`}>
+          去代码查询查看六维深度诊断、完整历史分位与参考区间 →
+        </Link>
+      </div>
     </article>
   )
 }
@@ -616,10 +876,103 @@ function qualBadge(q: IndexFundItem['qualification']): { text: string; cls: stri
   }
 }
 
+function EtfPickCard({ item, rank }: { item: IndexFundItem; rank: number }) {
+  const a = item.assessment
+  if (!a) return null
+  const recoveredText = item.maxDrawdownThreeYear == null
+    ? '样本不足'
+    : item.threeYearDrawdownRecovered === null || item.threeYearDrawdownRecovered === undefined
+      ? '未确认'
+      : item.threeYearDrawdownRecovered ? '已修复' : '未回到高点'
+
+  return (
+    <article className={`stockpick-card stockpick-etf-pick-card ${stageBadgeClass(a.stage)}`}>
+      <header className="stockpick-card-head">
+        <div>
+          <h4>
+            <span className="stockpick-rank">{rank}</span>
+            {item.indexName}
+            {item.etfCode && <span className="stockpick-code">{item.etfCode}</span>}
+          </h4>
+          <div className="stockpick-meta">
+            <span className="stockpick-badge stockpick-role-badge">{a.roleLabel}</span>
+            <span className={`stockpick-badge ${stageBadgeClass(a.stage)}`}>{a.stageLabel}</span>
+            {a.score !== null && (
+              <span className="stockpick-score">
+                评估分 {num(a.score, 1)} <em>· 覆盖 {(a.coverage * 100).toFixed(0)}%</em>
+              </span>
+            )}
+            {item.etfName && <span>{item.etfName}</span>}
+          </div>
+        </div>
+      </header>
+
+      <div className="stockpick-numbers">
+        <div>
+          <label>PE 分位（{item.valuationSource ?? '无源'}）</label>
+          <span>{item.pePercentile === null ? '未确认' : `${num(item.pePercentile, 1)}%`}</span>
+        </div>
+        <div><label>PE(TTM)</label><span>{item.peTtm === null ? '未确认' : num(item.peTtm)}</span></div>
+        <div><label>一年价格分位</label><span>{item.pricePercentile === null ? '未确认' : `${num(item.pricePercentile, 1)}%`}</span></div>
+        <div><label>近 3 年年化</label><span>{item.threeYearCagr == null ? '样本不足' : signed(item.threeYearCagr)}</span></div>
+        <div><label>近 5 年年化</label><span>{item.fiveYearCagr == null ? '样本不足' : signed(item.fiveYearCagr)}</span></div>
+        <div>
+          <label>3 年最大回撤</label>
+          <span>{item.maxDrawdownThreeYear == null ? '样本不足' : `${num(item.maxDrawdownThreeYear, 1)}% · ${recoveredText}`}</span>
+        </div>
+        <div><label>基金规模</label><span>{item.scaleYi === null ? '未确认' : yi(item.scaleYi)}</span></div>
+        <div><label>当日成交额</label><span>{item.amountYi === null ? '未确认' : yi(item.amountYi)}</span></div>
+      </div>
+
+      <div className="stockpick-factors">
+        {a.dimensions.map(d => (
+          <div key={d.key} className="stockpick-factor">
+            <span className="stockpick-factor-label">{d.label}</span>
+            <span className="stockpick-factor-track">
+              <span
+                className={`stockpick-factor-fill ${d.notApplicable ? 'na' : ''}`}
+                style={{ width: d.score === null ? '0%' : `${Math.max(0, Math.min(100, d.score))}%` }}
+              />
+            </span>
+            <span className="stockpick-factor-value">
+              {d.notApplicable ? '海外不适用' : d.score === null ? '待补齐' : num(d.score, 1)}
+              <em> · 权重 {d.weight}%</em>
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <div className="stockpick-strategy-tip">
+        <b>节奏参考</b>
+        <span>{a.strategyTip}</span>
+      </div>
+
+      {a.overseasPremiumNote && (
+        <div className="stockpick-overseas-tip">
+          <b>场内溢价提示</b>
+          <span>{a.overseasPremiumNote}</span>
+        </div>
+      )}
+
+      {a.highlights.length > 0 && <List title="核心依据（可核验数字）" items={a.highlights} tone="reason" />}
+      {a.risks.length > 0 && <List title="风险与缺口" items={a.risks} tone="risk" />}
+
+      {item.etfCode && (
+        <div className="stockpick-card-foot">
+          <Link className="stockpick-detail-link" to={`/code-lookup?code=${encodeURIComponent(item.etfCode)}`}>
+            去代码查询查看走势、参考区间与组合仓位 →
+          </Link>
+        </div>
+      )}
+    </article>
+  )
+}
+
 function IndexFundCard({ item }: { item: IndexFundItem }) {
   const pct = (v: number) => `${num(v, 1)}%`
   const negativePct = (v: number) => `-${num(v, 1)}%`
   const qual = qualBadge(item.qualification)
+  const assess = item.assessment
 
   return (
     <article className="stockpick-card stockpick-index-card">
@@ -631,6 +984,10 @@ function IndexFundCard({ item }: { item: IndexFundItem }) {
           </h4>
           <div className="stockpick-meta">
             <span className="stockpick-badge stockpick-cat">{categoryLabel(item.category)}</span>
+            {assess && <span className="stockpick-badge stockpick-role-badge">{assess.roleLabel}</span>}
+            {assess && (
+              <span className={`stockpick-badge ${stageBadgeClass(assess.stage)}`}>{assess.stageLabel}</span>
+            )}
             {qual && <span className={`stockpick-badge ${qual.cls}`}>{qual.text}</span>}
             {item.etfCode ? (
               <span>
@@ -656,7 +1013,30 @@ function IndexFundCard({ item }: { item: IndexFundItem }) {
         <Cell label="对 MA250" value={item.vsMa250} status={item.positionStatus} format={signed} />
         <Cell label="PE(TTM)" value={item.peTtm} status={item.peStatus} format={v => num(v)} />
         <Cell label="PE 分位" value={item.pePercentile} status={item.percentileStatus} format={pct} />
+        <div>
+          <label>近 3 年年化</label>
+          <span>{item.threeYearCagr == null ? '样本不足' : signed(item.threeYearCagr)}</span>
+        </div>
+        <div>
+          <label>近 5 年年化</label>
+          <span>{item.fiveYearCagr == null ? '样本不足' : signed(item.fiveYearCagr)}</span>
+        </div>
+        <div>
+          <label>3 年最大回撤</label>
+          <span>
+            {item.maxDrawdownThreeYear == null
+              ? '样本不足'
+              : `${num(item.maxDrawdownThreeYear, 1)}%${item.threeYearDrawdownRecovered === true ? '（已修复）' : item.threeYearDrawdownRecovered === false ? '（未修复）' : ''}`}
+          </span>
+        </div>
       </div>
+
+      {assess?.overseasPremiumNote && (
+        <div className="stockpick-overseas-tip">
+          <b>场内溢价提示</b>
+          <span>{assess.overseasPremiumNote}</span>
+        </div>
+      )}
 
       {item.etfResearch && (
         <div className="stockpick-provenance">
@@ -747,6 +1127,9 @@ export default function StockPick() {
   // 服务端返回的是一次扫描的完整口径，客户端切片是即时的，少改一处协议。
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [earningsOnly, setEarningsOnly] = useState(false)
+  const [roleFilter, setRoleFilter] = useState<string>('ALL')
+  const [stageFilter, setStageFilter] = useState<string>('LOW_PICK')
+  const [stockSort, setStockSort] = useState<'score' | 'prospect'>('prospect')
   const [expandedCategories, setExpandedCategories] = useState<string[]>([])
   const startedAt = useRef(0)
 
@@ -759,19 +1142,28 @@ export default function StockPick() {
   const [historyKey, setHistoryKey] = useState(0)
   // 当前正在回放的那条（点了「恢复这次结果」之后），用来在那一行上做标记
   const [replayedId, setReplayedId] = useState<number | null>(null)
+  const scanSeq = useRef(0)
+
+  const resetResultFilters = useCallback(() => {
+    setCategoryFilter('all')
+    setEarningsOnly(false)
+  }, [])
 
   const run = useCallback(async (payload: Record<string, unknown>) => {
     // 双保险：按钮已经置灰了，但这里再挡一次。真正生效的那道在服务端
     // （见 StockScreenerController）——只靠前端置灰，拿着 token 直接调接口照样能跑。
     if (!isAdmin) return
+    const seq = ++scanSeq.current
     setLoading(true)
     setError(null)
     setRateLimited(null)
     startedAt.current = Date.now()
     try {
       const res = await api.post('/stock-screener/scan', payload)
+      if (seq !== scanSeq.current) return
       if (res.data?.code === 200 && res.data.data) {
         setResult(res.data.data as ScanResult)
+        resetResultFilters()
         // 这一次已经被后端记进历史了，让列表跟着刷新（回到第一页，新的在最上面）
         setReplayedId(null)
         setHistoryPage(1)
@@ -785,18 +1177,21 @@ export default function StockPick() {
         setError(res.data?.message || '筛选未返回结果')
       }
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { code?: number; message?: string } } }
+      if (seq !== scanSeq.current) return
+      const err = e as { response?: { status?: number; data?: { code?: number; message?: string } } }
       setResult(null)
-      if (err.response?.data?.code === 429) {
-        setRateLimited(err.response.data.message || '行情源正在限流，请稍后再试')
+      if (err.response?.status === 429 || err.response?.data?.code === 429) {
+        setRateLimited(err.response?.data?.message || '行情源正在限流，请稍后再试')
       } else {
         setError(err.response?.data?.message || '筛选请求失败，请稍后重试')
       }
     } finally {
-      setElapsed(Date.now() - startedAt.current)
-      setLoading(false)
+      if (seq === scanSeq.current) {
+        setElapsed(Date.now() - startedAt.current)
+        setLoading(false)
+      }
     }
-  }, [isAdmin])
+  }, [isAdmin, resetResultFilters])
 
   /**
    * 拉历史列表。
@@ -847,9 +1242,11 @@ export default function StockPick() {
    * 那就不再是「那一次」了。快照里存的就是当初的返回体。
    */
   const replay = useCallback(async (id: number) => {
+    const seq = ++scanSeq.current
     setHistoryError('')
     try {
       const res = await api.get(`/stock-screener/history/${id}`)
+      if (seq !== scanSeq.current) return
       if (res.data?.code !== 200 || !res.data.data?.result) {
         setHistoryError(res.data?.message || '这次历史回放失败')
         return
@@ -861,6 +1258,7 @@ export default function StockPick() {
       const applied = (snapshot?.appliedParams
         ?? res.data.data.item?.appliedParams ?? null) as ScreenerParamsView | null
       setResult(snapshot)
+      resetResultFilters()
       if (applied) setForm(formFromParams(applied))
       setReplayedId(id)
       setError(null)
@@ -869,10 +1267,11 @@ export default function StockPick() {
       setElapsed(null)
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (e: unknown) {
+      if (seq !== scanSeq.current) return
       const err = e as { response?: { data?: { message?: string } } }
       setHistoryError(err.response?.data?.message || '这次历史回放失败')
     }
-  }, [])
+  }, [resetResultFilters])
 
   // 这里刻意**没有**「进页面自动跑一次」。东财按 IP 计时限流，自动跑等于每进出一次
   // 这个页面就消耗一次配额——反复进出本身就是撞上限流的主要来源。
@@ -929,6 +1328,33 @@ export default function StockPick() {
 
   const etfBackedCount = indexGroups.etfBacked
   const indexCounts = indexGroups.counts
+
+  const etfStrategy = useMemo(() => {
+    const assessed = (result?.indexFunds ?? []).filter(f => f.assessment != null)
+    const byRole = roleFilter === 'ALL'
+      ? assessed
+      : assessed.filter(f => f.assessment?.role === roleFilter)
+    const stageCounts: Record<string, number> = {
+      LOW_PICK: 0,
+      HIGH_TRIM: 0,
+      WATCH_MID: 0,
+      CAUTION_SUNSET: 0,
+      INSUFFICIENT: 0,
+    }
+    for (const f of byRole) {
+      const k = f.assessment?.stage ?? 'INSUFFICIENT'
+      stageCounts[k] = (stageCounts[k] ?? 0) + 1
+    }
+    const roleCounts: Record<string, number> = { ALL: assessed.length }
+    for (const f of assessed) {
+      const r = f.assessment?.role ?? 'SECTOR_OTHER'
+      roleCounts[r] = (roleCounts[r] ?? 0) + 1
+    }
+    const visible = byRole
+      .filter(f => f.assessment?.stage === stageFilter)
+      .sort(compareByAssessmentScore)
+    return { total: assessed.length, stageCounts, roleCounts, visible }
+  }, [result, roleFilter, stageFilter])
 
   const patch = (part: Partial<Form>) => setForm(f => ({ ...f, ...part }))
 
@@ -1020,9 +1446,22 @@ export default function StockPick() {
           </label>
         </div>
 
-        <button type="button" className="stockpick-advanced-toggle" onClick={() => setAdvanced(v => !v)}>
-          {advanced ? '收起高级条件' : '展开高级条件'}
-        </button>
+        <div className="stockpick-panel-toggles">
+          <label className="stockpick-toggle-check">
+            <input
+              type="checkbox"
+              checked={form.excludeLongTermWeak}
+              onChange={e => patch({ excludeLongTermWeak: e.target.checked })}
+            />
+            <span>
+              <b>排除长期走弱 / 夕阳标的</b>
+              <em>（过滤近 3/5 年股价长期下行、深回撤未修复或年报 3 年营收净利双降的个股）</em>
+            </span>
+          </label>
+          <button type="button" className="stockpick-advanced-toggle" onClick={() => setAdvanced(v => !v)}>
+            {advanced ? '收起高级条件' : '展开高级条件'}
+          </button>
+        </div>
 
         {advanced && (
           <div className="stockpick-panel-row stockpick-panel-advanced">
@@ -1169,10 +1608,65 @@ export default function StockPick() {
             </section>
           )}
 
+          {etfStrategy.total > 0 && (
+            <section className="market-watch-section stockpick-strategy-section">
+              <div className="market-watch-section-header">
+                <h3>ETF 策略精选观察</h3>
+                <span>
+                  低估精选 {etfStrategy.stageCounts.LOW_PICK} · 高位止盈观察 {etfStrategy.stageCounts.HIGH_TRIM}
+                  {' · '}中性定投跟踪 {etfStrategy.stageCounts.WATCH_MID} · 风险警示 {etfStrategy.stageCounts.CAUTION_SUNSET}
+                </span>
+              </div>
+              <p className="stockpick-note stockpick-strategy-intro">
+                按「估值低位 + 长期趋势防夕阳 + 成分股盈利成长 + 规模流动性」四维绝对锚点独立评估，
+                已纳入纳指 100 / 标普 500 / 恒生科技等海外指数（海外不适用 A 股财报口径，由估值、长期趋势与流动性评估，并提示 QDII 场内溢价）。
+                各卡继续标注估值来源，跨指数原始 PE 仍不可横向比大小。
+              </p>
+
+              <div className="stockpick-cat-chips">
+                {ROLE_TABS.map(tab => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    className={`stockpick-filter-chip ${roleFilter === tab.key ? 'on' : ''}`}
+                    onClick={() => setRoleFilter(tab.key)}
+                  >
+                    {tab.label}（{etfStrategy.roleCounts[tab.key] ?? 0}）
+                  </button>
+                ))}
+              </div>
+
+              <div className="stockpick-stage-tabs">
+                {STAGE_TABS.map(tab => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    className={`stockpick-stage-tab ${stageBadgeClass(tab.key)} ${stageFilter === tab.key ? 'on' : ''}`}
+                    onClick={() => setStageFilter(tab.key)}
+                  >
+                    {tab.label}（{etfStrategy.stageCounts[tab.key] ?? 0}）
+                  </button>
+                ))}
+              </div>
+
+              {etfStrategy.visible.length > 0 ? (
+                <div className="stockpick-grid">
+                  {etfStrategy.visible.map((item, idx) => (
+                    <EtfPickCard key={item.indexCode} item={item} rank={idx + 1} />
+                  ))}
+                </div>
+              ) : (
+                <p className="stockpick-note">
+                  当前策略与阶段下暂无命中标的（宁可少给，不凑数）。可切换上方「中性 · 定投跟踪」或「高位止盈观察」查看该类指数当前位置。
+                </p>
+              )}
+            </section>
+          )}
+
           {result.indexFunds.length > 0 && (
             <section className="market-watch-section">
               <div className="market-watch-section-header">
-                <h3>指数基金（优先）</h3>
+                <h3>指数基金全量池（按类别与估值来源分组）</h3>
                 {/*
                   计数按判定拆开，**不再只报总数**：只报「共 N 个」时，扩池或改条件
                   在标题上看不出任何变化，而这正是上次让人以为「条件没用」的地方。
@@ -1307,10 +1801,30 @@ export default function StockPick() {
             <section className="market-watch-section">
               <div className="market-watch-section-header">
                 <h3>稳健低估</h3>
-                <span>上市 ≥3 年 · 市值 ≥200 亿 · 负债率 ≤65% · PE(TTM) ≤30</span>
+                <div className="stockpick-header-tools">
+                  <span>上市 ≥3 年 · 市值 ≥200 亿 · 负债率 ≤65% · PE(TTM) ≤30</span>
+                  <div className="stockpick-sort-group" role="group" aria-label="稳健低估排序方式">
+                    <button
+                      type="button"
+                      className={`stockpick-filter-chip ${stockSort === 'prospect' ? 'on' : ''}`}
+                      onClick={() => setStockSort('prospect')}
+                    >
+                      按前景评估分
+                    </button>
+                    <button
+                      type="button"
+                      className={`stockpick-filter-chip ${stockSort === 'score' ? 'on' : ''}`}
+                      onClick={() => setStockSort('score')}
+                    >
+                      按池内综合分
+                    </button>
+                  </div>
+                </div>
               </div>
               <div className="stockpick-grid">
-                {result.steadyStocks.map((s, i) => <StockCandidate key={s.row.code} item={s} rank={i + 1} />)}
+                {sortStocks(result.steadyStocks, stockSort).map((s, i) => (
+                  <StockCandidate key={s.row.code} item={s} rank={i + 1} />
+                ))}
               </div>
             </section>
           )}
@@ -1319,10 +1833,30 @@ export default function StockPick() {
             <section className="market-watch-section">
               <div className="market-watch-section-header">
                 <h3>低估成长</h3>
-                <span>上市 ≥2 年 · 市值 ≥50 亿 · 营收与净利同比为正 · PE(TTM) ≤45</span>
+                <div className="stockpick-header-tools">
+                  <span>上市 ≥2 年 · 市值 ≥50 亿 · 营收与净利同比为正 · PE(TTM) ≤45</span>
+                  <div className="stockpick-sort-group" role="group" aria-label="低估成长排序方式">
+                    <button
+                      type="button"
+                      className={`stockpick-filter-chip ${stockSort === 'prospect' ? 'on' : ''}`}
+                      onClick={() => setStockSort('prospect')}
+                    >
+                      按前景评估分
+                    </button>
+                    <button
+                      type="button"
+                      className={`stockpick-filter-chip ${stockSort === 'score' ? 'on' : ''}`}
+                      onClick={() => setStockSort('score')}
+                    >
+                      按池内综合分
+                    </button>
+                  </div>
+                </div>
               </div>
               <div className="stockpick-grid">
-                {result.growthStocks.map((s, i) => <StockCandidate key={s.row.code} item={s} rank={i + 1} />)}
+                {sortStocks(result.growthStocks, stockSort).map((s, i) => (
+                  <StockCandidate key={s.row.code} item={s} rank={i + 1} />
+                ))}
               </div>
             </section>
           )}

@@ -72,7 +72,7 @@ public class BriefV2Service {
             AiClientService aiClientService,
             ObjectMapper objectMapper,
             @Value("${screener.analysis.brief-max-tokens:3000}") int maxTokens,
-            @Value("${screener.analysis.brief-timeout-ms:25000}") int timeoutMs,
+            @Value("${screener.analysis.brief-timeout-ms:${deepseek.timeout-ms:25000}}") int timeoutMs,
             @Value("${screener.analysis.brief-cache-seconds:1800}") long cacheSeconds) {
         this.factsService = factsService;
         this.analysisService = analysisService;

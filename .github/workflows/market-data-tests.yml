@@ -5,6 +5,7 @@ on:
     paths:
       - 'automation/**'
       - 'backend/**'
+      - 'frontend/**'
       - '.github/workflows/etf-daily.yml'
       - '.github/workflows/market-data-tests.yml'
   push:
@@ -14,6 +15,7 @@ on:
     paths:
       - 'automation/**'
       - 'backend/**'
+      - 'frontend/**'
       - '.github/workflows/etf-daily.yml'
       - '.github/workflows/market-data-tests.yml'
 
@@ -40,3 +42,16 @@ jobs:
           java-version: '17'
           cache: 'maven'
       - run: mvn -f backend/pom.xml test
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --prefix frontend
+      - run: npm run test --prefix frontend
+      - run: npm run build --prefix frontend

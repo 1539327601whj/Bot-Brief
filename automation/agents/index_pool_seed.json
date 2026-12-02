@@ -140,9 +140,9 @@
       ],
       "category": "broad",
       "csindexCode": "000698",
-      "csindexVerifiedOn": "2026-10-01",
+      "csindexVerifiedOn": "2026-12-02",
       "danjuanCode": "",
-      "etfCode": ""
+      "etfCode": "588220"
     },
     {
       "indexName": "科创创业50",
@@ -153,9 +153,9 @@
       ],
       "category": "broad",
       "csindexCode": "931643",
-      "csindexVerifiedOn": "2026-10-01",
+      "csindexVerifiedOn": "2026-12-02",
       "danjuanCode": "",
-      "etfCode": ""
+      "etfCode": "159781"
     },
     {
       "indexName": "创业板",
@@ -263,9 +263,20 @@
       "etfCode": ""
     },
     {
-      "indexName": "300红利低波",
+      "indexName": "红利低波",
       "aliases": [
         "红利低波",
+        "中证红利低波"
+      ],
+      "category": "strategy",
+      "csindexCode": "H30269",
+      "csindexVerifiedOn": "2026-12-02",
+      "danjuanCode": "CSIH30269",
+      "etfCode": "512890"
+    },
+    {
+      "indexName": "300红利低波",
+      "aliases": [
         "300红利低波"
       ],
       "category": "strategy",
@@ -658,6 +669,19 @@
       "etfCode": ""
     },
     {
+      "indexName": "半导体",
+      "aliases": [
+        "半导体",
+        "全指半导体",
+        "中华半导体芯片"
+      ],
+      "category": "theme",
+      "csindexCode": "H30184",
+      "csindexVerifiedOn": "2026-12-02",
+      "danjuanCode": "",
+      "etfCode": "512480"
+    },
+    {
       "indexName": "5G通信",
       "aliases": [
         "5G通信",
@@ -799,7 +823,7 @@
       "csindexCode": "",
       "csindexVerifiedOn": "",
       "danjuanCode": "HKHSTECH",
-      "etfCode": ""
+      "etfCode": "513180"
     },
     {
       "indexName": "国企指数",

@@ -115,7 +115,7 @@ public final class DecisionEngine {
                         action.invalidation());
             }
         }
-        if ("HOLD".equals(timing.key()) && facts.etfResearch() != null) {
+        if ("HOLD".equals(timing.key()) && facts.etfResearch() != null && facts.etfResearch().gold() == null) {
             List<String> triggers = new ArrayList<>(timing.triggers());
             triggers.set(0, "盈利支撑确认、估值和量价条件改善后，再按已有仓位评估加仓");
             timing = new Decision.Timing(timing.key(), timing.label(), timing.reasons(), List.copyOf(triggers));
@@ -348,7 +348,7 @@ public final class DecisionEngine {
                 key = "HOLD_OBSERVE";
                 label = "持有观察";
             }
-            case "WAIT_STABILIZE", "WAIT_PULLBACK" -> {
+            case "WAIT", "WAIT_STABILIZE", "WAIT_PULLBACK" -> {
                 key = "WAIT";
                 label = "等待";
             }
@@ -623,24 +623,28 @@ public final class DecisionEngine {
             List<WarehouseRows.ValuationPoint> points =
                     facts.valuations() == null ? null : facts.valuations().data();
             if (points == null || points.isEmpty()) return null;
+            WarehouseRows.ValuationPoint latest = latestValuationPoint(points);
+            if (latest == null || latest.peTtm() == null || latest.peTtm().signum() <= 0) {
+                return null;
+            }
             ValuationMath.Percentiles percentiles = ValuationMath.compute(points);
-            LocalDate date = latestPositivePeDate(points);
-            return date == null ? null : ValuationMath.latestPePercentile(percentiles, date);
+            return ValuationMath.latestPePercentile(percentiles, latest.tradeDate());
         }
         FactsSnapshot.IndexValuation valuation =
                 facts.indexValuation() == null ? null : facts.indexValuation().data();
         return valuation == null ? null : valuation.percentile();
     }
 
-    private static LocalDate latestPositivePeDate(List<WarehouseRows.ValuationPoint> points) {
-        for (int i = points.size() - 1; i >= 0; i--) {
-            WarehouseRows.ValuationPoint point = points.get(i);
-            if (point != null && point.tradeDate() != null
-                    && point.peTtm() != null && point.peTtm().signum() > 0) {
-                return point.tradeDate();
+    private static WarehouseRows.ValuationPoint latestValuationPoint(
+            List<WarehouseRows.ValuationPoint> points) {
+        WarehouseRows.ValuationPoint latest = null;
+        for (WarehouseRows.ValuationPoint point : points) {
+            if (point == null || point.tradeDate() == null) continue;
+            if (latest == null || point.tradeDate().isAfter(latest.tradeDate())) {
+                latest = point;
             }
         }
-        return null;
+        return latest;
     }
 
     private static BigDecimal currentPrice(FactsSnapshot facts,

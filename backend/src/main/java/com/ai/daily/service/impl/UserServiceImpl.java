@@ -14,11 +14,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements UserService {
+
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
 
     private final PasswordEncoder passwordEncoder;
     private final InviteCodeService inviteCodeService;
@@ -47,7 +50,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         InviteCode ic = inviteCodeService.findByCode(inviteCode.trim());
         if (ic == null) throw new IllegalArgumentException("邀请码无效");
         if (ic.getUsedBy() != null) throw new IllegalArgumentException("邀请码已被使用");
-        if (ic.getExpiresAt() != null && ic.getExpiresAt().isBefore(LocalDateTime.now()))
+        if (ic.getExpiresAt() != null && ic.getExpiresAt().isBefore(LocalDateTime.now(BEIJING)))
             throw new IllegalArgumentException("邀请码已过期");
 
         User u = new User();
@@ -60,7 +63,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         u.setInviteCodeUsed(ic.getCode());
         this.save(u);
 
-        inviteCodeService.markUsed(ic.getCode(), u.getId());
+        if (!inviteCodeService.markUsed(ic.getCode(), u.getId())) {
+            throw new IllegalArgumentException("邀请码已被使用或已过期");
+        }
         log.info("用户注册成功 user={} email={} invite_id={}", u.getId(), normalizedEmail, ic.getId());
         return u;
     }

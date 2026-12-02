@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useAuth } from '../context/AuthContext'
 import api from '../utils/api'
+import { safeHttpUrl } from '../utils/safeUrl'
 import MarketMarkdown from '../components/MarketMarkdown'
 import './MarketWatch.css'
 import './StockPick.css'
@@ -530,16 +531,23 @@ function NewsDigestList({ groups }: { groups: NewsGroupView[] }) {
             <p className="stockpick-gap">源正常返回了，只是这段时间内没有可列出的条目。</p>
           ) : (
             <ul>
-              {g.items.map(item => (
+              {g.items.map(item => {
+                const href = safeHttpUrl(item.url)
+                return (
                 <li key={item.url}>
                   <span className="codelookup-news-date">{item.publishedOn}</span>
-                  <a href={item.url} target="_blank" rel="noopener noreferrer">{item.title}</a>
+                  {href ? (
+                    <a href={href} target="_blank" rel="noopener noreferrer">{item.title}</a>
+                  ) : (
+                    <span>{item.title}</span>
+                  )}
                   <span className="codelookup-news-source">
                     {item.source || item.originLabel}
                     {item.noticeCategory && ` · ${item.noticeCategory}`}
                   </span>
                 </li>
-              ))}
+                )
+              })}
             </ul>
           )}
           {/* 每组各自的说明：源回了几条、丢掉多少、为什么。**必须显示**——

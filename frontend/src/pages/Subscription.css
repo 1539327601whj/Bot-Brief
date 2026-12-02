@@ -686,7 +686,7 @@ a.ghost-link {
 
 .subscription-time-popup .ant-picker-time-panel-cell-selected .ant-picker-time-panel-cell-inner {
   background: linear-gradient(135deg, rgba(var(--purple-rgb), 0.44), rgba(var(--teal-rgb), 0.28));
-  color: #fff;
+  color: var(--text);
   font-weight: 600;
 }
 

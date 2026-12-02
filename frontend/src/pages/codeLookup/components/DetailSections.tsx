@@ -23,6 +23,7 @@ import {
   yi,
 } from '../format'
 import { domainLabel } from './DataQualityBanner'
+import { safeHttpUrl } from '../../../utils/safeUrl'
 import { eventReaction } from '../portfolio'
 import { FinancialTrendChart, IndustryDonut, MoneyFlowChart, ValuationChart } from './Charts'
 
@@ -274,8 +275,8 @@ export function EventsTab({ core, detail, price }: { core: CoreView; detail: Det
                 {topic && <span className="cl-chip">关注 {topic}</span>}
                 <span className="cl-event-date">{dateTime(event.publishedAt)}</span>
               </div>
-              {event.url ? (
-                <a href={event.url} target="_blank" rel="noopener noreferrer">{event.title}</a>
+              {safeHttpUrl(event.url) ? (
+                <a href={safeHttpUrl(event.url)!} target="_blank" rel="noopener noreferrer">{event.title}</a>
               ) : (
                 <b>{event.title}</b>
               )}

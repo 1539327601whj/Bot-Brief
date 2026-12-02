@@ -152,6 +152,13 @@ class HttpTests(unittest.TestCase):
         session = report.build_http_session()
         retry = session.get_adapter("https://").max_retries
         self.assertEqual(retry.total, 2)
+        self.assertFalse(session.trust_env)
+        em_retry = session.get_adapter("https://push2.eastmoney.com/api/qt/stock/get").max_retries
+        self.assertEqual(em_retry.total, 0)
+        self.assertEqual(
+            report._redact_webhook_url("POST https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=secret-123&x=1"),
+            "POST https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=***&x=1",
+        )
         self.assertEqual(set(retry.status_forcelist), set(report.RETRYABLE_STATUS_CODES))
         self.assertEqual(retry.allowed_methods, frozenset(("GET",)))
 

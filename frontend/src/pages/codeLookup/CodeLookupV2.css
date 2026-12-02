@@ -911,7 +911,7 @@ button.cl-chip {
 }
 
 .cl-portfolio-error {
-  color: #e05d61;
+  color: var(--danger);
 }
 
 .cl-decision-grid.cl-portfolio-market-grid {

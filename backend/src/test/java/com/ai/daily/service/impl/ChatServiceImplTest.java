@@ -4,17 +4,21 @@ import com.ai.daily.dto.ChatMessageDTO;
 import com.ai.daily.dto.ChatResponseDTO;
 import com.ai.daily.entity.Report;
 import com.ai.daily.entity.TopicSection;
+import com.ai.daily.security.UserPrincipal;
 import com.ai.daily.service.AiClientService;
 import com.ai.daily.service.ReportQueryService;
 import com.ai.daily.service.ReportService;
 import com.ai.daily.service.TopicSectionService;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -92,10 +96,22 @@ class ChatServiceImplTest {
                 any(), nullable(LocalDateTime.class), nullable(String.class));
     }
 
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
+    }
+
+    private static void setPrincipal(Long id, String role, String accountType) {
+        UserPrincipal principal = new UserPrincipal(id, "u@example.com", role, accountType, "hash", true);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+    }
+
     @Test
     void marketQuestionSkipsTopicSections() {
+        setPrincipal(1L, "ADMIN", "NORMAL");
         when(reportQueryService.pageVisible(
-                eq(1L), eq(false), eq(true), any(), eq("market_watch_evening"),
+                eq(1L), eq(true), eq(true), any(), eq("market_watch_evening"),
                 any(), nullable(LocalDateTime.class), nullable(String.class)))
                 .thenReturn(pageOf(report(3, "market_watch_evening",
                         "【ETF市场数据简报晚间版】沪深300ETF", "沪深300ETF PE 分位 71%。")));
@@ -105,6 +121,17 @@ class ChatServiceImplTest {
         assertThat(response.getSources()).extracting(ChatResponseDTO.SourceItem::getEdition)
                 .containsExactly("market_watch_evening");
         verify(topicSectionService, never()).listRecent(any(), any(), anyInt());
+    }
+
+    @Test
+    void normalUserCannotReadPublicMarketWatchReports() {
+        setPrincipal(2L, "USER", "NORMAL");
+
+        service.chat("沪深300ETF 今天估值怎么看", List.of(), 2L);
+
+        verify(reportQueryService).pageVisible(
+                eq(2L), eq(false), eq(false), any(), eq("market_watch_evening"),
+                any(), nullable(LocalDateTime.class), nullable(String.class));
     }
 
     private static Page<Report> emptyPage() {

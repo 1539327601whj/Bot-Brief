@@ -17,7 +17,12 @@ export default function ViewScrollRestoration() {
 
   useLayoutEffect(() => {
     if (location.hash) {
-      const id = decodeURIComponent(location.hash.slice(1))
+      let id = ''
+      try {
+        id = decodeURIComponent(location.hash.slice(1))
+      } catch {
+        id = ''
+      }
       const el = id ? document.getElementById(id) : null
       if (el) {
         el.scrollIntoView()

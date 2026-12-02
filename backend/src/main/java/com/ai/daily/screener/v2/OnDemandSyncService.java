@@ -203,7 +203,10 @@ public class OnDemandSyncService {
                         ? tryFallbackQuote(instrument, symbol, AltQuoteSource.PROVIDER_SINA, notes)
                         : FallbackQuote.NONE;
                 quote = tencent.quote() != null ? tencent.quote() : sina.quote();
-                name = tencent.quote() != null ? tencent.name() : sina.name();
+                String fallbackName = tencent.quote() != null ? tencent.name() : sina.name();
+                if (fallbackName != null && !fallbackName.isBlank()) {
+                    name = fallbackName;
+                }
                 fallbackAnsweredAbsent = tencent.answeredAbsent() || sina.answeredAbsent();
                 if (quote != null) {
                     quoteStatus = DataStatus.OK;
@@ -550,22 +553,21 @@ public class OnDemandSyncService {
         repository.enqueueJob(jobKey, "INDEX_DETAIL", 80, "INDEX:" + indexCode, json(payload));
     }
 
-    /** 极小的 JSON 拼装：payload 里只有代码和名称，引号/反斜杠必须转义。 */
+    private static final com.fasterxml.jackson.databind.ObjectMapper PAYLOAD_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /** 序列化任务 payload：过滤空值并由 Jackson 完整转义控制字符与引号。 */
     static String json(Map<String, Object> payload) {
-        StringBuilder sb = new StringBuilder("{");
-        boolean first = true;
+        Map<String, String> clean = new LinkedHashMap<>();
         for (Map.Entry<String, Object> e : payload.entrySet()) {
             if (e.getValue() == null) continue;
-            if (!first) sb.append(',');
-            first = false;
-            sb.append('"').append(escape(String.valueOf(e.getKey()))).append("\":\"")
-                    .append(escape(String.valueOf(e.getValue()))).append('"');
+            clean.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
         }
-        return sb.append('}').toString();
-    }
-
-    private static String escape(String value) {
-        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+        try {
+            return PAYLOAD_JSON.writeValueAsString(clean);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("序列化同步任务 payload 失败", e);
+        }
     }
 
     // ------------------------------------------------------------------

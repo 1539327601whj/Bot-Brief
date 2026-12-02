@@ -401,25 +401,28 @@ class EastmoneyClient:
     # 估值历史
     # ------------------------------------------------------------------
     def fetch_valuation_history(self, stock_code: str) -> list[dict[str, Any]]:
+        code = (stock_code or "").strip()
+        if not (len(code) == 6 and code.isdigit()):
+            raise SourceError(PROVIDER, f"无效的股票代码: {stock_code}")
         rows: list[dict[str, Any]] = []
         page_size = max(100, self.config.valuation_page_size)
         page = 1
         pages = 1
         while page <= pages:
+            # datacenter-web 用 ANTLR 解析 filter 且不做 URL 解码，且 RPT_VALUEANALYSIS_DET
+            # 的 SECURITY_CODE 严禁加双引号（加引号返回 400 或静默空列表），因此必须手拼原始查询串。
+            url = (
+                f"{DATACENTER_URL}"
+                f"?reportName=RPT_VALUEANALYSIS_DET"
+                f"&columns=TRADE_DATE,PE_TTM,PB_MRQ,PS_TTM,CLOSE_PRICE"
+                f"&filter=(SECURITY_CODE={code})"
+                f"&pageNumber={page}"
+                f"&pageSize={page_size}"
+                f"&sortColumns=TRADE_DATE&sortTypes=1&source=WEB&client=WEB"
+            )
             body = self.http.get_json(
                 PROVIDER,
-                DATACENTER_URL,
-                params={
-                    "reportName": "RPT_VALUEANALYSIS_DET",
-                    "columns": "TRADE_DATE,PE_TTM,PB_MRQ,PS_TTM,CLOSE_PRICE",
-                    "filter": f'(SECURITY_CODE="{stock_code}")',
-                    "pageNumber": str(page),
-                    "pageSize": str(page_size),
-                    "sortColumns": "TRADE_DATE",
-                    "sortTypes": "1",
-                    "source": "WEB",
-                    "client": "WEB",
-                },
+                url,
                 headers=DATACENTER_HEADERS,
             )
             if body.get("success") is False:
@@ -448,22 +451,25 @@ class EastmoneyClient:
     # 财务
     # ------------------------------------------------------------------
     def fetch_financial_reports(self, stock_code: str) -> tuple[list[dict[str, Any]], list[str]]:
+        code = (stock_code or "").strip()
+        if not (len(code) == 6 and code.isdigit()):
+            raise SourceError(PROVIDER, f"无效的股票代码: {stock_code}")
         payloads: dict[str, dict[str, Any]] = {}
         errors: list[str] = []
         for report_name in FINANCIAL_REPORTS:
+            url = (
+                f"{DATACENTER_URL}"
+                f"?reportName={report_name}"
+                f"&columns=ALL"
+                f'&filter=(SECURITY_CODE="{code}")'
+                f"&pageNumber=1"
+                f"&pageSize={self.config.financial_page_size}"
+                f"&source=WEB&client=WEB"
+            )
             try:
                 payload = self.http.get_json(
                     PROVIDER,
-                    DATACENTER_URL,
-                    params={
-                        "reportName": report_name,
-                        "columns": "ALL",
-                        "filter": f'(SECURITY_CODE="{stock_code}")',
-                        "pageNumber": "1",
-                        "pageSize": str(self.config.financial_page_size),
-                        "source": "WEB",
-                        "client": "WEB",
-                    },
+                    url,
                     headers=DATACENTER_HEADERS,
                 )
             except (SourceError, SourceUnavailable) as exc:

@@ -237,10 +237,6 @@ CREATE TABLE IF NOT EXISTS screener_scan_history (
 -- =====================================================================
 -- 代码查询 v2 本地数据底座（与 V15__investment_warehouse.sql 保持一致）
 -- =====================================================================
-);
-PREPARE migration_statement FROM @sql;
-EXECUTE migration_statement;
-DEALLOCATE PREPARE migration_statement;
 
 -- =====================================================================
 -- 1. 标的母表

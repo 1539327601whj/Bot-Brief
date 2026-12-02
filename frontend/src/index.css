@@ -401,6 +401,35 @@ a {
   text-decoration: none;
 }
 
+/* 跨页面共用的基础按钮与加载状态：路由拆包后避免隐式依赖其它页面 CSS。 */
+.btn-primary {
+  padding: 10px 18px;
+  background: linear-gradient(135deg, var(--purple) 0%, var(--teal) 100%);
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.1s, box-shadow 0.2s;
+}
+.btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 15px rgba(var(--purple-rgb), 0.3);
+}
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.btn-ghost {
+  padding: 10px 18px;
+  background: transparent;
+  border: 1px solid rgba(var(--tint-rgb), 0.15);
+  color: var(--text-gh-secondary);
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.btn-ghost:hover { border-color: rgba(var(--teal-rgb), 0.4); color: var(--text); }
+
 /* —— 手机 / 平板基础规则 ——
  * 全部限定在媒体查询内，桌面端样式不变。
  */

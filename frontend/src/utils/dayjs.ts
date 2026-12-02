@@ -10,13 +10,14 @@ dayjs.extend(customParseFormat)
 dayjs.tz.setDefault('Asia/Shanghai')
 dayjs.locale('zh-cn')
 
-const DATE_FORMATS = [
+const NAIVE_FORMATS = [
   'YYYY-MM-DD HH:mm:ss',
   'YYYY-MM-DDTHH:mm:ss',
   'YYYY-MM-DDTHH:mm:ss.SSS',
-  'YYYY-MM-DDTHH:mm:ssZ',
   'YYYY-MM-DD',
 ]
+
+const EXPLICIT_TZ_PATTERN = /(?:Z|[+-]\d{2}:?\d{2})$/i
 
 function pad(value: number) {
   return String(value).padStart(2, '0')
@@ -34,8 +35,13 @@ export function parseBeijing(value?: string | number | Date | number[] | null) {
     )
   }
   if (typeof value === 'string') {
-    for (const format of DATE_FORMATS) {
-      const parsed = dayjs(value, format, true)
+    const trimmed = value.trim()
+    if (EXPLICIT_TZ_PATTERN.test(trimmed)) {
+      const parsed = dayjs(trimmed)
+      return parsed.isValid() ? parsed.tz('Asia/Shanghai') : invalidDate()
+    }
+    for (const format of NAIVE_FORMATS) {
+      const parsed = dayjs(trimmed, format, true)
       if (parsed.isValid()) return parsed.tz('Asia/Shanghai', true)
     }
   }

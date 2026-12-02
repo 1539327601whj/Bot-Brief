@@ -79,7 +79,7 @@ export default function Chat() {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (isDemo) return
+    if (isDemo || e.nativeEvent.isComposing) return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSubmit()

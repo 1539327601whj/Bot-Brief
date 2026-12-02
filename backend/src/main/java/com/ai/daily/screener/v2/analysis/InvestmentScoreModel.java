@@ -198,7 +198,7 @@ public final class InvestmentScoreModel {
                         ScoreAnchors.higherBetter(value(latest, "gross"), 10, 25, 45), 25,
                         "最近一期财报的毛利率", "ev:qual:gross_margin"));
                 BigDecimal cfoRatio = ratio(latest == null ? null : latest.ocf(),
-                        latest == null ? null : latest.netProfit(), true);
+                        latest == null ? null : latest.netProfit(), false);
                 metrics.add(ScoreMetric.of("cfo_to_profit", "经营现金流/净利", cfoRatio,
                         fmt(cfoRatio, "x"), ScoreAnchors.higherBetter(cfoRatio, 0.3, 0.8, 1.2),
                         25, "OCF ÷ 归母净利；净利≤0 时不计算", "ev:qual:cfo"));

@@ -23,6 +23,13 @@ export function failureOf(error: unknown): LookupFailure {
   return { kind: kindOf(status), status, message }
 }
 
+function toFailure(error: unknown): LookupFailure {
+  if (error && typeof error === 'object' && 'kind' in error && 'status' in error && 'message' in error) {
+    return error as LookupFailure
+  }
+  return failureOf(error)
+}
+
 function kindOf(status: number): FailureKind {
   if (status === 400) return 'bad-input'
   if (status === 404) return 'not-found'
@@ -143,7 +150,7 @@ export function useCodeLookup() {
       }
     } catch (e) {
       if (token !== seq.current) return
-      const failure = 'kind' in (e as object) ? (e as LookupFailure) : failureOf(e)
+      const failure = toFailure(e)
       setDetailFailure(failure)
     } finally {
       if (token === seq.current) setDetailLoading(false)
@@ -159,6 +166,10 @@ export function useCodeLookup() {
       setCore(null)
       setCoreFailure(null)
       setCoreLoading(true)
+    } else {
+      // 后台同步完成后静默刷新：先清在途 loading，避免因 seq 递增导致原 finally 跳过清除而永久卡死。
+      setBriefLoading(false)
+      setSeriesLoading({})
     }
     try {
       const res = await api.get('/code-lookup/v2/core', { params: { code } })
@@ -166,12 +177,18 @@ export function useCodeLookup() {
       if (token !== seq.current) return
       setCore(data)
       setCoreFailure(null)
+      if (options.quiet) {
+        setBrief(null)
+        setBriefFailure(null)
+        setSeries({})
+        setSeriesFailure({})
+      }
       rememberCode(code)
       setRecent(readRecentCodes())
       void fetchDetail(code, data.snapshotId, token)
     } catch (e) {
       if (token !== seq.current) return
-      const failure = 'kind' in (e as object) ? (e as LookupFailure) : failureOf(e)
+      const failure = toFailure(e)
       setCoreFailure(failure)
       // 429 之后**绝不再自动发起任何请求**；轮询/明细都由页面状态挡住。
       if (!options.quiet && failure.kind !== 'rate-limited') setCore(null)
@@ -207,7 +224,7 @@ export function useCodeLookup() {
       })
     } catch (e) {
       if (token !== seq.current) return
-      const failure = 'kind' in (e as object) ? (e as LookupFailure) : failureOf(e)
+      const failure = toFailure(e)
       setSeriesFailure(prev => ({ ...prev, [key]: failure }))
     } finally {
       if (token === seq.current) {
@@ -234,7 +251,7 @@ export function useCodeLookup() {
       setBrief(data)
     } catch (e) {
       if (token !== seq.current) return
-      const failure = 'kind' in (e as object) ? (e as LookupFailure) : failureOf(e)
+      const failure = toFailure(e)
       setBriefFailure(failure)
     } finally {
       if (token === seq.current) setBriefLoading(false)
@@ -277,7 +294,7 @@ export function useCodeLookup() {
         }
       } catch (e) {
         if (cancelled || token !== seq.current) return
-        const failure = 'kind' in (e as object) ? (e as LookupFailure) : failureOf(e)
+        const failure = toFailure(e)
         setCoreFailure(failure)
         if (failure.kind === 'rate-limited') return
       }

@@ -282,7 +282,7 @@ function PushStatusCard({ logs, todayReports, progress }: { logs: PushLog[]; tod
   const failed = todayLogs.filter(log => log.status === 'failed')
   const latest = todayLogs[0]
   const readyBriefs = todayReports.filter(report => isSystemBriefEdition(report.edition))
-  const success = todayLogs.length - failed.length
+  const success = todayLogs.filter(log => log.status === 'success').length
   const misses = visibleGenerationMisses(progress)
   const previewMisses = previewGenerationMisses(progress)
   const recordsTo = misses.length > 0 ? '/notifications?filter=unwritten' : '/notifications'

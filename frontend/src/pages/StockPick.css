@@ -144,7 +144,7 @@
 .stockpick-run {
   border: 1px solid rgba(var(--accent-rgb), 0.5);
   background: linear-gradient(180deg, var(--accent), var(--accent-strong));
-  color: #fff;
+  color: var(--btn-indigo-text);
   box-shadow: 0 8px 20px rgba(var(--accent-rgb), 0.24);
 }
 
@@ -856,6 +856,271 @@
 .stockpick-history-pager button:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* ---------- ETF 策略精选工作台 ---------- */
+
+.stockpick-strategy-intro {
+  margin: 0 0 14px !important;
+}
+
+.stockpick-stage-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.stockpick-stage-tab {
+  padding: 6px 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: rgba(var(--tint-rgb), 0.03);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.stockpick-stage-tab:hover {
+  color: var(--text);
+  border-color: rgba(var(--accent-rgb), 0.45);
+}
+
+.stockpick-stage-tab.stage-low.on {
+  border-color: rgba(var(--success-rgb), 0.5);
+  background: rgba(var(--success-rgb), 0.14);
+  color: var(--success);
+}
+
+.stockpick-stage-tab.stage-high.on {
+  border-color: rgba(var(--warning-rgb), 0.5);
+  background: rgba(var(--warning-rgb), 0.14);
+  color: var(--warning);
+}
+
+.stockpick-stage-tab.stage-mid.on {
+  border-color: rgba(var(--accent-rgb), 0.5);
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent-strong);
+}
+
+.stockpick-stage-tab.stage-caution.on {
+  border-color: rgba(var(--danger-rgb), 0.5);
+  background: rgba(var(--danger-rgb), 0.14);
+  color: var(--danger);
+}
+
+.stockpick-badge.stockpick-role-badge {
+  border: 1px solid rgba(var(--teal-rgb), 0.38);
+  background: rgba(var(--teal-rgb), 0.1);
+  color: var(--teal);
+}
+
+.stockpick-badge.stage-low {
+  border: 1px solid rgba(var(--success-rgb), 0.42);
+  background: rgba(var(--success-rgb), 0.14);
+  color: var(--success);
+}
+
+.stockpick-badge.stage-high {
+  border: 1px solid rgba(var(--warning-rgb), 0.42);
+  background: rgba(var(--warning-rgb), 0.14);
+  color: var(--warning);
+}
+
+.stockpick-badge.stage-mid {
+  border: 1px solid rgba(var(--accent-rgb), 0.4);
+  background: rgba(var(--accent-rgb), 0.12);
+  color: var(--accent-strong);
+}
+
+.stockpick-badge.stage-caution {
+  border: 1px solid rgba(var(--danger-rgb), 0.42);
+  background: rgba(var(--danger-rgb), 0.12);
+  color: var(--danger);
+}
+
+.stockpick-badge.stage-muted {
+  border: 1px solid var(--border-strong);
+  background: rgba(var(--tint-rgb), 0.04);
+  color: var(--text-muted);
+}
+
+.stockpick-etf-pick-card.stage-low {
+  border-left: 3px solid rgba(var(--success-rgb), 0.65);
+}
+
+.stockpick-etf-pick-card.stage-high {
+  border-left: 3px solid rgba(var(--warning-rgb), 0.65);
+}
+
+.stockpick-etf-pick-card.stage-mid {
+  border-left: 3px solid rgba(var(--accent-rgb), 0.55);
+}
+
+.stockpick-etf-pick-card.stage-caution {
+  border-left: 3px solid rgba(var(--danger-rgb), 0.65);
+}
+
+.stockpick-score em {
+  color: var(--text-muted);
+  font-style: normal;
+  font-weight: 500;
+  font-size: 11.5px;
+}
+
+.stockpick-factor-fill.na {
+  background: rgba(var(--fill-muted-rgb), 0.4);
+}
+
+.stockpick-strategy-tip,
+.stockpick-overseas-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.stockpick-strategy-tip {
+  border: 1px solid rgba(var(--accent-rgb), 0.3);
+  background: rgba(var(--accent-rgb), 0.08);
+  color: var(--text);
+}
+
+.stockpick-strategy-tip b {
+  color: var(--accent-strong);
+  font-size: 11.5px;
+}
+
+.stockpick-overseas-tip {
+  border: 1px solid rgba(var(--warning-rgb), 0.36);
+  background: rgba(var(--warning-rgb), 0.09);
+  color: var(--text);
+}
+
+.stockpick-overseas-tip b {
+  color: var(--warning);
+  font-size: 11.5px;
+}
+
+.stockpick-card-foot {
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-strong);
+}
+
+.stockpick-detail-link {
+  color: var(--accent-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.stockpick-detail-link:hover {
+  text-decoration: underline;
+}
+
+/* ---------- 个股前景质量核对与防夕阳开关 ---------- */
+
+.stockpick-panel-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.stockpick-panel-toggles .stockpick-advanced-toggle {
+  margin-top: 0;
+}
+
+.stockpick-toggle-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 12px;
+  border: 1px solid rgba(var(--success-rgb), 0.35);
+  border-radius: 10px;
+  background: rgba(var(--success-rgb), 0.08);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.stockpick-toggle-check input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--success);
+  cursor: pointer;
+}
+
+.stockpick-toggle-check b {
+  font-weight: 650;
+  color: var(--text);
+}
+
+.stockpick-toggle-check em {
+  margin-left: 4px;
+  font-style: normal;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.stockpick-header-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.stockpick-sort-group {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.stockpick-stock-card.stage-low {
+  border-left: 3px solid rgba(var(--success-rgb), 0.65);
+}
+
+.stockpick-stock-card.stage-mid {
+  border-left: 3px solid rgba(var(--accent-rgb), 0.55);
+}
+
+.stockpick-stock-card.stage-caution {
+  border-left: 3px solid rgba(var(--danger-rgb), 0.65);
+}
+
+.stockpick-prospect-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: rgba(var(--tint-rgb), 0.03);
+}
+
+.stockpick-prospect-box h5 {
+  margin: 0;
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+}
+
+.stockpick-numbers .stockpick-muted-val {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 @media (max-width: 720px) {

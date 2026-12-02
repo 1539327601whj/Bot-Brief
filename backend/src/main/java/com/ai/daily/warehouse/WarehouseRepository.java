@@ -117,6 +117,37 @@ public class WarehouseRepository {
                 (rs, rowNum) -> priceBar(rs), instrumentCode, adjType, from, to);
     }
 
+    /** 批量按起始日读取多只标的的前复权日线（升序），供指数池等批量场景零外呼复用长历史。 */
+    public List<WarehouseRows.PriceBar> pricesFromBatch(List<String> instrumentCodes,
+                                                        String adjType, LocalDate from) {
+        if (instrumentCodes == null || instrumentCodes.isEmpty() || from == null) {
+            return List.of();
+        }
+        List<String> distinct = instrumentCodes.stream()
+                .filter(c -> c != null && !c.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) return List.of();
+        List<WarehouseRows.PriceBar> all = new ArrayList<>();
+        for (int start = 0; start < distinct.size(); start += BATCH_SIZE) {
+            List<String> chunk = distinct.subList(start, Math.min(distinct.size(), start + BATCH_SIZE));
+            String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+            List<Object> args = new ArrayList<>(chunk.size() + 2);
+            args.addAll(chunk);
+            args.add(adjType);
+            args.add(from);
+            all.addAll(jdbcTemplate.query(
+                    "SELECT instrument_code, trade_date, adj_type, open_price, high_price, low_price, "
+                            + "close_price, volume, amount, turnover_rate, pct_change, source, fetched_at "
+                            + "FROM md_price_daily WHERE instrument_code IN (" + placeholders + ") "
+                            + "AND adj_type = ? AND trade_date >= ? "
+                            + "ORDER BY instrument_code, trade_date ASC",
+                    (rs, rowNum) -> priceBar(rs), args.toArray()));
+        }
+        return all;
+    }
+
     public void upsertPrices(List<WarehouseRows.PriceBar> rows) {
         if (rows == null || rows.isEmpty()) {
             return;
@@ -173,6 +204,37 @@ public class WarehouseRepository {
                 (rs, rowNum) -> valuation(rs), instrumentCode, source, from);
     }
 
+    /** 批量按起始日读取多只标的的同源估值序列（升序），供短名单个股零外呼计算自身 PE 分位。 */
+    public List<WarehouseRows.ValuationPoint> valuationSeriesBatch(List<String> instrumentCodes,
+                                                                   String source, LocalDate from) {
+        if (instrumentCodes == null || instrumentCodes.isEmpty() || source == null || from == null) {
+            return List.of();
+        }
+        List<String> distinct = instrumentCodes.stream()
+                .filter(c -> c != null && !c.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) return List.of();
+        List<WarehouseRows.ValuationPoint> all = new ArrayList<>();
+        for (int start = 0; start < distinct.size(); start += BATCH_SIZE) {
+            List<String> chunk = distinct.subList(start, Math.min(distinct.size(), start + BATCH_SIZE));
+            String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+            List<Object> args = new ArrayList<>(chunk.size() + 2);
+            args.addAll(chunk);
+            args.add(source);
+            args.add(from);
+            all.addAll(jdbcTemplate.query(
+                    "SELECT instrument_code, trade_date, pe_ttm, pb_mrq, ps_ttm, dividend_yield, "
+                            + "close_price, percentile_method, source, fetched_at "
+                            + "FROM md_valuation_daily WHERE instrument_code IN (" + placeholders + ") "
+                            + "AND source = ? AND trade_date >= ? "
+                            + "ORDER BY instrument_code, trade_date ASC",
+                    (rs, rowNum) -> valuation(rs), args.toArray()));
+        }
+        return all;
+    }
+
     public void upsertValuations(List<WarehouseRows.ValuationPoint> rows) {
         if (rows == null || rows.isEmpty()) {
             return;
@@ -222,6 +284,43 @@ public class WarehouseRepository {
                         + "AND COALESCE(available_from, announce_date, report_date) <= ? "
                         + "ORDER BY report_date DESC LIMIT " + safeLimit,
                 (rs, rowNum) -> financial(rs), stockCode, asOf);
+    }
+
+    /** 批量读取多只个股截至 {@code asOf} 已披露的多期财报（防前视，按报告期倒序）。 */
+    public List<WarehouseRows.FinancialReport> financialsAvailableAsOfBatch(List<String> stockCodes,
+                                                                            LocalDate asOf,
+                                                                            LocalDate reportDateFrom) {
+        if (stockCodes == null || stockCodes.isEmpty() || asOf == null) {
+            return List.of();
+        }
+        List<String> distinct = stockCodes.stream()
+                .filter(c -> c != null && !c.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) return List.of();
+        LocalDate from = reportDateFrom == null ? asOf.minusYears(6) : reportDateFrom;
+        List<WarehouseRows.FinancialReport> all = new ArrayList<>();
+        for (int start = 0; start < distinct.size(); start += BATCH_SIZE) {
+            List<String> chunk = distinct.subList(start, Math.min(distinct.size(), start + BATCH_SIZE));
+            String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+            List<Object> args = new ArrayList<>(chunk.size() + 2);
+            args.addAll(chunk);
+            args.add(from);
+            args.add(asOf);
+            all.addAll(jdbcTemplate.query(
+                    "SELECT stock_code, report_date, report_type, announce_date, available_from, "
+                            + "revenue, revenue_yoy, net_profit, net_profit_yoy, roe, gross_margin, "
+                            + "net_margin, ocf, total_assets, total_equity, total_liabilities, "
+                            + "current_assets, current_liabilities, interest_expense, ebit, goodwill, "
+                            + "accounts_receivable, source, fetched_at "
+                            + "FROM md_financial_report WHERE stock_code IN (" + placeholders + ") "
+                            + "AND report_date >= ? "
+                            + "AND COALESCE(available_from, announce_date, report_date) <= ? "
+                            + "ORDER BY stock_code, report_date DESC, fetched_at DESC",
+                    (rs, rowNum) -> financial(rs), args.toArray()));
+        }
+        return all;
     }
 
     public void upsertFinancials(List<WarehouseRows.FinancialReport> rows) {
@@ -631,8 +730,7 @@ public class WarehouseRepository {
                         rs.getString("rules_version"), rs.getString("prompt_version"),
                         rs.getString("payload_json"),
                         localDateTime(rs, "created_at"), localDateTime(rs, "expires_at")),
-                instrumentCode, snapshotHash, rulesVersion, promptVersion,
-                Timestamp.valueOf(now));
+                instrumentCode, snapshotHash, rulesVersion, promptVersion, now);
         return rows.stream().findFirst();
     }
 

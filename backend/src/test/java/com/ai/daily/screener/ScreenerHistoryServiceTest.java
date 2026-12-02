@@ -302,6 +302,42 @@ class ScreenerHistoryServiceTest {
         assertThat(item.scanned()).isEqualTo(300);
     }
 
+    @Test
+    void selectedWithProspectRoundTripsAndLegacyJsonWithoutProspectDeserializesCleanly() throws Exception {
+        StockRow row = new StockRow();
+        row.setCode("600519");
+        row.setName("贵州茅台");
+        row.setPeTtm(new BigDecimal("18.5"));
+        row.setProfitGrowth(new BigDecimal("15.0"));
+        row.setRevenueGrowth(new BigDecimal("12.0"));
+        row.setRoe(new BigDecimal("25.0"));
+        row.setGrossMargin(new BigDecimal("90.0"));
+
+        StockProspectRules.StockProspect prospect =
+                StockProspectRules.assess(row, ScreeningRules.Bucket.STEADY, null, null);
+        ScreeningRules.Selected sel = new ScreeningRules.Selected(
+                row, ScreeningRules.Bucket.STEADY, new BigDecimal("78.5"),
+                List.of(), java.util.Map.of(), List.of("PE(TTM) 18.5"), List.of(), List.of(),
+                null, prospect);
+
+        ObjectMapper bootJson = JsonMapper.builder()
+                .addModule(new JavaTimeModule())
+                .addModule(new ParameterNamesModule())
+                .disable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .build();
+        String serialized = bootJson.writeValueAsString(sel);
+        ScreeningRules.Selected roundTripped = bootJson.readValue(serialized, ScreeningRules.Selected.class);
+        assertThat(roundTripped.prospect()).isNotNull();
+        assertThat(roundTripped.prospect().verdict()).isEqualTo(prospect.verdict());
+
+        // 模拟 ADR-016 之前的旧快照（不含 prospect 字段）
+        var tree = (com.fasterxml.jackson.databind.node.ObjectNode) bootJson.readTree(serialized);
+        tree.remove("prospect");
+        ScreeningRules.Selected legacy = bootJson.treeToValue(tree, ScreeningRules.Selected.class);
+        assertThat(legacy.row().getCode()).isEqualTo("600519");
+        assertThat(legacy.prospect()).isNull();
+    }
+
     // ================= 夹具 =================
 
     private ScreenerScanHistory capturedRow() {
@@ -349,6 +385,7 @@ class ScreenerHistoryServiceTest {
                 "腾讯", "腾讯", "中证指数官网", "近十年 PE(TTM) 分位",
                 LocalDate.of(2026, 9, 30), 250, LocalDate.of(2026, 9, 30),
                 List.of("PE 分位是【指数】的口径，不是该 ETF 自身的分位；不同估值来源不可横向比较"),
-                qualification, reasons, null);
+                qualification, reasons, null,
+                null, null, null, null, null);
     }
 }

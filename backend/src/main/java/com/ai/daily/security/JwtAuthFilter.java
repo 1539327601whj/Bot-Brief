@@ -11,6 +11,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
@@ -26,6 +27,9 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
     private final UserMapper userMapper;
+
+    @Value("${demo.enabled:false}")
+    private boolean demoEnabled;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -46,7 +50,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 Long userId = jwtService.userId(claims);
                 if (userId != null && SecurityContextHolder.getContext().getAuthentication() == null) {
                     User user = userMapper.selectById(userId);
-                    if (user != null && Boolean.TRUE.equals(user.getEnabled())) {
+                    if (user != null && Boolean.TRUE.equals(user.getEnabled())
+                            && (!User.ACCOUNT_DEMO.equals(user.getAccountType()) || demoEnabled)) {
                         UserPrincipal principal = new UserPrincipal(
                                 user.getId(), user.getEmail(), user.getRole(), user.getAccountType(),
                                 user.getPasswordHash(), true);

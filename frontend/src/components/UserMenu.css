@@ -35,7 +35,7 @@
   height: 44px;
   border-radius: 50%;
   background: linear-gradient(135deg, var(--purple) 0%, var(--teal) 100%);
-  color: #0a0e14;
+  color: var(--btn-indigo-text);
   display: flex;
   align-items: center;
   justify-content: center;

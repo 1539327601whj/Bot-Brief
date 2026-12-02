@@ -20,6 +20,11 @@ class ScoreAnchorsTest {
         assertThat(ScoreAnchors.higherBetter(AnalysisFixtures.bd("100"), -15, 5, 25))
                 .isEqualByComparingTo("100");
         assertThat(ScoreAnchors.higherBetter(null, -15, 5, 25)).isNull();
+        // 退化中性锚点或倒置锚点不会产生 NaN / NumberFormatException
+        assertThat(ScoreAnchors.higherBetter(AnalysisFixtures.bd("5"), 0, 0, 10))
+                .isEqualByComparingTo("75");
+        assertThat(ScoreAnchors.higherBetter(AnalysisFixtures.bd("5"), 10, 5, 0))
+                .isEqualByComparingTo("50");
     }
 
     @Test

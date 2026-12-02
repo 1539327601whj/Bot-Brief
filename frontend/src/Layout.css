@@ -167,7 +167,7 @@
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: linear-gradient(180deg, rgba(168, 178, 255, 0.94), rgba(var(--accent-rgb), 0.72));
+  background: linear-gradient(180deg, rgba(var(--accent-strong-rgb), 0.92), rgba(var(--accent-rgb), 0.72));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -179,7 +179,7 @@
 .user-avatar-initial {
   font-size: 18px;
   font-weight: 740;
-  color: #05070d;
+  color: var(--btn-indigo-text);
   font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 

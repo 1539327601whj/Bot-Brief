@@ -99,8 +99,9 @@ def enqueue(
 
 def claim_next(db: WarehouseDb) -> dict[str, Any] | None:
     """原子取一条可执行任务并置为 RUNNING。没有任务返回 None。"""
-    conn = db.connection()
+    conn = None
     try:
+        conn = db.connection()
         conn.begin()
         with conn.cursor() as cursor:
             cursor.execute(
@@ -125,10 +126,11 @@ def claim_next(db: WarehouseDb) -> dict[str, Any] | None:
             )
         conn.commit()
     except Exception as exc:
-        try:
-            conn.rollback()
-        except Exception:  # pragma: no cover
-            pass
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:  # pragma: no cover
+                pass
         raise WarehouseDbError(f"领取任务失败: {type(exc).__name__}: {exc}") from exc
 
     payload = decode_payload(row.get("payload_json"))
@@ -142,6 +144,16 @@ def claim_next(db: WarehouseDb) -> dict[str, Any] | None:
         "attempts": int(payload.get("attempts") or 0),
         "cursor": row.get("cursor"),
     }
+
+
+def reclaim_stale_running(db: WarehouseDb, stale_minutes: int = 30) -> int:
+    """回收容器崩溃/OOM 遗留的超时 RUNNING 任务，防止当日任务永久卡死。"""
+    minutes = max(1, int(stale_minutes))
+    return db.execute(
+        "UPDATE md_sync_job SET status='PENDING', error='worker 重启回收超时 RUNNING 任务', "
+        "retry_after=NULL WHERE status='RUNNING' AND started_at < TIMESTAMPADD(MINUTE, -%s, NOW(3))",
+        (minutes,),
+    )
 
 
 def mark_done(db: WarehouseDb, job: dict[str, Any], rows: int) -> None:

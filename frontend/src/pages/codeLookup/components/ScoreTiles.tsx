@@ -13,6 +13,10 @@ interface Props {
 export default function ScoreTiles({ dimensions }: Props) {
   const [selected, setSelected] = useState<DimensionView | null>(null)
 
+  useEffect(() => {
+    setSelected(null)
+  }, [dimensions])
+
   return (
     <>
       <section className="cl-tiles" aria-label="六维评分">

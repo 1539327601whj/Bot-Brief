@@ -40,20 +40,11 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/dist"
 cp -a "$ROOT/frontend/dist/." "$stage/dist/"
-printf '%s\n' \
-  'server {' \
-  '    listen 80;' \
-  '' \
-  '    location / {' \
-  '        root /usr/share/nginx/html;' \
-  '        index index.html index.htm;' \
-  '        try_files $uri $uri/ /index.html;' \
-  '    }' \
-  '}' \
-  > "$stage/default.conf"
+cp "$ROOT/frontend/nginx.conf" "$stage/default.conf"
 
 base_image=""
-for candidate in bot-brief-frontend:local bot-brief-frontend:previous nginx:alpine; do
+# 优先选纯净 nginx:alpine，避免每次基于上次产物叠加层最终撞破 Docker 127 层上限。
+for candidate in nginx:alpine bot-brief-frontend:local bot-brief-frontend:previous; do
   if docker image inspect "$candidate" >/dev/null 2>&1; then
     base_image="$candidate"
     break

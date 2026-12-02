@@ -92,8 +92,23 @@ public final class ScreeningRules {
             List<String> reasons,
             List<String> risks,
             List<String> degradations,
-            PricePosition position
-    ) {}
+            PricePosition position,
+            StockProspectRules.StockProspect prospect
+    ) {
+        public Selected(
+                StockRow row,
+                Bucket bucket,
+                BigDecimal score,
+                List<DimensionScore> dimensions,
+                Map<String, BigDecimal> factorPercentiles,
+                List<String> reasons,
+                List<String> risks,
+                List<String> degradations,
+                PricePosition position) {
+            this(row, bucket, score, dimensions, factorPercentiles,
+                    reasons, risks, degradations, position, null);
+        }
+    }
 
     /** 一次扫描里每条排雷规则命中的数量（按首次命中的规则计）。 */
     public record VetoCount(String rule, String label, int count) {}
@@ -109,9 +124,18 @@ public final class ScreeningRules {
 
     /**
      * 一次选择的完整结果。**被丢掉的数量必须能说清楚**：
-     * 分数下限与行业分散都可能让结果变少，静默变少会让用户以为「今天就是这样」。
+     * 分数下限、行业分散与长期走弱过滤都可能让结果变少，静默变少会让用户以为「今天就是这样」。
      */
-    public record Selection(List<Selected> picked, int belowFloor, int skippedByIndustry) {}
+    public record Selection(
+            List<Selected> picked,
+            int belowFloor,
+            int skippedByIndustry,
+            int skippedByLongTerm
+    ) {
+        public Selection(List<Selected> picked, int belowFloor, int skippedByIndustry) {
+            this(picked, belowFloor, skippedByIndustry, 0);
+        }
+    }
 
     /** 分数下限。低于它的不进结果，宁可少给。 */
     public static final BigDecimal SCORE_FLOOR = new BigDecimal("55");
@@ -473,11 +497,42 @@ public final class ScreeningRules {
     public static Selection select(
             List<StockRow> pool, Bucket bucket, ScreenerParams p,
             Map<String, PricePosition> positions, Constraints constraints) {
+        return select(pool, bucket, p, positions, Map.of(), constraints);
+    }
 
-        Map<String, Map<Factor, BigDecimal>> pcts = percentiles(pool, positions);
+    /** 定稿（带本地仓库多期财报/估值历史增强与可选长期防夕阳过滤）。 */
+    public static Selection select(
+            List<StockRow> pool, Bucket bucket, ScreenerParams p,
+            Map<String, PricePosition> positions,
+            Map<String, EtfResearch.StockWarehouseData> warehouseData,
+            Constraints constraints) {
+
+        boolean filterLongTermWeak = Boolean.TRUE.equals(p.getExcludeLongTermWeak());
+        Map<String, StockProspectRules.StockProspect> prospects = new HashMap<>();
+        List<StockRow> effectivePool = filterLongTermWeak ? new ArrayList<>(pool.size()) : pool;
+        int skippedByLongTerm = 0;
+
+        for (StockRow row : pool) {
+            if (constraints.excludedCodes().contains(row.getCode())) continue;
+            PricePosition pos = positions == null ? null : positions.get(row.getCode());
+            EtfResearch.StockWarehouseData wh = warehouseData == null ? null : warehouseData.get(row.getCode());
+            StockProspectRules.StockProspect prospect = StockProspectRules.assess(row, bucket, pos, wh);
+            prospects.put(row.getCode(), prospect);
+            if (filterLongTermWeak && prospect.sunsetRisk()) {
+                skippedByLongTerm++;
+                continue;
+            }
+            if (filterLongTermWeak) {
+                effectivePool.add(row);
+            }
+        }
+
+        // 开启长期防夕阳过滤时，在剔除夕阳标的后再算池内分位，
+        // 避免「估值极低但长期下行」的价值陷阱霸占 PE 分位头部、把健康标的压到分数下限以下。
+        Map<String, Map<Factor, BigDecimal>> pcts = percentiles(effectivePool, positions);
         List<Selected> candidates = new ArrayList<>();
         int belowFloor = 0;
-        for (StockRow row : pool) {
+        for (StockRow row : effectivePool) {
             if (constraints.excludedCodes().contains(row.getCode())) continue;
             Scored scored = score(row, bucket, pcts.getOrDefault(row.getCode(), Map.of()));
             if (scored == null) continue;
@@ -485,7 +540,8 @@ public final class ScreeningRules {
                 belowFloor++;
                 continue;
             }
-            candidates.add(build(row, bucket, scored, p, positions, pcts.get(row.getCode())));
+            candidates.add(build(row, bucket, scored, p, positions,
+                    pcts.get(row.getCode()), prospects.get(row.getCode())));
         }
 
         candidates.sort(comparator(bucket));
@@ -508,7 +564,7 @@ public final class ScreeningRules {
             perBucketIndustry.merge(industry, 1, Integer::sum);
             picked.add(s);
         }
-        return new Selection(picked, belowFloor, skippedByIndustry);
+        return new Selection(picked, belowFloor, skippedByIndustry, skippedByLongTerm);
     }
 
     /** 排序：总分 → 总市值 → 股息率(稳健)/净利同比(成长) → 代码升序，保证同输入同输出。 */
@@ -667,7 +723,8 @@ public final class ScreeningRules {
     // ==================================================================
 
     private static Selected build(StockRow row, Bucket bucket, Scored scored, ScreenerParams p,
-                                  Map<String, PricePosition> positions, Map<Factor, BigDecimal> pct) {
+                                  Map<String, PricePosition> positions, Map<Factor, BigDecimal> pct,
+                                  StockProspectRules.StockProspect prospect) {
         List<String> reasons = new ArrayList<>();
         for (DimensionScore d : scored.dims()) {
             reasons.add("「" + d.label() + "」在同批候选中处于第 " + fmt(d.score()) + " 分位");
@@ -714,16 +771,28 @@ public final class ScreeningRules {
                         + "%，且尚未回到前期高点；回撤能否修复无法由历史保证");
             }
         }
+        if (prospect != null) {
+            for (String w : prospect.warnings()) {
+                if (!w.startsWith("长期股价走弱")) {
+                    risks.add(w);
+                }
+            }
+        }
         if (bucket == Bucket.GROWTH) {
             risks.add("成长档放宽了市值与杠杆门槛，波动与经营不确定性高于稳健档");
         }
         if (p.getDividendYieldMin() != null && row.getDividendYield() == null) {
             risks.add("股息率字段缺失");
         }
-        risks.add("商誉、质押、诉讼、减持等事项无对应数据源，本页不做判断");
+        if (prospect != null && prospect.goodwillRatio() != null) {
+            risks.add("质押、诉讼、减持等事项无对应数据源，本页不做判断（商誉占净资产 "
+                    + strip(prospect.goodwillRatio()) + "% 已按本地仓库财报核对）");
+        } else {
+            risks.add("商誉、质押、诉讼、减持等事项无对应数据源，本页不做判断");
+        }
 
         return new Selected(row, bucket, scored.score(), scored.dims(),
-                toStringKeyed(pct), reasons, risks, scored.degradations(), pos);
+                toStringKeyed(pct), reasons, risks, scored.degradations(), pos, prospect);
     }
 
     private static Map<String, BigDecimal> toStringKeyed(Map<Factor, BigDecimal> pct) {

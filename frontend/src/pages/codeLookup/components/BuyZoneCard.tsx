@@ -4,6 +4,7 @@ import { buyZoneStatusText, num, signedPct } from '../format'
 interface Props {
   zone: BuyZoneView | null
   code: string
+  assetType?: string
 }
 
 /**
@@ -12,11 +13,11 @@ interface Props {
  * 这两个词是章程允许的**规则计算参考位**，不是目标价、不是买入建议；
  * 卡片上把「不是目标价」写在数字旁边，而不是只放页脚。
  */
-export default function BuyZoneCard({ zone, code }: Props) {
+export default function BuyZoneCard({ zone, code, assetType }: Props) {
   if (!zone) return null
 
   const withheld = zone.status === 'WITHHELD' || zone.low === null || zone.high === null
-  const digits = code.length >= 6 && code.startsWith('5') ? 3 : 2
+  const digits = assetType === 'ETF' || (code.length >= 6 && (code.startsWith('5') || code.startsWith('159'))) ? 3 : 2
 
   return (
     <div className={`cl-zone cl-zone-${withheld ? 'withheld' : zone.status.toLowerCase()}`}>

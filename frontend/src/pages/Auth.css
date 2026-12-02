@@ -301,7 +301,7 @@
   height: 42px;
   border-radius: 50%;
   background: linear-gradient(180deg, rgba(var(--accent-strong-rgb), 0.92), rgba(var(--accent-rgb), 0.72));
-  color: #05070d;
+  color: var(--btn-indigo-text);
   display: flex;
   align-items: center;
   justify-content: center;

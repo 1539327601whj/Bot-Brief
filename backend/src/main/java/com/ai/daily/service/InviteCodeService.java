@@ -13,6 +13,6 @@ public interface InviteCodeService extends IService<InviteCode> {
     /** 按 code 查找 */
     InviteCode findByCode(String code);
 
-    /** 标记邀请码已被 userId 使用 */
-    void markUsed(String code, Long userId);
+    /** 原子标记邀请码已被 userId 使用；已用或过期时返回 false */
+    boolean markUsed(String code, Long userId);
 }

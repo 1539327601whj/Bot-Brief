@@ -956,4 +956,134 @@ class StockScreenerServiceTest {
         // 同一只不会再被算进「未取到」里：两个计数是对最终结果的一次划分，不能重叠
         assertThat(result.summary().degradations()).noneMatch(d -> d.contains("日线未取到"));
     }
+
+    // ================= ETF 策略评估与仓库长日线 =================
+
+    @Test
+    void indexFundsIncludeStrategyAssessmentAndLongTermMetricsFromWarehouse() {
+        EtfResearch research = mock(EtfResearch.class);
+        List<PricePositionCalculator.Bar> longUpBars = new ArrayList<>();
+        LocalDate start = LocalDate.now().minusDays(1500);
+        for (int i = 0; i < 1050; i++) {
+            // 约 4 年稳步向上、最近回落至年内低区，覆盖 3 年年化与回撤修复
+            BigDecimal close = i < 950
+                    ? BigDecimal.valueOf(1.0 + i * 0.001)
+                    : BigDecimal.valueOf(1.95 - (i - 950) * 0.002);
+            longUpBars.add(new PricePositionCalculator.Bar(start.plusDays(Math.round(i * 1.42f)), close));
+        }
+        when(research.warehouseEtfBars(any(), any(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(Map.of("513100", longUpBars));
+        when(research.earnings(any(), any())).thenReturn(Map.of());
+        when(client.fetchEtfQuotes(any())).thenReturn(allFrom(MarketDataClient.PROVIDER_EASTMONEY));
+        MarketValuationHistory ndxVal = new MarketValuationHistory();
+        ndxVal.setIndexCode("NDX");
+        ndxVal.setPeTtm(new BigDecimal("24.5"));
+        ndxVal.setPePercentile(new BigDecimal("22.0"));
+        ndxVal.setTradeDate(LocalDate.now());
+        when(valuationService.latestForIndices(any())).thenReturn(Map.of("NDX", ndxVal));
+
+        StockScreenerService svc = new StockScreenerService(
+                client, new ScreenerCache(15, 20, 60, 10), valuationService, priceService, indexPool,
+                alt, prefetchService, true, 3, 10, research);
+        ScreenerParams p = new ScreenerParams();
+        p.setMode("index_only");
+
+        ScreenerResultDTO result = svc.scan(p);
+        ScreenerResultDTO.IndexFundItem ndx = item(result, "513100");
+
+        assertThat(ndx.threeYearCagr()).isNotNull().isPositive();
+        assertThat(ndx.maxDrawdownThreeYear()).isNotNull();
+        assertThat(ndx.assessment()).isNotNull();
+        assertThat(ndx.assessment().role()).isEqualTo("OVERSEAS_CORE");
+        assertThat(ndx.assessment().stage()).isEqualTo("LOW_PICK");
+        assertThat(ndx.assessment().overseasPremiumNote()).contains("溢价");
+        assertThat(result.indexFunds()).allSatisfy(f -> assertThat(f.assessment()).isNotNull());
+    }
+
+    @Test
+    void stockScanReusesFreshWarehouseBarsEnrichesProspectAndFiltersSunset() {
+        List<StockRow> universe = qualifiedUniverse(24);
+        // 给 600501 明确更好的盈利与股息特征，确认它在过滤夕阳股后稳定入选
+        universe.get(1).setRoe(new BigDecimal("22"));
+        universe.get(1).setDividendYield(new BigDecimal("4.2"));
+        when(client.fetchUniverse()).thenReturn(snapshot(universe));
+        EtfResearch research = mock(EtfResearch.class);
+        when(research.earnings(any(), any())).thenReturn(Map.of());
+        when(research.warehouseEtfBars(any(), any(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(Map.of());
+
+        // 给 600500 喂一段新鲜的长期下行本地日线（触发 sunset），给 600501 喂新鲜的长期向上本地日线
+        LocalDate snapDate = LocalDate.of(2026, 9, 30);
+        List<PricePositionCalculator.Bar> downBars = new ArrayList<>();
+        List<PricePositionCalculator.Bar> upBars = new ArrayList<>();
+        LocalDate start = snapDate.minusDays(1400);
+        for (int i = 0; i < 1050; i++) {
+            LocalDate d = i == 1049 ? snapDate : start.plusDays(Math.round(i * 1.33f));
+            downBars.add(new PricePositionCalculator.Bar(d, BigDecimal.valueOf(30.0 - i * 0.015)));
+            BigDecimal upClose = i < 950
+                    ? BigDecimal.valueOf(10.0 + i * 0.01)
+                    : BigDecimal.valueOf(19.5 - (i - 950) * 0.015);
+            upBars.add(new PricePositionCalculator.Bar(d, upClose));
+        }
+        when(research.warehouseStockBars(any(), any(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(Map.of("600500", downBars, "600501", upBars));
+
+        var fin25 = new com.ai.daily.warehouse.WarehouseRows.FinancialReport(
+                "600501", LocalDate.of(2025, 12, 31), "ANNUAL",
+                LocalDate.of(2026, 4, 1), LocalDate.of(2026, 4, 1),
+                new BigDecimal("1600"), new BigDecimal("14"),
+                new BigDecimal("220"), new BigDecimal("18"),
+                new BigDecimal("16"), new BigDecimal("32"), new BigDecimal("14"),
+                new BigDecimal("260"), new BigDecimal("2000"), new BigDecimal("1200"),
+                new BigDecimal("800"), new BigDecimal("900"), new BigDecimal("450"),
+                null, null, new BigDecimal("60"), new BigDecimal("160"),
+                "eastmoney-financial", java.time.LocalDateTime.of(2026, 5, 1, 10, 0));
+        var fin22 = new com.ai.daily.warehouse.WarehouseRows.FinancialReport(
+                "600501", LocalDate.of(2022, 12, 31), "ANNUAL",
+                LocalDate.of(2023, 4, 1), LocalDate.of(2023, 4, 1),
+                new BigDecimal("1000"), new BigDecimal("10"),
+                new BigDecimal("120"), new BigDecimal("12"),
+                new BigDecimal("14"), new BigDecimal("30"), new BigDecimal("12"),
+                new BigDecimal("130"), new BigDecimal("1500"), new BigDecimal("900"),
+                new BigDecimal("600"), new BigDecimal("700"), new BigDecimal("400"),
+                null, null, new BigDecimal("50"), new BigDecimal("110"),
+                "eastmoney-financial", java.time.LocalDateTime.of(2023, 5, 1, 10, 0));
+        List<com.ai.daily.warehouse.WarehouseRows.ValuationPoint> vals = new ArrayList<>();
+        for (int i = 0; i < 120; i++) {
+            vals.add(new com.ai.daily.warehouse.WarehouseRows.ValuationPoint(
+                    "STOCK:600501", LocalDate.of(2026, 1, 1).plusDays(i),
+                    i == 119 ? new BigDecimal("7.0") : BigDecimal.valueOf(10 + (i % 20)),
+                    new BigDecimal("1.5"), null, null, new BigDecimal("12.5"), null,
+                    StockProspectRules.VALUATION_SOURCE, java.time.LocalDateTime.of(2026, 9, 30, 18, 0)));
+        }
+        when(research.warehouseStockData(any(), any()))
+                .thenReturn(Map.of("600501", new EtfResearch.StockWarehouseData(List.of(fin25, fin22), vals)));
+
+        StockScreenerService svc = new StockScreenerService(
+                client, new ScreenerCache(15, 20, 60, 10), valuationService, priceService, indexPool,
+                alt, prefetchService, true, 3, 10, research);
+        ScreenerParams p = new ScreenerParams();
+        p.setMode("stock_only");
+        p.setBucket("steady");
+        p.setPerBucket(5);
+        p.setExcludeLongTermWeak(true);
+
+        ScreenerResultDTO result = svc.scan(p);
+
+        // 600500 与 600501 命中本地新鲜仓库长日线，未外呼东财 fetchKline
+        verify(client, never()).fetchKline("1.600500");
+        verify(client, never()).fetchKline("1.600501");
+        // 600500 长期下行被过滤掉，600501 带着本地多期财报 + 同源 PE 分位入选
+        assertThat(result.steadyStocks()).noneMatch(s -> "600500".equals(s.row().getCode()));
+        ScreeningRules.Selected s501 = result.steadyStocks().stream()
+                .filter(s -> "600501".equals(s.row().getCode()))
+                .findFirst().orElseThrow();
+        assertThat(s501.prospect()).isNotNull();
+        assertThat(s501.prospect().warehouseFinancialHit()).isTrue();
+        assertThat(s501.prospect().warehouseValuationHit()).isTrue();
+        assertThat(s501.prospect().revenueCagr3y()).isNotNull().isPositive();
+        assertThat(s501.prospect().pePercentile()).isNotNull();
+        assertThat(result.summary().notes())
+                .anyMatch(n -> n.contains("命中了本地仓库新鲜长日线"))
+                .anyMatch(n -> n.contains("排除长期走弱/夕阳标的"));
+    }
 }

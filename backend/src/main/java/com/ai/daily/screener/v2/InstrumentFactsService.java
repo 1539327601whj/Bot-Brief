@@ -56,7 +56,7 @@ public class InstrumentFactsService {
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
 
     /** P4 改打分规则时递增；快照 ID 随之变化，缓存自然失效。 */
-    static final String RULES_VERSION = "code-lookup-v2-p3";
+    static final String RULES_VERSION = com.ai.daily.screener.v2.analysis.InvestmentAnalysisService.RULES_VERSION;
 
     private static final int PRICE_BARS = 2600;
     private static final int FINANCIAL_REPORTS = 8;
@@ -504,7 +504,7 @@ public class InstrumentFactsService {
                     report.syncPending() ? DataStatus.SYNCING : DataStatus.EMPTY,
                     report.syncPending() ? "资金流同步中，通常 10–30 秒" : "本地没有资金流数据", null);
         }
-        return FactsSnapshot.Domain.ok(rows, rows.get(0).tradeDate().toString());
+        return FactsSnapshot.Domain.ok(rows, rows.get(rows.size() - 1).tradeDate().toString());
     }
 
     // ------------------------------------------------------------------

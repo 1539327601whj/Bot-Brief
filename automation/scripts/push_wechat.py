@@ -121,7 +121,8 @@ def push_to_wechat(content, webhook_url):
             logger.error("❌ 企业微信推送失败: %s", result)
             return False
     except Exception as e:
-        logger.exception("❌ 推送异常: %s", e)
+        redacted = re.sub(r"([?&]key=)[^&\s'\"\\]+", r"\1***", str(e), flags=re.IGNORECASE)
+        logger.error("❌ 推送异常: %s: %s", type(e).__name__, redacted)
         return False
 
 def cleanup_old_reports(days=15):

@@ -34,23 +34,20 @@ public final class ScoreAnchors {
         double x = value.doubleValue();
         double low = Math.min(bad, good);
         double high = Math.max(bad, good);
-        // 支持 bad > good 的写法（例如阈值写成上界），但语义仍是「越大越好」。
-        if (bad > good) {
-            double t = low;
-            low = high;
-            high = t;
-        }
         if (x <= low) {
             return ZERO.setScale(2);
         }
         if (x >= high) {
             return HUNDRED.setScale(2);
         }
+        double mid = Math.max(low, Math.min(high, neutral));
         double score;
-        if (x <= neutral) {
-            score = 50.0 * (x - low) / (neutral - low);
+        if (x <= mid) {
+            double span = mid - low;
+            score = span == 0 ? 50.0 : 50.0 * (x - low) / span;
         } else {
-            score = 50.0 + 50.0 * (x - neutral) / (high - neutral);
+            double span = high - mid;
+            score = span == 0 ? 100.0 : 50.0 + 50.0 * (x - mid) / span;
         }
         return BigDecimal.valueOf(score).setScale(2, RoundingMode.HALF_UP);
     }

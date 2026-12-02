@@ -187,4 +187,18 @@ class InvestmentScoreModelTest {
         assertThat(score.dimension("scale").available()).isTrue();
         assertThat(score.dimension("earnings").status()).isEqualTo("NA");
     }
+
+    @Test
+    void cfoToProfitIsMeasuredAsMultipleNotPercentage() {
+        ScoreResult score = InvestmentScoreModel.evaluate(AnalysisFixtures.healthyStock(),
+                AnalysisFixtures.TODAY);
+
+        ScoreMetric cfo = score.dimension("quality").metrics().stream()
+                .filter(m -> "cfo_to_profit".equals(m.key()))
+                .findFirst()
+                .orElseThrow();
+        // OCF / netProfit 应为倍数（如 ~1.x），而非误乘 100 后的 ~100x
+        assertThat(cfo.value()).isBetween(BigDecimal.ZERO, BigDecimal.TEN);
+        assertThat(cfo.display()).endsWith("x");
+    }
 }

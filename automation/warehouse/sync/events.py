@@ -17,7 +17,7 @@ from typing import Any
 
 from ..db import WarehouseDb
 from ..normalize import now_beijing
-from ..rate_limit import RateLimited
+from ..rate_limit import RateLimited, SourceCooling
 from ..sources.news import NewsClients, event_row
 from . import SyncOutcome, combine
 
@@ -54,13 +54,13 @@ def sync_events(
     stamp = fetched_at or now_beijing()
     parts: dict[str, SyncOutcome] = {}
     items: dict[str, dict[str, Any]] = {}
-    limited: RateLimited | None = None
+    limited: RateLimited | SourceCooling | None = None
 
     def collect(route: str, loader) -> None:
         nonlocal limited
         try:
             found = loader()
-        except RateLimited as exc:
+        except (RateLimited, SourceCooling) as exc:
             parts[route] = SyncOutcome("FAILED", error=str(exc))
             limited = exc
             return

@@ -92,7 +92,7 @@
 .shop-section-header button,
 .shop-empty-state button {
   cursor: pointer;
-  color: #0d1117;
+  color: var(--btn-indigo-text);
   background: linear-gradient(135deg, var(--teal) 0%, var(--teal-strong) 100%);
   border: none;
   font-weight: 700;
@@ -567,7 +567,7 @@
 .shop-modal-actions button {
   cursor: pointer;
   background: var(--teal);
-  color: #0d1117;
+  color: var(--btn-indigo-text);
   border: 0;
   font-weight: 700;
 }

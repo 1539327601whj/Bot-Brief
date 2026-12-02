@@ -1,5 +1,7 @@
 package com.ai.daily.dto;
 
+import com.ai.daily.config.FlexibleLocalDateTimeDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -24,6 +26,7 @@ public class ContentGrowthDTO {
         private String title;
         private String coverUrl;
         private String workUrl;
+        @JsonDeserialize(using = FlexibleLocalDateTimeDeserializer.class)
         private LocalDateTime publishTime;
         private Long playCount;
         private Long likeCount;
@@ -48,6 +51,7 @@ public class ContentGrowthDTO {
         private String title;
         private String coverUrl;
         private String workUrl;
+        @JsonDeserialize(using = FlexibleLocalDateTimeDeserializer.class)
         private LocalDateTime publishTime;
         private Long playCount;
         private Long likeCount;
@@ -97,6 +101,7 @@ public class ContentGrowthDTO {
         private String title;
         private String coverUrl;
         private String workUrl;
+        @JsonDeserialize(using = FlexibleLocalDateTimeDeserializer.class)
         private LocalDateTime publishTime;
         private Long playCount;
         private Long likeCount;

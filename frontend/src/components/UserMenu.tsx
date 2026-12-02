@@ -16,7 +16,9 @@ export default function UserMenu({ open, onClose }: UserMenuProps) {
   useEffect(() => {
     if (!open) return
     const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      const target = e.target as Element | null
+      if (target?.closest?.('.sidebar-user')) return
+      if (menuRef.current && !menuRef.current.contains(target as Node)) {
         onClose()
       }
     }

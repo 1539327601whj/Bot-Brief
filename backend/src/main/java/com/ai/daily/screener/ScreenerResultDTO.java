@@ -145,6 +145,16 @@ public record ScreenerResultDTO(
              * 为 {@code qualified} / {@code no_conditions} 时为空列表。
              */
             List<String> qualificationReasons,
-            EtfResearch.View etfResearch
+            EtfResearch.View etfResearch,
+            /** 近 3 年年化（%）；日线样本不足 3 年（80% 覆盖且跨度 ≥2.5 年）时为 null，不拿短样本冒充。 */
+            BigDecimal threeYearCagr,
+            /** 近 5 年年化（%）；日线样本不足 5 年（80% 覆盖且跨度 ≥4 年）时为 null。 */
+            BigDecimal fiveYearCagr,
+            /** 近 3 年峰谷最大回撤（%）；样本不足 3 年时为 null。 */
+            BigDecimal maxDrawdownThreeYear,
+            /** 近 3 年最大回撤之后是否已回到回撤前高点；样本不足时为 null。 */
+            Boolean threeYearDrawdownRecovered,
+            /** 策略角色与低估前景评估（ADR-015 / 章程 §5.12）。旧历史快照回放时可能为 null。 */
+            EtfScreeningRules.EtfAssessment assessment
     ) {}
 }

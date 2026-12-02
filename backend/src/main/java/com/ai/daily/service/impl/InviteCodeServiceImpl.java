@@ -11,12 +11,15 @@ import org.springframework.stereotype.Service;
 
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 
 @Slf4j
 @Service
 public class InviteCodeServiceImpl extends ServiceImpl<InviteCodeMapper, InviteCode> implements InviteCodeService {
+
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
 
     private static final SecureRandom RNG = new SecureRandom();
     private static final String ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 去掉容易混淆字符
@@ -45,14 +48,21 @@ public class InviteCodeServiceImpl extends ServiceImpl<InviteCodeMapper, InviteC
     }
 
     @Override
-    public void markUsed(String code, Long userId) {
+    public boolean markUsed(String code, Long userId) {
+        LocalDateTime now = LocalDateTime.now(BEIJING);
         LambdaUpdateWrapper<InviteCode> u = new LambdaUpdateWrapper<>();
         u.eq(InviteCode::getCode, code)
-                .isNull(InviteCode::getUsedBy) // 幂等：只有未使用的才 update
+                .isNull(InviteCode::getUsedBy) // 原子核销：只有未使用且未过期的才 update
+                .and(w -> w.isNull(InviteCode::getExpiresAt).or().ge(InviteCode::getExpiresAt, now))
                 .set(InviteCode::getUsedBy, userId)
-                .set(InviteCode::getUsedAt, LocalDateTime.now());
-        this.update(u);
-        log.info("邀请码核销 user={}", userId);
+                .set(InviteCode::getUsedAt, now);
+        boolean updated = this.update(u);
+        if (updated) {
+            log.info("邀请码核销 user={}", userId);
+        } else {
+            log.warn("邀请码核销竞争失败或已过期 user={}", userId);
+        }
+        return updated;
     }
 
     private String randomCode(int len) {

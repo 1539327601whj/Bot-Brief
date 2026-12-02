@@ -146,15 +146,25 @@ class DbConfig:
         user = explicit_user or pick("DB_USER") or "warehouse"
         password = explicit_password if explicit_password is not None else (pick("DB_PASSWORD") or "")
 
+        def pick_int(key: str, default: int, minimum: int = 1) -> int:
+            raw = pick(key)
+            if not raw:
+                return default
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                return default
+            return max(minimum, value)
+
         config = cls(
             host=host,
             port=port,
             name=name,
             user=user,
             password=password,
-            connect_timeout=env_int("WAREHOUSE_DB_CONNECT_TIMEOUT", 5, 1),
-            read_timeout=env_int("WAREHOUSE_DB_READ_TIMEOUT", 30, 1),
-            write_timeout=env_int("WAREHOUSE_DB_WRITE_TIMEOUT", 30, 1),
+            connect_timeout=pick_int("WAREHOUSE_DB_CONNECT_TIMEOUT", 5, 1),
+            read_timeout=pick_int("WAREHOUSE_DB_READ_TIMEOUT", 30, 1),
+            write_timeout=pick_int("WAREHOUSE_DB_WRITE_TIMEOUT", 30, 1),
         )
         return replace(config, _using_app_account=using_app)
 

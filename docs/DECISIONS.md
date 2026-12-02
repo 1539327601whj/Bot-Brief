@@ -176,3 +176,37 @@
   5. ETF 流动性在 20 日均成交额缺失时用当日成交额降级，权重减半并注明「不代表常态活跃度」。
 - 取舍：补历史会新增少量东财/中证外呼，但被 6 小时冷却与「仅短历史」两个条件夹住；当日成交额是单日值，遇到异常放量会高估流动性，因此只降级、不当作均值。
 - 回退：把 `MIN_PRICE_HISTORY_BARS`、`HISTORY_BACKFILL_TTL_MS`、`SHORT_SERIES_BARS`、`LONG_SERIES_BARS` 调回可关闭的边界即可；决策层改动可通过恢复 `withheld → INSUFFICIENT` 的分支回退，DTO 契约不变。
+
+## ADR-015 ETF 低估与前景精选：策略角色、长日线防夕阳与海外纳入
+
+- 日期：2026-12-02
+- 状态：已采纳
+- 背景：用户明确优先做 ETF，且已有清晰的分类实操思路：创业板/科技类低位布局高位留底仓或清波段，沪深 300 等核心宽基低位积累高位兑现波段并攒底仓，红利低位陆续收集并长期持有，纳指 100 / 标普 500 等海外优质指数同步纳入筛选（并关注场内 QDII 高溢价与场外联接定投）。但原 `/stock-pick` 指数区只是 42 只指数的全量列表，仅按 PE 分位升序排列：
+  1. `index_pool_sync.py` 只推 260 根日线、`StockScreenerService` 只读 500 天，导致 ETF 在筛选页完全算不出 3/5 年年化与回撤修复，无法自动拦截长期走熊的夕阳行业；
+  2. 原「低位且盈利有支撑」仅依赖 A 股成分股财报，会把纳指 100、标普 500 等海外优质指数全部排掉；
+  3. 缺少「高位波段止盈观察」和按策略角色的精选汇总，且池内缺少恒生科技、科创创业 50、科创 100、红利低波、半导体等高关注度高流动性代表 ETF。
+- 决策：
+  1. 新增纯函数 `EtfScreeningRules`（章程 §5.12），将池内 ETF 映射为五类策略角色（`GROWTH_SWING` / `CORE_BROAD` / `DIVIDEND_HOLD` / `OVERSEAS_CORE` / `SECTOR_OTHER`），按四维绝对锚点（估值低位 35%、长期趋势防夕阳 25%、成分股盈利成长 25%、规模与流动性 15%）评估并给出五态阶段（`LOW_PICK` / `WATCH_MID` / `HIGH_TRIM` / `CAUTION_SUNSET` / `INSUFFICIENT`）。海外指数不适用 A 股成分股财报时由其余可用维度归一并强制标注 QDII 溢价与场外联接提示；严格保留原按类别+来源分组列表与禁止词表。
+  2. `index_pool_sync.py` 预取窗口从 `260` 扩至 `800` 根（与 `etf_report.PRICE_HISTORY_LIMIT` 对齐，零新增外呼）；`StockScreenerService` 本地读库窗口从 `500` 天扩至 `2000` 天，并支持在短序列时通过 `EtfPriceSeriesSelector.preferCandidate` 读取仓库 `md_price_daily` 的更长同源序列（严禁混源），将 3/5 年年化与 3 年回撤修复透出到 `IndexFundItem`。
+  3. 扩充 `index-pool.json` 纳入经 `verify_index_pool.py` 实测校验通过的核心成长/红利/海外指数（恒生科技、科创创业 50、科创 100、红利低波、半导体），同时 `warehouse_sync.py` 增加 `--etf-earnings` 与 `--etf-prices` 手工回填入口，`warehouse_worker.py` 的每日成分股财报上限改为可配（默认 15）。
+  4. 代码查询页 `PortfolioPanel` 新增「海外（纳指/标普）」资产组并兼容旧浏览器本地存量数据。
+- 取舍：四维评估里的估值低位使用各自来源的自身 PE 分位，不在不同来源间横向比原始 PE 数值；卡片与筛选区继续显式标注来源与口径，保留可复核性。
+- 回退：`IndexFundItem` 新增字段均为可空扩展，旧历史快照可无损回放；关闭或隐藏前端「ETF 策略精选观察」区即可回到原全量列表视图；`POOL_PRICE_BARS`、`DB_LOOKBACK_DAYS` 与 `WAREHOUSE_ETF_EARNINGS_LIMIT` 均为单点常量/环境变量。
+
+## ADR-016 个股低估与前景精选增强：多期财报质量、本地 PE 分位与防夕阳过滤
+
+- 日期：2026-12-02
+- 状态：已采纳
+- 背景：阶段 1 完成 ETF 策略精选后，阶段 2 聚焦个股筛选。原 `/stock-pick` 个股区已有 V1–V12 硬排雷、池内相对分位与 3/5 年股价年化展示，但存在四处短板：
+  1. 长期走弱/夕阳个股仅在风险清单里提示，无法在筛选条件中自动过滤，容易把「估值便宜但连跌多年」的价值陷阱排进前几名；
+  2. 短名单（≤ 60 只）未复用本地数据仓库 `md_financial_report` 与 `md_valuation_daily`，缺少 3 年营收/净利复合增速、经营现金流含金量、商誉/应收风险与自身历史 PE 分位，也缺少 PEG 指标；
+  3. 短名单个股抓日线每次都先打东财 `push2his`，未复用仓库 `md_price_daily` 中已有的新鲜长日线；
+  4. 个股卡片缺少直达 `/code-lookup?code=...` 的深度分析入口。
+- 决策：
+  1. 新增纯函数 `StockProspectRules`（章程 §4.1），在保持原有池内相对分位与排雷逻辑完全兼容的前提下，对短名单个股计算多期财报质量（3 年营收/净利 CAGR、OCF/净利、商誉/净资产、应收/营收、流动比率）、同源本地自身 PE 历史分位（`md_valuation_daily` + `ValuationMath`，严禁拿 `f115` 拼接）、PEG（明确标示 3 年复合或单期口径）、长期趋势防夕阳判定（`sunsetRisk`）与四维绝对前景评估分（覆盖率向 50 收敛），严守 §1 禁止词表。
+  2. `WarehouseRepository` 新增 `financialsAvailableAsOfBatch` 与 `valuationSeriesBatch`，`EtfResearch` 新增容错批量读仓方法 `warehouseStockBars` 与 `warehouseStockData`；短名单抓日线优先复用新鲜的本地仓库前复权序列，降低东财外呼消耗。
+  3. `ScreenerParams` 新增 `excludeLongTermWeak`（API 未传默认 `false` 保持向后兼容，前端默认开启并在口径摘要中公开排除数）；`ScreeningRules.Selected` 末尾新增可空字段 `prospect`（保留旧构造器与历史快照反序列化兼容）。
+  4. Python `automation/warehouse/sync/financials.py` 新增 `sync_top_stock_fundamentals`，`warehouse_sync.py` 暴露 `--stock-fundamentals` / `--fundamentals-limit`，按最新全市场快照市值优先低频补齐多期财报与 PE 历史，遇 429 立即中止不重试。
+  5. 前端 `/stock-pick` 个股卡新增前景评估徽章、PEG、本地自身 PE 分位与多期财报核对条、四维前景条、过滤开关及直达 `/code-lookup` 链接。
+- 取舍：保留原有池内相对分位作为主排序轴，把绝对前景评估作为并行展示与夕阳硬过滤层，避免打破既有测试契约和用户对历史回放得分的可比性；仓库未覆盖某只个股时显式标明「待同步」，绝不补 0。
+- 回退：`Selected.prospect` 与 `ScreenerParams.excludeLongTermWeak` 均为可空/默认关闭扩展，旧筛选历史快照可无损回放；取消勾选前端「排除长期走弱/夕阳标的」即可回到全量候选视角。

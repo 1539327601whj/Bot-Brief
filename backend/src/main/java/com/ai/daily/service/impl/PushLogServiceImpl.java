@@ -4,6 +4,7 @@ import com.ai.daily.entity.PushLog;
 import com.ai.daily.mapper.PushLogMapper;
 import com.ai.daily.service.PushLogService;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -60,12 +61,7 @@ public class PushLogServiceImpl extends ServiceImpl<PushLogMapper, PushLog> impl
                 log.info("幂等命中跳过 dispatch_key={} channel_id={}", dispatchKey, channelId);
                 return null;
             }
-            existing.setReportId(reportId);
-            existing.setStatus("sending");
-            existing.setErrorMessage(null);
-            existing.setPushedAt(LocalDateTime.now(BEIJING));
-            log.debug("推送记录置为 sending（重试） dispatch_key={} log_id={}", dispatchKey, existing.getId());
-            return updateById(existing) ? existing.getId() : null;
+            return tryClaimRetry(existing, reportId, dispatchKey, "重试");
         }
         log.debug("认领推送记录，新建 sending dispatch_key={} channel_id={}", dispatchKey, channelId);
         PushLog log = newLog(userId, reportId, channelId, channelType);
@@ -78,14 +74,25 @@ public class PushLogServiceImpl extends ServiceImpl<PushLogMapper, PushLog> impl
                     .eq(PushLog::getDispatchKey, dispatchKey)
                     .last("LIMIT 1"));
             if (raced == null || !canRetry(raced)) return null;
-            raced.setReportId(reportId);
-            raced.setStatus("sending");
-            raced.setErrorMessage(null);
-            raced.setPushedAt(LocalDateTime.now(BEIJING));
-            PushLogServiceImpl.log.debug("推送记录置为 sending（并发冲突重试） dispatch_key={} log_id={}",
-                    dispatchKey, raced.getId());
-            return updateById(raced) ? raced.getId() : null;
+            return tryClaimRetry(raced, reportId, dispatchKey, "并发冲突重试");
         }
+    }
+
+    private Long tryClaimRetry(PushLog target, Long reportId, String dispatchKey, String reason) {
+        LocalDateTime now = LocalDateTime.now(BEIJING);
+        LocalDateTime staleCutoff = now.minusMinutes(2);
+        UpdateWrapper<PushLog> cas = new UpdateWrapper<PushLog>()
+                .eq("id", target.getId())
+                .and(w -> w.eq("status", "failed")
+                        .or(s -> s.eq("status", "sending")
+                                .and(t -> t.isNull("pushed_at")
+                                        .or().lt("pushed_at", staleCutoff))))
+                .set("report_id", reportId)
+                .set("status", "sending")
+                .set("error_message", null)
+                .set("pushed_at", now);
+        log.debug("推送记录 CAS 置为 sending（{}） dispatch_key={} log_id={}", reason, dispatchKey, target.getId());
+        return update(cas) ? target.getId() : null;
     }
 
     private static boolean canRetry(PushLog existing) {

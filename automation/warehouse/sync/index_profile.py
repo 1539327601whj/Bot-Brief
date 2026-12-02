@@ -143,7 +143,11 @@ def sync_csindex_detail(
     top10: dict[str, Any] = {}
     try:
         top10 = csindex.fetch_top10(csindex_code)
-        rows = _constituent_rows(index_code, top10.get("as_of"), top10.get("rows") or [], stamp)
+        top10_as_of = top10.get("as_of")
+        rows = (
+            _constituent_rows(index_code, top10_as_of, top10.get("rows") or [], stamp)
+            if top10_as_of is not None else []
+        )
         written = db.upsert(
             "md_index_constituent", rows,
             ["index_code", "as_of", "stock_code", "source"],
@@ -159,7 +163,11 @@ def sync_csindex_detail(
     industry: dict[str, Any] = {}
     try:
         industry = csindex.fetch_industry_weight(csindex_code)
-        rows = _industry_rows(index_code, industry.get("as_of"), industry.get("rows") or [], stamp)
+        industry_as_of = industry.get("as_of")
+        rows = (
+            _industry_rows(index_code, industry_as_of, industry.get("rows") or [], stamp)
+            if industry_as_of is not None else []
+        )
         written = db.upsert(
             "md_index_industry_weight", rows,
             ["index_code", "as_of", "industry_code", "source"],
@@ -234,6 +242,8 @@ def sync_index_detail(
             parts["danjuan"] = sync_danjuan_profile(
                 db, estimates.get(danjuan_code.upper(), {}), index_code, fetched_at=fetched_at
             )
+        except (RateLimited, SourceCooling):
+            raise
         except Exception as exc:  # noqa: BLE001 - 蛋卷失败不影响中证部分
             parts["danjuan"] = SyncOutcome("FAILED", source=SOURCE_ESTIMATE, error=str(exc))
     if not parts:

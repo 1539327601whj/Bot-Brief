@@ -315,7 +315,8 @@ public class ShopAnalyticsServiceImpl implements ShopAnalyticsService {
     }
 
     private ShopTodayMetricsDTO buildTodayMetrics(List<ShopSalesDaily> sales, ShopCustomerProfileDTO customer, LocalDate analysisDate) {
-        Map<LocalDate, ShopSalesDaily> byDate = sales.stream().collect(Collectors.toMap(ShopSalesDaily::getStatDate, Function.identity()));
+        Map<LocalDate, ShopSalesDaily> byDate = sales.stream().collect(
+                Collectors.toMap(ShopSalesDaily::getStatDate, Function.identity(), (a, b) -> b));
         ShopSalesDaily currentRow = byDate.get(analysisDate);
         ShopSalesDaily previousRow = byDate.get(analysisDate.minusDays(1));
 
@@ -335,7 +336,8 @@ public class ShopAnalyticsServiceImpl implements ShopAnalyticsService {
     }
 
     private List<ShopSalesTrendDTO> buildSalesTrend(List<ShopSalesDaily> sales, LocalDate startDate, LocalDate analysisDate) {
-        Map<LocalDate, ShopSalesDaily> byDate = sales.stream().collect(Collectors.toMap(ShopSalesDaily::getStatDate, Function.identity()));
+        Map<LocalDate, ShopSalesDaily> byDate = sales.stream().collect(
+                Collectors.toMap(ShopSalesDaily::getStatDate, Function.identity(), (a, b) -> b));
         List<ShopSalesTrendDTO> result = new ArrayList<>();
         for (LocalDate date = startDate; !date.isAfter(analysisDate); date = date.plusDays(1)) {
             ShopSalesDaily row = byDate.get(date);
@@ -350,7 +352,8 @@ public class ShopAnalyticsServiceImpl implements ShopAnalyticsService {
     }
 
     private List<ShopProductRankDTO> buildHotProducts(List<ShopProduct> products, List<ShopProductSalesDaily> productSales) {
-        Map<Long, ShopProduct> productMap = products.stream().collect(Collectors.toMap(ShopProduct::getId, Function.identity()));
+        Map<Long, ShopProduct> productMap = products.stream().collect(
+                Collectors.toMap(ShopProduct::getId, Function.identity(), (a, b) -> b));
         return productSales.stream()
                 .collect(Collectors.groupingBy(ShopProductSalesDaily::getProductId))
                 .entrySet().stream()
@@ -362,7 +365,8 @@ public class ShopAnalyticsServiceImpl implements ShopAnalyticsService {
     }
 
     private List<ShopProductRankDTO> buildSlowProducts(List<ShopProduct> products, List<ShopProductSalesDaily> productSales, int range) {
-        Map<Long, ShopProduct> productMap = products.stream().collect(Collectors.toMap(ShopProduct::getId, Function.identity()));
+        Map<Long, ShopProduct> productMap = products.stream().collect(
+                Collectors.toMap(ShopProduct::getId, Function.identity(), (a, b) -> b));
         return productSales.stream()
                 .collect(Collectors.groupingBy(ShopProductSalesDaily::getProductId))
                 .entrySet().stream()
@@ -445,7 +449,8 @@ public class ShopAnalyticsServiceImpl implements ShopAnalyticsService {
 
     private List<ShopReplenishmentSuggestionDTO> buildReplenishment(List<ShopProduct> products, List<ShopProductSalesDaily> productSales, LocalDate analysisDate) {
         LocalDate startDate = analysisDate.minusDays(6);
-        Map<Long, ShopProduct> productMap = products.stream().collect(Collectors.toMap(ShopProduct::getId, Function.identity()));
+        Map<Long, ShopProduct> productMap = products.stream().collect(
+                Collectors.toMap(ShopProduct::getId, Function.identity(), (a, b) -> b));
         return productSales.stream()
                 .filter(row -> !row.getStatDate().isBefore(startDate) && !row.getStatDate().isAfter(analysisDate))
                 .collect(Collectors.groupingBy(ShopProductSalesDaily::getProductId))

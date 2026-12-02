@@ -4,6 +4,7 @@ import com.ai.daily.dto.ChatMessageDTO;
 import com.ai.daily.dto.ChatResponseDTO;
 import com.ai.daily.entity.Report;
 import com.ai.daily.entity.TopicSection;
+import com.ai.daily.security.SecurityUtils;
 import com.ai.daily.service.AiClientService;
 import com.ai.daily.service.ChatPromptBuilder;
 import com.ai.daily.service.ChatReportRanker;
@@ -133,7 +134,8 @@ public class ChatServiceImpl implements ChatService {
 
     private List<Report> pageReports(Long userId, String edition, LocalDateTime start, int size) {
         IPage<Report> result = reportQueryService.pageVisible(
-                userId, false, true, new Page<>(1, size), edition, start, null, null);
+                userId, SecurityUtils.isAdmin(), SecurityUtils.canReadPublicDigest(),
+                new Page<>(1, size), edition, start, null, null);
         return result == null || result.getRecords() == null ? List.of() : result.getRecords();
     }
 
@@ -182,6 +184,7 @@ public class ChatServiceImpl implements ChatService {
         if (section.getSectionDate() == null) return null;
         Report mine = reportService.getByUserEditionDate(userId, Report.PERSONAL, section.getSectionDate());
         if (mine != null) return mine.getId();
+        if (!SecurityUtils.canReadPublicDigest()) return null;
         Report published = reportService.getLatestByEditionForDate(
                 ReportWindows.digestStyle(section.getEdition()), section.getSectionDate());
         return published == null ? null : published.getId();

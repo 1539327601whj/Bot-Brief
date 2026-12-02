@@ -113,8 +113,9 @@ class MySqlSourceStateStore:
         self.db = db
 
     def reserve(self, provider: str, interval_ms: int, max_wait_ms: int) -> Reservation:
-        conn = self.db.connection()
+        conn = None
         try:
+            conn = self.db.connection()
             conn.begin()
             with conn.cursor() as cursor:
                 cursor.execute(
@@ -162,10 +163,11 @@ class MySqlSourceStateStore:
             conn.commit()
             return Reservation(allowed=True, wait_ms=wait_ms)
         except Exception as exc:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
             raise SourceStateUnavailable(f"共享闸门不可用: {type(exc).__name__}: {exc}") from exc
 
     def cooldown(self, provider: str) -> CooldownInfo:
@@ -395,8 +397,12 @@ class RateGate:
         seconds = max(self.config.cooldown_seconds, retry_after_seconds)
         seconds = min(seconds, 6 * 3600)
         keys = [k for k in (host_key, provider) if k]
-        # 东财域族被封时，让交互链路也立刻退避一小段；这不替代域名族冷却。
-        if provider.startswith("eastmoney") and self.config.interactive_backoff_seconds > 0:
+        # 东财行情/数据中心域族被封时，让交互链路也立刻退避一小段；
+        # 新闻/公告（eastmoney-news / eastmoney-notice）独立隔离，绝不连带锁死行情主链。
+        if (
+            provider in ("eastmoney:batch", "eastmoney:interactive")
+            or host_key in ("eastmoney:push2", "eastmoney:push2his", "eastmoney:datacenter-web")
+        ) and self.config.interactive_backoff_seconds > 0:
             keys.append("eastmoney:interactive")
         for key in dict.fromkeys(keys):
             key_seconds = (

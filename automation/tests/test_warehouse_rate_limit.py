@@ -304,6 +304,13 @@ class HttpSourceTest(unittest.TestCase):
                          "eastmoney:datacenter-web")
         self.assertIsNone(host_key_for("https://qt.gtimg.cn/x"))
 
+    def test_eastmoney_news_429_does_not_cool_interactive_market_lane(self):
+        http, _, store, _ = make_http(FakeResponse(429, "rate limited"))
+        with self.assertRaises(RateLimited):
+            http.get_json("eastmoney-news", "https://search-api-web.eastmoney.com/search")
+        self.assertTrue(store.cooldown("eastmoney-news").cooling)
+        self.assertFalse(store.cooldown("eastmoney:interactive").cooling)
+
 
 if __name__ == "__main__":
     unittest.main()

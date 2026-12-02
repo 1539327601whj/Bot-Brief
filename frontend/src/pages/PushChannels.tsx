@@ -402,7 +402,7 @@ export default function PushChannels() {
       ) : (
         <div className="channel-list">
           {channels.map(channel => {
-            const meta = TYPE_META[channel.channelType]
+            const meta = TYPE_META[channel.channelType] || { icon: '📡', label: channel.channelType || '未知渠道' }
             const testing = testingIds.has(channel.id)
             return (
               <div key={channel.id} className={`channel-card ${channel.enabled ? '' : 'disabled'}`}>

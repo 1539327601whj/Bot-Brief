@@ -1,7 +1,10 @@
-target/
-!.target/*.jar
-*.class
+node_modules/
+dist/
+.git/
 *.log
 .DS_Store
 .idea/
-*.iml
+.vscode/
+.env
+.env.local
+.env.*.local

@@ -174,7 +174,7 @@ export default function Notifications() {
           <button className={filter === 'all' ? 'active' : ''} onClick={() => changeFilter('all')}>全部 {logs.length}</button>
           <button className={filter === 'scheduled' ? 'active' : ''} onClick={() => changeFilter('scheduled')}>订阅投递 {scheduledCount}</button>
           <button className={filter === 'test' ? 'active' : ''} onClick={() => changeFilter('test')}>测试推送 {testCount}</button>
-          <button className={filter === 'success' ? 'active' : ''} onClick={() => changeFilter('success')}>成功 {logs.length - failedCount}</button>
+          <button className={filter === 'success' ? 'active' : ''} onClick={() => changeFilter('success')}>成功 {logs.filter(log => log.status === 'success').length}</button>
           <button className={filter === 'failed' ? 'active' : ''} onClick={() => changeFilter('failed')}>失败 {failedCount}</button>
           <button className={`${filter === 'unwritten' ? 'active' : ''} ${misses.length > 0 ? 'has-miss' : ''}`} onClick={() => changeFilter('unwritten')}>未生成 {misses.length}</button>
         </div>

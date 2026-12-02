@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import BrandLogo from '../components/BrandLogo'
 import {
@@ -28,6 +28,12 @@ function authErrorMessage(err: any, fallback: string) {
 export default function Login() {
   const { login, demoLogin } = useAuth()
   const nav = useNavigate()
+  const location = useLocation()
+  const rawFrom = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from
+  const redirectTo = rawFrom?.pathname && rawFrom.pathname.startsWith('/') && !rawFrom.pathname.startsWith('//')
+    && rawFrom.pathname !== '/login' && rawFrom.pathname !== '/register'
+    ? `${rawFrom.pathname}${rawFrom.search || ''}${rawFrom.hash || ''}`
+    : '/'
 
   const [saved, setSaved] = useState<SavedAccount[]>(() => listSavedAccounts())
   const [mode, setMode] = useState<Mode>(() =>
@@ -64,7 +70,7 @@ export default function Login() {
     try {
       const info = await login(email.trim(), password)
       persistAfterLogin(email.trim(), info)
-      nav('/', { replace: true })
+      nav(redirectTo, { replace: true })
     } catch (err: any) {
       setError(authErrorMessage(err, '登录失败'))
     } finally {
@@ -78,7 +84,7 @@ export default function Login() {
     setSubmitting(true)
     try {
       await demoLogin()
-      nav('/', { replace: true })
+      nav(redirectTo, { replace: true })
     } catch (err: any) {
       setError(authErrorMessage(err, 'Demo 登录失败'))
     } finally {

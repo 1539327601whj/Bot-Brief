@@ -1,32 +1,38 @@
 import type React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { BrowserRouter, Routes, Route, Link, useLocation, useNavigate } from 'react-router-dom'
-import Dashboard from './pages/Dashboard'
-import History from './pages/History'
-import ReportDetail from './pages/ReportDetail'
-import Subscription from './pages/Subscription'
-import Chat from './pages/Chat'
-import ContentGrowth from './pages/ContentGrowth'
-import Login from './pages/Login'
-import Register from './pages/Register'
-import PushChannels from './pages/PushChannels'
-import Notifications from './pages/Notifications'
-import MarketWatch from './pages/MarketWatch'
-import StockPick from './pages/StockPick'
-import CodeLookupLegacy from './pages/CodeLookup'
-import CodeLookupV2Page from './pages/codeLookup/CodeLookupPage'
-import Pricing from './pages/Pricing'
-import CreatorTools from './pages/CreatorTools'
-import ShopAnalytics from './pages/ShopAnalytics'
-import Admin from './pages/Admin'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { BrowserRouter, Routes, Route, Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { ThemeProvider, useTheme } from './context/ThemeContext'
 import { ProtectedRoute, AdminRoute } from './components/ProtectedRoute'
+import ErrorBoundary from './components/ErrorBoundary'
 import BrandLogo from './components/BrandLogo'
 import UserMenu from './components/UserMenu'
 import ViewScrollRestoration from './components/ViewScrollRestoration'
 import { goBackOr } from './utils/navigation'
 import './Layout.css'
+
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const History = lazy(() => import('./pages/History'))
+const ReportDetail = lazy(() => import('./pages/ReportDetail'))
+const Subscription = lazy(() => import('./pages/Subscription'))
+const Chat = lazy(() => import('./pages/Chat'))
+const ContentGrowth = lazy(() => import('./pages/ContentGrowth'))
+const Login = lazy(() => import('./pages/Login'))
+const Register = lazy(() => import('./pages/Register'))
+const PushChannels = lazy(() => import('./pages/PushChannels'))
+const Notifications = lazy(() => import('./pages/Notifications'))
+const MarketWatch = lazy(() => import('./pages/MarketWatch'))
+const StockPick = lazy(() => import('./pages/StockPick'))
+const CodeLookupLegacy = lazy(() => import('./pages/CodeLookup'))
+const CodeLookupV2Page = lazy(() => import('./pages/codeLookup/CodeLookupPage'))
+const Pricing = lazy(() => import('./pages/Pricing'))
+const CreatorTools = lazy(() => import('./pages/CreatorTools'))
+const ShopAnalytics = lazy(() => import('./pages/ShopAnalytics'))
+const Admin = lazy(() => import('./pages/Admin'))
+
+function PageFallback() {
+  return <div className="loading" style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>加载中...</div>
+}
 
 // 侧边栏导航组件
 function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -34,6 +40,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { user } = useAuth()
   const nav = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
+  const closeMenu = useCallback(() => setMenuOpen(false), [])
   const closeButtonRef = useRef<HTMLButtonElement>(null)
 
   // 抽屉打开时锁住页面滚动，并支持 Esc 关闭。
@@ -131,7 +138,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
           ))}
         </nav>
 
-        <UserMenu open={menuOpen} onClose={() => setMenuOpen(false)} />
+        <UserMenu open={menuOpen} onClose={closeMenu} />
 
         <div
           className={`sidebar-user ${menuOpen ? 'active' : ''}`}
@@ -242,42 +249,49 @@ export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        <BrowserRouter>
-          <Routes>
-            {/* 登录/注册页 —— 无侧栏 */}
-            <Route path="/login" element={<Login />} />
-            <Route path="/register" element={<Register />} />
+        <ErrorBoundary>
+          <BrowserRouter>
+            <Suspense fallback={<PageFallback />}>
+              <Routes>
+                {/* 登录/注册页 —— 无侧栏 */}
+                <Route path="/login" element={<Login />} />
+                <Route path="/register" element={<Register />} />
 
-            {/* 需登录后可访问 */}
-            <Route path="/*" element={
-              <MainLayout>
-                <Routes>
-                  <Route path="/" element={<Dashboard />} />
-                  <Route path="/reports" element={<History />} />
-                  <Route path="/market-watch" element={<MarketWatch />} />
-                  <Route path="/stock-pick" element={<StockPick />} />
-                  <Route
-                    path="/code-lookup"
-                    element={import.meta.env.VITE_CODE_LOOKUP_V2 === 'false'
-                      ? <CodeLookupLegacy />
-                      : <CodeLookupV2Page />}
-                  />
-                  <Route path="/code-lookup/legacy" element={<CodeLookupLegacy />} />
-                  <Route path="/pricing" element={<Pricing />} />
-                  <Route path="/creator-tools" element={<CreatorTools />} />
-                  <Route path="/content-growth" element={<ContentGrowth />} />
-                  <Route path="/shop-analytics" element={<ShopAnalytics />} />
-                  <Route path="/report/:id" element={<ReportDetail />} />
-                  <Route path="/subscription" element={<Subscription />} />
-                  <Route path="/chat" element={<Chat />} />
-                  <Route path="/channels" element={<PushChannels />} />
-                  <Route path="/notifications" element={<Notifications />} />
-                  <Route path="/admin" element={<AdminRoute><Admin /></AdminRoute>} />
-                </Routes>
-              </MainLayout>
-            } />
-          </Routes>
-        </BrowserRouter>
+                {/* 需登录后可访问 */}
+                <Route path="/*" element={
+                  <MainLayout>
+                    <Suspense fallback={<PageFallback />}>
+                      <Routes>
+                        <Route path="/" element={<Dashboard />} />
+                        <Route path="/reports" element={<History />} />
+                        <Route path="/market-watch" element={<MarketWatch />} />
+                        <Route path="/stock-pick" element={<StockPick />} />
+                        <Route
+                          path="/code-lookup"
+                          element={import.meta.env.VITE_CODE_LOOKUP_V2 === 'false'
+                            ? <CodeLookupLegacy />
+                            : <CodeLookupV2Page />}
+                        />
+                        <Route path="/code-lookup/legacy" element={<CodeLookupLegacy />} />
+                        <Route path="/pricing" element={<Pricing />} />
+                        <Route path="/creator-tools" element={<CreatorTools />} />
+                        <Route path="/content-growth" element={<ContentGrowth />} />
+                        <Route path="/shop-analytics" element={<ShopAnalytics />} />
+                        <Route path="/report/:id" element={<ReportDetail />} />
+                        <Route path="/subscription" element={<Subscription />} />
+                        <Route path="/chat" element={<Chat />} />
+                        <Route path="/channels" element={<PushChannels />} />
+                        <Route path="/notifications" element={<Notifications />} />
+                        <Route path="/admin" element={<AdminRoute><Admin /></AdminRoute>} />
+                        <Route path="*" element={<Navigate to="/" replace />} />
+                      </Routes>
+                    </Suspense>
+                  </MainLayout>
+                } />
+              </Routes>
+            </Suspense>
+          </BrowserRouter>
+        </ErrorBoundary>
       </AuthProvider>
     </ThemeProvider>
   )

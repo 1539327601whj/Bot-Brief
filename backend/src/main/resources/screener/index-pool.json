@@ -49,6 +49,30 @@
       "tracking": "科创50"
     },
     {
+      "indexCode": "SH000698",
+      "indexName": "科创100",
+      "category": "broad",
+      "valuationSource": "csindex",
+      "percentileMethod": "CSI_PE_TTM_ROLLING_10Y",
+      "csindexCode": "000698",
+      "etfCode": "588220",
+      "market": 1,
+      "etfName": "科创100ETF鹏华",
+      "tracking": "科创100"
+    },
+    {
+      "indexCode": "CSI931643",
+      "indexName": "科创创业50",
+      "category": "broad",
+      "valuationSource": "csindex",
+      "percentileMethod": "CSI_PE_TTM_ROLLING_10Y",
+      "csindexCode": "931643",
+      "etfCode": "159781",
+      "market": 0,
+      "etfName": "科创创业ETF易方达",
+      "tracking": "科创创业50"
+    },
+    {
       "indexCode": "SH000852",
       "indexName": "中证1000",
       "category": "broad",
@@ -155,6 +179,18 @@
       "market": 0,
       "etfName": "新经济",
       "tracking": "新经济"
+    },
+    {
+      "indexCode": "HKHSTECH",
+      "indexName": "恒生科技",
+      "category": "overseas",
+      "valuationSource": "danjuan",
+      "percentileMethod": "DANJUAN_PE_TTM_PROVIDER",
+      "danjuanCode": "HKHSTECH",
+      "etfCode": "513180",
+      "market": 1,
+      "etfName": "恒生科技ETF华夏",
+      "tracking": "恒生科技"
     },
     {
       "indexCode": "HSFML25",
@@ -361,6 +397,18 @@
       "tracking": "500低波"
     },
     {
+      "indexCode": "CSIH30269",
+      "indexName": "红利低波",
+      "category": "strategy",
+      "valuationSource": "csindex",
+      "percentileMethod": "CSI_PE_TTM_ROLLING_10Y",
+      "csindexCode": "H30269",
+      "etfCode": "512890",
+      "market": 1,
+      "etfName": "红利低波ETF华泰柏瑞",
+      "tracking": "红利低波"
+    },
+    {
       "indexCode": "SH000015",
       "indexName": "上证红利",
       "category": "strategy",
@@ -431,6 +479,18 @@
       "market": 1,
       "etfName": "人工智能ETF华夏",
       "tracking": "人工智能"
+    },
+    {
+      "indexCode": "CSIH30184",
+      "indexName": "半导体",
+      "category": "theme",
+      "valuationSource": "csindex",
+      "percentileMethod": "CSI_PE_TTM_ROLLING_10Y",
+      "csindexCode": "H30184",
+      "etfCode": "512480",
+      "market": 1,
+      "etfName": "半导体ETF国联安",
+      "tracking": "半导体"
     },
     {
       "indexCode": "CSI930901",

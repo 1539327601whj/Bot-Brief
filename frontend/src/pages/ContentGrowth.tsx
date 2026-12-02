@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
-import { Alert, Button, Card, ConfigProvider, DatePicker, Empty, Form, Input, InputNumber, Modal, Select, Space, Spin, Table, Tag, Upload, message } from 'antd'
+import { Alert, Button, Card, ConfigProvider, DatePicker, Empty, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, Upload, message } from 'antd'
+import zhCN from 'antd/locale/zh_CN'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from '../utils/dayjs'
 import { parseCsv } from '../utils/csv'
+import { safeHttpUrl } from '../utils/safeUrl'
 import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../context/ThemeContext'
 import { contentGrowthTheme } from '../theme/antdTheme'
@@ -157,6 +159,7 @@ export default function ContentGrowth() {
       return
     }
     Promise.all([loadAccounts(), loadOverview(undefined), loadWorks(1, 10, undefined), loadCompetitors()])
+      .catch(() => message.error('加载内容增长数据失败，请稍后重试'))
       .finally(() => setLoading(false))
   }, [isDemo])
 
@@ -212,6 +215,8 @@ export default function ContentGrowth() {
       message.success(editingAccount ? '账号已更新' : '账号已添加')
       closeAccountModal()
       await Promise.all([loadAccounts(), loadOverview(selectedAccountId)])
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '保存账号失败')
     } finally { setSaving(false) }
   }
   const handleDeleteAccount = () => {
@@ -263,7 +268,7 @@ export default function ContentGrowth() {
     const payload: WorkPayload = {
       accountId: account.id, platform: account.platform, title: values.title.trim(),
       workUrl: values.workUrl?.trim() || undefined, coverUrl: values.coverUrl?.trim() || undefined,
-      publishTime: values.publishTime ? values.publishTime.format('YYYY-MM-DD HH:mm:ss') : undefined,
+      publishTime: values.publishTime ? values.publishTime.format('YYYY-MM-DDTHH:mm:ss') : undefined,
       playCount: values.playCount || 0, likeCount: values.likeCount || 0, commentCount: values.commentCount || 0,
       collectCount: values.collectCount || 0, shareCount: values.shareCount || 0, followerGain: values.followerGain || 0,
       contentType: values.contentType || 'video',
@@ -276,6 +281,8 @@ export default function ContentGrowth() {
       closeWorkModal()
       setHotAnalysis(null)
       await Promise.all([loadWorks(editingWork ? works.current : 1, works.size, selectedAccountId), loadOverview(selectedAccountId)])
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '保存作品失败')
     } finally { setSaving(false) }
   }
   const handleDeleteWork = (work: ContentWork) => {
@@ -385,22 +392,24 @@ export default function ContentGrowth() {
       if (res.data.data.created || res.data.data.updated) {
         await Promise.all([loadWorks(1, works.size, selectedAccountId), loadOverview(selectedAccountId)])
       }
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '导入作品失败')
     } finally { setImporting(false) }
   }
   const downloadTemplate = () => {
     if (isDemo) return
-    const example = ['douyin', '示例作品标题', 'https://example.com/work/1', '', '2026-07-20 10:30:00', '10000', '800', '50', '120', '30', '60', 'video']
+    const example = ['douyin', '示例作品标题', 'https://example.com/work/1', '', '2026-07-20T10:30:00', '10000', '800', '50', '120', '30', '60', 'video']
     const blob = new Blob([`﻿${csvHeaders.join(',')}\r\n${example.join(',')}\r\n`], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
     anchor.download = '内容作品导入模板.csv'
     anchor.click()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const columns: ColumnsType<ContentWork> = [
-    { title: '作品', dataIndex: 'title', render: (title: string, record) => <div className="growth-work-title"><span>{title}</span>{record.workUrl && <a href={record.workUrl} target="_blank" rel="noreferrer">查看</a>}</div> },
+    { title: '作品', dataIndex: 'title', render: (title: string, record) => { const href = safeHttpUrl(record.workUrl); return <div className="growth-work-title"><span>{title}</span>{href && <a href={href} target="_blank" rel="noopener noreferrer">查看</a>}</div> } },
     { title: '平台', dataIndex: 'platform', width: 90, render: platformLabel },
     { title: '发布时间', dataIndex: 'publishTime', width: 150, render: value => value ? dayjs(value).format('MM-DD HH:mm') : '-' },
     { title: '播放', dataIndex: 'playCount', width: 100, render: formatNumber },
@@ -416,7 +425,7 @@ export default function ContentGrowth() {
   if (loading) return <div className="loading">加载中...</div>
 
   return (
-    <ConfigProvider theme={contentGrowthTheme(theme)}>
+    <ConfigProvider locale={zhCN} theme={contentGrowthTheme(theme)}>
       <div className="growth-page">
         {isDemo && <DemoNotice />}
         <section className="growth-hero">
@@ -524,7 +533,7 @@ function parsePublishTime(value: string) {
   const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(input) ? `${input}:00` : input
   if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/.test(normalized)) return ''
   const parsed = dayjs(normalized)
-  return parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm:ss') : ''
+  return parsed.isValid() ? parsed.format('YYYY-MM-DDTHH:mm:ss') : ''
 }
 
 function ImportResultView({ result }: { result: WorkImportResult }) {
@@ -532,5 +541,5 @@ function ImportResultView({ result }: { result: WorkImportResult }) {
 }
 
 function AiResult({ result }: { result: AiTextResponse }) {
-  return <div className="growth-ai-result">{result.fallback && <Alert type="warning" showIcon message="AI 结果为兜底提示" />}<Spin spinning={false}><ReactMarkdown>{result.content}</ReactMarkdown></Spin></div>
+  return <div className="growth-ai-result">{result.fallback && <Alert type="warning" showIcon message="AI 结果为兜底提示" />}<ReactMarkdown>{result.content}</ReactMarkdown></div>
 }
