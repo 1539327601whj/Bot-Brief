@@ -1,0 +1,27 @@
+name: 功能建议
+description: 提出新功能想法、投研指标增强、策略模板或体验优化建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: 欢迎提出建设性想法！请注意所有投资分析类功能均需坚持统计诚实性、免费/合规数据源优先与明确免责声明。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      description: 这个建议希望解决什么问题？在什么场景下会用到？
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望方案
+      description: 请描述你期望的交互、指标口径或架构实现方式。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案或补充参考
+      description: 如有参考实现、数据源说明或示意图，可在此补充。

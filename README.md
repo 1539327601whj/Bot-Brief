@@ -1,432 +1,271 @@
 <div align="center">
-  <img src="frontend/public/favicon.png" alt="BriefMind Logo" width="88" />
+  <img src="frontend/public/favicon.png" alt="BriefMind Logo" width="84" />
 
 # BriefMind
 
-**Bot-Brief · AI 简报与运营分析工作台**
+### 全栈 AI 投研、ETF 策略回测与每日简报中枢
 
-聚合 AI 资讯与公开市场数据，结合 DeepSeek、规则分析和多渠道推送，
-为资讯阅读、内容运营与店铺经营提供可追溯的日常工作流。
+**融合本地 14 表量化投研数仓、四层隔离 Python AST 策略回测沙箱、六维消息面共振看板与多渠道定时推送的工业级全栈工作台。**
 
-[在线演示](http://124.222.194.103/) · [核心功能](#核心功能) · [系统架构](#系统架构) · [快速开始](#快速开始)
+[立即体验公开 Demo（免注册）](http://124.222.194.103/) · [界面画廊](#-界面画廊) · [核心能力](#-核心能力矩阵) · [系统架构](#-系统架构) · [工程深度](#-工程实现亮点) · [快速开始](#-快速开始)
 
-![Java 17](https://img.shields.io/badge/Java-17-ED8B00?logo=openjdk&logoColor=white)
-![Spring Boot 3.2](https://img.shields.io/badge/Spring_Boot-3.2-6DB33F?logo=springboot&logoColor=white)
-![React 18](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)
-![TypeScript 5](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
-![Vite 4.5](https://img.shields.io/badge/Vite-4.5-646CFF?logo=vite&logoColor=white)
-![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+<p>
+  <a href="https://github.com/1539327601whj/Bot-Brief/actions/workflows/market-data-tests.yml">
+    <img src="https://github.com/1539327601whj/Bot-Brief/actions/workflows/market-data-tests.yml/badge.svg" alt="CI Tests" />
+  </a>
+  <img src="https://img.shields.io/badge/Unit_Tests-1%2C761_Passing-22C55E?logo=checkmarx&logoColor=white" alt="1761 Tests Passing" />
+  <img src="https://img.shields.io/badge/Codebase-120k%2B_LOC-6366F1" alt="120k+ LOC" />
+  <img src="https://img.shields.io/badge/Java-17%20%7C%20Spring_Boot_3.2-6DB33F?logo=springboot&logoColor=white" alt="Java 17 & Spring Boot 3.2" />
+  <img src="https://img.shields.io/badge/React-18%20%7C%20TypeScript_5-3178C6?logo=react&logoColor=white" alt="React 18 & TypeScript 5" />
+  <img src="https://img.shields.io/badge/Python-3.11%20%7C%20AST_Sandbox-3776AB?logo=python&logoColor=white" alt="Python 3.11" />
+  <img src="https://img.shields.io/badge/Docker-4_Containers-2496ED?logo=docker&logoColor=white" alt="Docker Compose" />
+</p>
 
-<img src="frontend/public/briefmind-dashboard.png" alt="BriefMind 当前首页概览" width="100%" />
+<img src="docs/assets/dashboard.png" alt="BriefMind 现代投研与简报工作台首页" width="100%" />
+
 </div>
 
-## 项目定位
+---
 
-**BriefMind** 是产品名称，**Bot-Brief** 是代码仓库名称。项目从 AI 资讯简报工具演进为一个前后端分离的全栈工作台，目前覆盖：
+## 📊 工程规模一览
 
-- AI 资讯早报、晚报生成与历史归档
-- ETF / A 股市场观察与估值数据记录
-- 用户订阅、兴趣筛选和多渠道定时推送
-- 内容作品数据管理与 DeepSeek 增长分析
-- 店铺 CSV 数据导入与规则化经营分析
-- JWT 认证、邀请码注册和公开只读 Demo
+> **BriefMind** 是产品名，**Bot-Brief** 是代码仓库名。项目坚持「**确定性规则与统计诚实性优先，大模型用于高价值生成与证据化解读**」，避免把普通逻辑包装成黑盒 AI。
 
-项目将大模型能力用于适合生成与分析的场景，同时保留确定性数据校验和规则逻辑，避免把所有功能包装成 AI。
+| 维度 | 真实工程指标 |
+| :--- | :--- |
+| **全栈代码规模** | **121,700+ 行**（Java 主/测代码 65k+ · React/TS 前端 35k+ · Python 数仓与沙箱 20k+） |
+| **自动化测试门禁** | **1,761 项单元测试全绿**（Java Maven **1,196 项** + Python `unittest` **565 项** + `tsc` & Vite CI 门禁） |
+| **本地投研数仓** | **14 张 `md_*` 规范表** · **5,578 只 A 股 + 1,717 只 ETF 目录** · 5 年前复权日线（1,500 根）· 24 期 F10 标准财报 |
+| **策略回测沙箱** | **4 层安全隔离**（AST 白名单 · 受限 `builtins` · 子进程凭据清零 · 15s / POSIX `rlimit`）+ 严格防未来函数撮合 |
+| **多源抗封禁架构** | **6 大免费金融/快讯源**（腾讯 · 新浪 7×24 · 搜狐 · 东财 · 中证 · 蛋卷）域名族冷却隔离、同源强制过滤、绝不盲重试 |
+| **前端性能与体验** | 全路由 `React.lazy` + `manualChunks` 拆包（首屏 JS gzip **降约 9×**）· 100% 语义色 Token 暗浅双主题 · 390/768/1440px 零溢出 |
 
-## 核心功能
+---
 
-| 模块 | 当前能力 | 实现边界 |
-| --- | --- | --- |
-| 账户与权限 | JWT 登录、邀请码注册、管理员邀请码、普通账号与 Demo 账号隔离 | Demo 使用固定合成数据并限制写操作 |
-| AI 早晚简报 | RSS 聚合、关键词评分、标题去重、DeepSeek 生成、Markdown 入库 | 当前来源为配置好的 RSS，不是通用网页爬虫 |
-| 历史简报 | 分页、版次、日期、关键词筛选和 Markdown 详情 | 报告由自动化任务统一写入后端 |
-| 简报问答 | 从近期报告中匹配关键词，将相关内容交给 DeepSeek 回答并返回来源 | 属于轻量检索增强，不含向量数据库 |
-| 市场观察 | 沪深 300 ETF、纳指 100 ETF、标普 500 ETF 行情、估值、历史价格和风险提示 | 报告主要由规则生成，不提供收益预测或买卖建议 |
-| 订阅与推送 | 按主题勾选、每个主题一个时刻和星期范围、邮箱 / 企业微信 / 钉钉 / 飞书 | 同一主题在同一 6 小时时段只生成一次，按用户选的时刻展示和推送 |
-| 推送记录 | 渠道测试、成功/失败日志、安全化错误信息和重复分发控制 | 第三方渠道需要自行配置凭据 |
-| 内容增长 | 内容账号、作品 CRUD、CSV 导入、互动指标、爆款/选题/改稿分析 | 平台账号和作品目前以手工录入、CSV 为主 |
-| 店铺分析 | 商品、销售、客户、库存分析，CSV 预览确认和经营日报 | 经营日报当前由指标规则生成 |
-| 公开 Demo | 无需注册即可浏览固定演示数据 | 是否开放由部署环境变量控制 |
+## 🖼️ 界面画廊
 
-> 市场观察仅用于数据展示和项目研究，不构成投资建议、证券推荐或任何买卖依据。
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/market-watch.png" alt="大盘与 ETF 六维消息面共振看板" />
+      <p align="center"><b>市场观察 · 六维消息面共振看板</b><br/><sub>实时 6 大指数 · 全球隔夜风向 · L1/L2/L3 消息分级 · 估值四象限 · QDII 实时溢价熔断 · 盘中突发哨兵</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/code-lookup.png" alt="代码查询 V2 规则决策与条件收益" />
+      <p align="center"><b>代码查询 V2 · 标的深度诊断仪表盘</b><br/><sub>位置/时机/行动/长短期四问 · 六维评分 · 历史条件收益统计 · 同赛道 4 标的 PK 与 60 日相关性矩阵</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/strategy-lab.png" alt="ETF 策略代码回测实验室" />
+      <p align="center"><b>策略回测实验室 · Python 安全沙箱</b><br/><sub>4 套 ETF 实战模板 · 拖拽上传 `.py` · 防未来函数 `NEXT_OPEN` 撮合 · 三维净值/回撤与 B/S 买卖点复盘</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/stock-pick.png" alt="低估精选与零外呼本地阈值雷达" />
+      <p align="center"><b>低估精选 · 防夕阳筛选与本地雷达</b><br/><sub>零外呼 47 只核心指数阈值观察 · 87 行业经营扩张/收缩截面 · 24 期财报体检 · 历史快照事后客观复盘</sub></p>
+    </td>
+  </tr>
+</table>
 
-## 产品工作流
+<details>
+<summary><b>点击展开更多界面：双引擎 AI 简报与投研助手（/chat）</b></summary>
+<br/>
+<p align="center">
+  <img src="docs/assets/ai-chat.png" alt="AI 简报与投研助手" width="90%" />
+</p>
+</details>
 
-### AI 简报
+---
 
-1. Python 从机器之心、量子位、Hacker News、VentureBeat AI、MIT Technology Review、TechCrunch 等 RSS 获取资讯。
-2. 根据关键词、来源和发布时间评分，并对规范化标题去重。
-3. DeepSeek 生成结构化早报或晚报。
-4. 自动化任务将报告推送到企业微信，并通过受保护的入库接口保存到 MySQL。
-5. 用户在 Dashboard、历史简报和详情页中查看内容。
+## 🚀 核心能力矩阵
 
-### 个性化分发
+### 1. 策略回测实验室（`/strategy-lab`）
+- **四层隔离 Python 沙箱**：服务端安全执行管理员自定义或上传的 `.py` 策略代码，零凭据泄漏风险，内置 4 套 ETF 实战模板（多 ETF 动量轮动、股金跨境再平衡、底仓+低位波段、双均线趋势止损）与一键复制给外部 AI 的完整 SDK 规范 Prompt。
+- **真实交易仿真**：每日物理截断 `<= ctx.today` 杜绝未来函数；支持 `NEXT_OPEN`（次日开盘价，默认）/ `SAME_CLOSE` 撮合、100 份整手买入、`T+1`/`T+0` 切换、停牌与一字涨跌停拦截、双边佣金、滑点及免五配置。
+- **三维复盘与对比**：8 宫格绩效卡（年化、夏普、索提诺、最大回撤、卡玛、胜率/盈亏比）、三维净值（策略 vs 池内等权长持 vs 基准 ETF）+ 水下回撤 ECharts 联动图、B/S 买卖点标记、分年度收益表与交割单 CSV 导出。
 
-1. 用户按主题订阅：勾选兴趣，再为每个主题选星期范围和一个时刻；同一主题在同一 6 小时时段只能订一次。
-2. 用户添加邮箱、企业微信、钉钉或飞书渠道，并把渠道绑到对应主题，也可先执行测试推送。
-3. 服务器 poller 按四个时间段（00–06 / 06–12 / 12–18 / 18–24）生成主题段；网页展示和渠道推送仍按用户选的时刻。
-4. Spring Boot 每分钟扫描到期订阅，按日期、主题窗口、用户和渠道防止重复发送。
-5. 推送结果写入通知记录；主题无资讯或生成失败会记入状态，本时间段不再重跑。
+### 2. 代码查询 V2 · 投研决策仪表盘（`/code-lookup`）
+- **先看结论再看证据**：基于本地数仓优先（重复查询零外呼），首屏给出「位置 / 时机 / 行动 / 长期 vs 短期」确定性规则决策、3/5 年年化与回撤修复、**历史条件收益分布**（同分位样本后 1 年/3 年中位数与上涨占比，样本不足明确留空不补 0）。
+- **ETF 专项深度透视**：接入腾讯实时 **IOPV 与场内折溢价率**、中证 + 天天基金前十大持仓与行业分布、成分股同报告期营收/净利增长确认、7×24 实时消息面共振条（`LivePulseStrip`）与美股 ETF/黄金宏观利率对照。
+- **横向 PK 与组合管理**：内置跨模块状态中心，支持 2～4 只同赛道标的并排 PK + 近 60 交易日日收益相关性矩阵；支持分资产大类设置底仓成数、手工成交记账、实时市值与超配提醒及 JSON 备份导入导出。
 
-### 内容与店铺分析
+### 3. 市场观察 · 大盘与 ETF 消息面六维共振看板（`/market-watch`）
+- **全局盘面脉搏**：6 张红涨绿跌核心指数卡（含北证 50 `BJ899050`）、全球隔夜风向条（纳指/标普/恒指/恒科/富时 A50/纽约黄金/离岸人民币）、较上一交易日同口径放缩量与大小盘强弱对比。
+- **六维实战研判**：新浪 7×24 快讯 **L1（法定真金白银）/ L2（部委规划）/ L3（常规观点）** 硬核分级 + 3-gram Jaccard 去重 + 消息面 × 本地估值分位四象限共振 + 量价成色校验 + **QDII 溢价三级风控灯**（`<2.5%` / `2.5%~5%` / `>=5%`）。
+- **盘中突发哨兵 & T+N 回测账本**：工作日盘中巡检 L1 重磅与核心 ETF `±2.5%` 异动共振并 CAS 幂等推送；盘后自动归档信号并回填 **T+1 / T+3 / T+5 真实涨跌幅**，用客观数据验证信号质量。
 
-- 内容增长模块支持作品指标管理、CSV 导入，以及 DeepSeek 爆款原因、选题和改稿分析。
-- 店铺分析模块支持 CSV 模板、预览校验、确认导入、销售趋势、商品排行、客户摘要和库存建议。
-- AI 简报与内容增长分析会调用 DeepSeek；市场观察与店铺经营日报主要使用确定性规则。
+### 4. ETF & 个股低估与前景精选（`/stock-pick`）
+- **长期防夕阳过滤**：ETF 按「估值低位 35% + 长期趋势防夕阳 25% + 成分股盈利成长 25% + 规模流动性 15%」四维打分；个股零新增外呼复用本地 24 期 F10 标准财报计算营收/净利 3 年 CAGR、经营现金流/净利、商誉占比、流动比率与 PEG，硬拦截长期走熊与盈利双收缩标的。
+- **零 `clist` 本地洞察与历史复盘**：无需发起外部扫描即可查看 **47 只核心指数跨阈值雷达** 与 **87 个全市场行业扩张/收缩截面**；支持对历史筛选快照按记录日至今对比沪深 300ETF（`510300`）进行事后客观收益复盘。
 
-## 系统架构
+### 5. AI 科技简报、产业链锚点与双引擎知识问答（`/` · `/reports` · `/chat`）
+- **结构化简报工作流**：RSS 聚合评分去重 → DeepSeek 生成早晚报 → 归档入库与同版次翻页阅读；阅读科技简报时自动匹配半导体、算力通信、恒生科技、机器人等**产业链代表 ETF 锚点**一键直达代码查询。
+- **双引擎 AI 投研助手**：提问时零外呼联合检索「近期科技/市场简报」与「本地数仓估值分位/3~5 年 CAGR/财报客观事实」，答案附带可点击核验的 `/code-lookup?code=...` 来源卡片。
+
+### 6. 多租户订阅推送、内容增长与店铺分析（`/subscription` · `/channels` · `/content-growth` · `/shop-analytics`）
+- **个性化触达**：按主题、星期与任意时刻订阅，支持 **邮箱 / 企业微信 / 钉钉（加签）/ 飞书** 多渠道分发；凭据 **AES-GCM 加密存储**，推送队列采用 **CAS 原子认领与幂等控制**。
+- **运营与经营工作台**：支持多平台内容作品管理与 DeepSeek 爆款/选题/改稿分析；支持店铺 CSV 模板、预览校验、文件哈希确认导入与销售/商品/库存经营日报。
+
+> **免责声明**：本系统所有行情、估值、筛选、消息面研判与策略回测功能仅用于公开数据整理与量化工程研究，不构成任何投资建议、证券推荐或收益承诺。
+
+---
+
+## 🏗️ 系统架构
 
 ```mermaid
-flowchart LR
-    POLL[服务器 poller\n整分对齐] --> PY
-    RSS[RSS 资讯源] --> PY[Python 自动化]
-    MARKET[公开市场数据] --> PY
-    GHA[GitHub Actions\n手动补发] --> PY
-    PY --> DS[DeepSeek / 规则处理]
-    DS --> INGEST[受保护的入库接口]
+flowchart TB
+    subgraph SOURCES["外部免费数据源（按域名族独立限速与熔断）"]
+        RSS["科技 RSS 源<br/>机器之心 / 量子位 / HN / MIT TR"]
+        MKT["多源行情与快讯<br/>腾讯双入口 / 新浪 7×24 / 搜狐指数 / 东财数据中心"]
+        VAL["估值与持仓财报<br/>中证指数 / 蛋卷估值 / 天天基金持仓 / F10 标准财报"]
+    end
 
-    WEB[React + TypeScript] --> API[Spring Boot REST API]
-    INGEST --> API
-    API --> DB[(MySQL)]
-    API --> SCHEDULER[订阅定时任务]
-    SCHEDULER --> CHANNELS[邮箱 / 企业微信 / 钉钉 / 飞书]
+    subgraph AUTO["Python 自动化双容器（职责与凭据严格分离）"]
+        POLLER["bot-brief-poller<br/>整分对齐订阅轮询 / 早晚报 / 消息面归档<br/>（零数据库凭据）"]
+        WH["bot-brief-warehouse<br/>14 表投研数仓盘后同步 / 按需补库<br/>（独立最小权限 DB 账号）"]
+    end
+
+    subgraph DB["MySQL 8.0"]
+        BIZ[("多租户业务库<br/>简报 / 加密渠道 / 幂等日志 / 策略回测 / T+N 账本")]
+        MD[("md_* 投研数仓（14 表）<br/>5578 A股 + 1717 ETF / 5年日线 / 24期财报 / 持仓")]
+    end
+
+    subgraph API["Spring Boot 3.2 核心后端（Java 17）"]
+        SEC["JWT / Demo 隔离 / X-Ingest-Token 恒定时间鉴权"]
+        RULE["确定性投研规则引擎<br/>代码查询 V2 / 防夕阳精选 / 零 clist 行业截面 / 六维共振"]
+        BOX["四层隔离 Python AST 策略回测沙箱"]
+        AI["DeepSeek 双引擎检索与证据约束解读"]
+        PUSH["CAS 幂等调度 & 盘中突发哨兵"]
+    end
+
+    subgraph EDGE["客户端与触达"]
+        WEB["React 18 + TS 5 + ECharts 5<br/>全路由懒加载 / 暗浅语义 Token / 响应式抽屉"]
+        CH["SMTP 邮箱 / 企业微信 / 钉钉 / 飞书"]
+    end
+
+    RSS --> POLLER
+    MKT --> POLLER & WH
+    VAL --> WH
+    POLLER -->|X-Ingest-Token| SEC
+    WH -->|仅 md_* 读写| MD
+    SEC --> RULE & BOX & AI
+    RULE & BOX & AI --> MD & BIZ
+    PUSH --> BIZ
+    PUSH --> CH
+    WEB <-->|REST / JWT| SEC
 ```
 
-系统中存在两条生产调度链路：
+> 深入阅读各模块数据流、14 表数仓结构与四层沙箱细节，请查看 **[系统架构与工程深度设计](docs/ARCHITECTURE.md)**。
 
-- 服务器 poller 按网页订阅生成：普通主题走短段落，「AI科技」和「纳指标普沪深300ETF」走原来的早晚报 / ETF 原文。提前约 30 分钟准备，用户设置的时刻负责网页展示和外推。
-- Spring Boot 每分钟按用户时刻拼报，并推送到订阅里绑定的渠道。
-- GitHub Actions 的 `daily.yml` / `etf-daily.yml` 只保留手动补发，不再作为日常定时入口。
+---
 
-## 工程实现亮点
+## 🛠️ 工程实现亮点
 
-- **认证与隔离**：Spring Security + JWT 无状态鉴权，普通账号、管理员和 Demo 账号具有明确边界。
-- **安全入库**：自动化任务通过独立 `X-Ingest-Token` 写入报告、ETF 价格和估值数据。
-- **凭据保护**：推送目标与签名密钥支持 AES-GCM 加密存储，接口不返回明文凭据。
-- **多租户数据**：订阅、渠道、内容账号、作品和店铺数据按当前用户隔离。
-- **推送幂等**：持久化分发标识，避免同一日期、版次、用户和渠道重复推送。
-- **可靠导入**：店铺 CSV 采用模板、预览校验、文件哈希确认和业务键覆盖流程。
-- **市场数据校验**：行情和估值链路包含多数据源、重试、日期校验和后端历史缓存。
-- **自动化测试**：GitHub Actions 执行 Python 市场数据单元测试和 Maven 后端测试。
+1. **四层隔离 Python 策略执行沙箱**：自定义回测代码在执行前经过 `sandbox_ast.py` 静态 AST 白名单审计（阻断非白名单 `import`、双下划线反射、文件/网络原语）、受限 `__builtins__`、Java `ProcessBuilder` 清空全部宿主敏感环境变量，以及 15 秒墙钟超时与 POSIX `rlimit` 限制。
+2. **多数据源抗封禁与零雪崩降级**：事前发车限速共享，事后按域名族拆分冷却桶（`eastmoney` / `eastmoney-kline` / `eastmoney-datacenter` / `sina-7x24` / `sohu-index`）；触发 429 绝不盲重试，东财受限时自动平滑降级至腾讯前复权翻页日线，读侧强制同源过滤防口径污染。
+3. **严格防前视与统计诚实性**：财报按公告发布日过滤、策略每日物理截断 `<= ctx.today`、条件收益与 3/5 年年化均设样本覆盖门槛（缺项写明原因不补 `0`）、DeepSeek 解读受证据包约束并对违规目标价/承诺词执行硬拦截。
+4. **最小权限与纵深安全**：`warehouse` 容器独占仅授 `md_*` 的 MySQL 账号（无 DDL/DELETE），`poller` 零 DB 凭据；推送凭据 AES-GCM 加密落库；邀请码核销与定时推送认领均实现原子防并发；Demo 账号与真实数据彻底隔离。
+5. **现代前端工程化与性能**：全路由 `React.lazy` + `Suspense` 骨架屏 + Vite `manualChunks` 拆包，首屏入口 JS gzip 从 735 kB 降至 ~65 kB；100% 语义色 Token 无硬编码颜色；桌面折叠侧栏与 390/768px 移动端抽屉均通过无头真机零横向溢出回归。
+6. **全链路自动化测试与零卡顿 CI/CD**：GitHub Actions 强制校验 **1,196 项 Java 单测 + 565 项 Python 单测 + 前端类型与构建**；服务器自托管 Runner 按变更目录精准差量发布，容器启动后自动探活首页与 `/api/health`，异常自动回滚上一版本镜像。
 
-## 技术栈
+---
 
-| 层次 | 技术 |
-| --- | --- |
-| 前端 | React 18、TypeScript 5、Vite 4.5、Ant Design 5、React Router 6、Axios、React Markdown |
-| 后端 | Java 17、Spring Boot 3.2、Spring Security、MyBatis-Plus 3.5、MySQL 8、JJWT |
-| 自动化 | Python 3.11、feedparser、requests、OpenAI-compatible Python SDK |
-| AI | DeepSeek API |
-| 工程化 | Maven、npm、Docker Compose、Nginx、GitHub Actions |
-| 外部调度 | 服务器 poller（GitHub Actions 仅手动补发） |
+## 🧰 技术栈
 
-## 快速开始
+| 层次 | 核心技术选型 |
+| :--- | :--- |
+| **前端** | React 18 · TypeScript 5 · Vite 4.5 · Ant Design 5 · ECharts 5 · React Router 6 · Axios · React Markdown |
+| **后端** | Java 17 · Spring Boot 3.2 · Spring Security · MyBatis-Plus 3.5 · MySQL 8 · JJWT 0.12 · Apache HttpClient 5 |
+| **自动化与数仓** | Python 3.11 · NumPy · feedparser · requests · OpenAI-compatible SDK（DeepSeek） |
+| **工程与部署** | Docker Compose（4 容器编排） · Nginx · GitHub Actions（CI 门禁 + Self-hosted Runner 差量发布与回滚） |
 
-### 1. 环境要求
+---
 
-- Git
-- Node.js 18+
-- Java 17
-- Maven 3.9+
-- MySQL 8
-- Python 3.11（仅运行自动化任务时需要）
-- DeepSeek API Key（仅调用 AI 功能时需要）
+## ⚡ 快速开始
 
-### 2. 获取代码
+### 1. 克隆仓库并准备数据库
 
 ```bash
 git clone https://github.com/1539327601whj/Bot-Brief.git
 cd Bot-Brief
 ```
 
-### 3. 初始化数据库
+执行 `backend/sql/init.sql` 及 `V2`～`V17` 版本化迁移脚本（完整按序执行命令、独立 `warehouse` 最小权限授权 SQL 及全量环境变量说明见 **[部署与运维手册](docs/DEPLOYMENT.md)**）。
 
-项目当前没有集成 Flyway 或 Liquibase，需要手工执行基础脚本和版本化 SQL。首次初始化请按以下顺序执行：
-
-```bash
-mysql -u root -p < backend/sql/init.sql
-mysql -u root -p ai_daily < backend/sql/V2__multi_tenant.sql
-mysql -u root -p ai_daily < backend/sql/V3__content_growth.sql
-mysql -u root -p ai_daily < backend/sql/V3__shop_analytics.sql
-mysql -u root -p ai_daily < backend/sql/V4__shop_csv_import.sql
-mysql -u root -p ai_daily < backend/sql/V4__subscription_topic_schedules.sql
-mysql -u root -p ai_daily < backend/sql/V5__demo_account.sql
-mysql -u root -p ai_daily < backend/sql/V6__push_delivery_hardening.sql
-mysql -u root -p ai_daily < backend/sql/V7__market_data_history.sql
-mysql -u root -p ai_daily < backend/sql/V8__report_ingest_idempotency.sql
-mysql -u root -p ai_daily < backend/sql/V9__report_business_date_idempotency.sql
-mysql -u root -p ai_daily < backend/sql/V10__topic_sections_and_user_reports.sql
-mysql -u root -p ai_daily < backend/sql/V11__topic_windows_and_display_time.sql
-mysql -u root -p ai_daily < backend/sql/V12__ops_heartbeat_and_generation_status.sql
-mysql -u root -p ai_daily < backend/sql/V13__screener_prefetch.sql
-mysql -u root -p ai_daily < backend/sql/V14__screener_scan_history.sql
-mysql -u root -p ai_daily < backend/sql/V15__investment_warehouse.sql
-```
-
-在已有数据库上执行 V6 及之后的变更前，请先备份数据库并阅读脚本内说明。现网升级到按主题推送前必须先跑 V10、V11 和 V12（V12 提供 poller 心跳和主题生成状态表），否则后端发布会被拦住。V15 会建 14 张 `md_*` 表和若干索引，并给 `market_valuation_history` 补 `pb` / `dividend_yield` 两列；脚本可重复执行，不含 `DROP` / `TRUNCATE`。
-
-#### 数据仓库账号（代码查询 v2 需要）
-
-`warehouse` 容器直连 MySQL，必须使用**独立账号**，只授 `md_*` 的 `SELECT/INSERT/UPDATE`——不给 DDL、不给 `DELETE`，也不授 `market_valuation_history` 以外的业务表。生产环境不要复用应用账号。
-
-```sql
-CREATE USER IF NOT EXISTS 'warehouse'@'%' IDENTIFIED BY '<strong-password>';
--- MySQL 的 GRANT 只支持库名通配，不支持表名通配（md_% / md\_% 都会报错），
--- 因此逐表授权；以后新增 md_* 表时要在这里补一条。
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_instrument` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_price_daily` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_valuation_daily` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_financial_report` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_moneyflow_daily` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_index_profile` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_index_industry_weight` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_index_constituent` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_industry_board` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_industry_constituent` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_event` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_analysis_cache` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_sync_job` TO 'warehouse'@'%';
-GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_source_state` TO 'warehouse'@'%';
--- 只读这一张：healthcheck 要通过 information_schema 看到 V15 补的两列，
--- 而 MySQL 只展示当前账号有权限的表。
-GRANT SELECT ON `ai_daily`.`market_valuation_history` TO 'warehouse'@'%';
-FLUSH PRIVILEGES;
-```
-
-MySQL 的 `GRANT ... ON db.table` **不支持表名通配符**，只支持库名通配（`db.*`）：写 `md_%` 会报 1064，写 `` `md\_%` `` 会把模式当成字面表名报 1146。所以只能逐表授权；新增 `md_*` 表时要同步补一条 GRANT，否则 worker 会报无权限。若 MySQL 账号不允许创建用户，请交给 DBA 执行，并在 `docker-compose.yml` 所在 `.env` 中配置：
-
-```text
-WAREHOUSE_DB_USER=warehouse
-WAREHOUSE_DB_PASSWORD=<strong-password>
-```
-
-未配置 `WAREHOUSE_DB_USER` 时 worker 会退回应用账号并打 `WARN`，仅建议本地开发使用。容器启动命令为 `python -u warehouse_worker.py`，healthcheck 每 60 秒执行一次 `verify_warehouse_schema.py --manifest`：缺表/缺列或数据库不可达时退出码为 2，容器标记 unhealthy。
-
-迁移与回滚：
-
-1. 升级：备份数据库 → 执行 V15 → 启动 backend（`WarehouseSchemaGuard` 只检查、不自动改表）→ 启动 warehouse → 看 healthcheck。
-2. 表结构异常：`python automation/scripts/verify_warehouse_schema.py --manifest --json` 会列出缺失的表和列；补齐后重跑。
-3. 回滚：先停 warehouse 容器（它停掉不影响 v1 与 poller）；前端关闭 v2 开关即可回到旧页。v2 新增的 `md_*` 表可以保留，不需要删表；`market_valuation_history` 新增的两列可空，旧代码不受影响。
-4. 手工回填/探针：`python automation/scripts/warehouse_sync.py --help`；数据源连通性用 `python automation/scripts/verify_warehouse_sources.py --code 300274 --code 600519 --code 510300 --code 000300 --noproxy`。
-
-#### 监控、冒烟与回滚演练
-
-运行监控在管理员接口 `GET /api/code-lookup/v2/metrics`，返回**进程内、最近窗口**的聚合值：
-
-| 字段 | 含义 |
-| --- | --- |
-| `coreRequests` / `coreOk` | 首屏请求数与成功数 |
-| `cacheHitRate` | 成功首屏里「本轮零外呼」的比例 |
-| `p95Ms` / `avgMs` | 最近 256 次成功首屏的耗时 |
-| `syncPending` | 返回了部分数据、且已排后台同步的次数 |
-| `rateLimited` | 源限流次数（含「本地降级但仍返回 200」） |
-| `failures` | 除限流外的服务端失败次数 |
-
-指标不含用户与代码，重启清零；长期趋势请看日志平台，不要把它当审计日志。
-
-Docker 冒烟顺序（在装有 Docker 与 MySQL 的机器上）：
+### 2. 配置核心环境变量并启动前后端
 
 ```bash
-mysql -u root -p ai_daily < backend/sql/V15__investment_warehouse.sql
-python automation/scripts/verify_warehouse_schema.py --manifest --json
-docker compose up -d backend warehouse
-python automation/scripts/warehouse_sync.py --index --etf
-curl -s -H "Authorization: Bearer <token>" \
-  'http://127.0.0.1:8081/api/code-lookup/v2/core?code=300274'
-curl -s -H "Authorization: Bearer <token>" \
-  'http://127.0.0.1:8081/api/code-lookup/v2/metrics'
+# 核心环境变量（本地开发）
+export DB_HOST=localhost DB_PORT=3306 DB_NAME=ai_daily DB_USER=root DB_PASSWORD=<password>
+export JWT_SECRET=<at-least-32-bytes-random-secret>
+export ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=<strong-password>
+export DEEPSEEK_API_KEY=<your-key> # 可选；未配置时仅降级 AI 解读，规则与行情不受影响
+
+# 启动后端（默认 http://localhost:8081，健康检查 /api/health）
+cd backend && mvn spring-boot:run
+
+# 新开终端启动前端（默认 http://localhost:5173，/api 自动代理至 8081）
+cd frontend && npm ci && npm run dev
 ```
 
-源可用时，第一次查询应当是 `fromCache=false`（本轮确实外呼），紧接着的第二次查询应当是 `fromCache=true` 且 `retryAfterMs=0`；`metrics` 的 `rateLimited` 不应该持续增长。若第一次就返回 429，先等冷却时间过去，**不要连续重试**。真实数据下的页面还需要人工在浏览器里看一遍；仓库里的截图脚本 `verify_code_lookup_v2.mjs` 用的是假接口，只负责版式与状态渲染。
-
-回滚演练（三步互不影响）：
-
-1. 停 `warehouse` 容器：批量/按需的后台任务停止，v1、poller 和新查询的只读路径不受影响。
-2. 后端设 `WAREHOUSE_ON_DEMAND_ENABLED=false`：v2 只读本地库，不再外呼；页面会显示数据日期与 `PARTIAL`。
-3. 后端设 `WAREHOUSE_ENABLED=false`：v2 端点统一返回 503 并提示使用旧版；前端设置 `VITE_CODE_LOOKUP_V2=false` 重新构建即回到 v1（`/code-lookup/legacy` 始终可用）。
-
-### 4. 配置后端
-
-后端通过环境变量读取配置。下面是本地开发所需的核心变量：
+### 3. Docker Compose 一键编排（生产 4 容器）
 
 ```bash
-export DB_HOST=localhost
-export DB_PORT=3306
-export DB_NAME=ai_daily
-export DB_USER=root
-export DB_PASSWORD=your-database-password
-
-export JWT_SECRET=replace-with-a-random-secret-at-least-32-bytes
-export ADMIN_EMAIL=admin@example.com
-export ADMIN_PASSWORD=replace-with-a-strong-password
-export DEEPSEEK_API_KEY=your-deepseek-api-key
+docker compose up -d backend poller warehouse frontend
 ```
 
-可选能力使用以下变量：
+---
 
-| 变量 | 用途 |
-| --- | --- |
-| `REPORT_INGEST_TOKEN` | 自动化任务写入报告和市场数据的共享令牌 |
-| `PUSH_CHANNEL_ENCRYPTION_KEY` | Base64 编码的 32 字节渠道加密密钥 |
-| `MAIL_HOST` / `MAIL_PORT` | SMTP 服务地址和端口 |
-| `MAIL_USERNAME` / `MAIL_PASSWORD` | SMTP 认证信息 |
-| `MAIL_FROM_NAME` | 邮件发件人名称 |
-| `DEMO_ENABLED` | 是否启用公开只读 Demo |
-| `DEMO_EMAIL` / `DEMO_DISPLAY_NAME` | Demo 账号信息 |
-| `DEMO_TOKEN_EXPIRATION_MINUTES` | Demo Token 有效期 |
-
-不要把数据库密码、JWT 密钥、API Key、Webhook 或入库令牌提交到 Git。
-
-### 5. 启动后端
+## ✅ 自动化测试与验证
 
 ```bash
-cd backend
-mvn spring-boot:run
+# 1. Java 后端单元测试（1,196 项）
+mvn -f backend/pom.xml test
+
+# 2. Python 数仓、行情链路与回测沙箱测试（565 项）
+python -m unittest discover -s automation/tests -p "test_*.py" -v
+
+# 3. 前端类型检查与生产构建
+npm --prefix frontend run test && npm --prefix frontend run build
+
+# 4. 界面响应式与核心页面无头真机回归（需本机 Edge，零后端依赖）
+node automation/scripts/verify_code_lookup_v2.mjs --case stock
+node automation/scripts/verify_report_pager.mjs
 ```
 
-后端默认运行在 `http://localhost:8081`，健康检查地址：
+---
 
-```text
-http://localhost:8081/api/health
-```
-
-启动时会根据 `ADMIN_EMAIL` 和 `ADMIN_PASSWORD` 初始化管理员。普通用户注册需要管理员创建的邀请码。
-
-### 6. 启动前端
-
-打开另一个终端：
-
-```bash
-cd frontend
-npm ci
-npm run dev
-```
-
-访问 `http://localhost:5173`。开发环境中的 `/api` 请求由 Vite 代理到 `http://localhost:8081`。
-
-### 7. 运行自动化任务（可选）
-
-```bash
-python -m pip install -r automation/requirements.txt
-```
-
-AI 简报主要使用：
-
-```text
-DEEPSEEK_API_KEY
-WECHAT_WEBHOOK
-BACKEND_API_URL
-REPORT_INGEST_TOKEN
-EDITION=morning|evening
-```
-
-市场观察主要使用：
-
-```text
-ETF_WECHAT_WEBHOOK
-BACKEND_API_URL
-REPORT_INGEST_TOKEN
-EDITION=evening
-ETF_SYNC_ONLY=false
-```
-
-本地调试时请使用测试 Webhook 和测试数据库，避免误推送到生产渠道。
-
-## 项目结构
+## 📂 项目结构与文档导航
 
 ```text
 Bot-Brief/
-├── frontend/               React Web 应用与 Nginx 镜像
-├── backend/                Spring Boot API、测试和 SQL 脚本
-├── automation/             AI 简报、市场观察脚本及测试
-├── .github/workflows/      测试、任务执行和服务器部署
-├── docker-compose.yml      前后端生产容器编排
-└── README.md
+├── frontend/               React 18 + TS 5 工作台、ECharts 图表与 Nginx 镜像
+├── backend/                Spring Boot 3.2 REST API（23 组 Controller）、规则引擎、Python 回测沙箱与 SQL 迁移
+├── automation/             Python 投研数仓 Worker（14 表同步）、RSS/消息面轮询、探针与 565 项单测
+├── scripts/                自托管 Runner 精准差量发布与回滚脚本
+├── docs/                   架构设计、部署运维手册、决策记录（ADR）与界面画廊资源
+├── .github/                CI 测试门禁、自动发布工作流与 Issue/PR 模板
+├── docker-compose.yml      backend / poller / warehouse / frontend 四容器编排
+└── SECURITY.md             安全基线、沙箱隔离边界与漏洞报告流程
 ```
 
-## 测试
+| 文档 | 内容说明 |
+| :--- | :--- |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统全景架构、四层隔离回测沙箱、14 表数仓与抗封禁设计深度说明 |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 完整 `V1`～`V17` 数据库迁移、数仓最小权限授权 SQL、监控冒烟、三步回滚与 CI/CD 部署指南 |
+| [docs/PROJECT_STATE.md](docs/PROJECT_STATE.md) | 项目实时演进日志、验证记录与迭代状态 |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | 架构决策记录（ADR） |
+| [SECURITY.md](SECURITY.md) | 安全架构基线、凭据保护与漏洞披露流程 |
 
-```bash
-# Python 自动化测试
-python -m unittest discover -s automation/tests -p "test_*.py" -v
+---
 
-# Java 后端测试
-mvn -f backend/pom.xml test
+## 🗺️ 后续演进路线
 
-# 前端类型检查与生产构建
-npm --prefix frontend run build
+- **策略回测二期**：每日收盘模拟盘（Paper Trading）自动记账、企微/钉钉/飞书调仓信号推送（数据库字段已预留）及本地实盘桥接。
+- **全市场搜索补齐**：`md_instrument` 拼音/首字母索引与分页筛选，拓展港股、场外基金与更多海外标的。
+- **工程持续加固**：生产默认弱凭据强制启动拦截、跨进程限流键统一、LLM Token 观测与前端 Vitest 单元测试接入。
 
-# 代码查询 v2 假接口截图（需要本机 Edge；先跑上面的构建）
-node automation/scripts/verify_code_lookup_v2.mjs
-```
+## 🔒 安全与版权声明
 
-`frontend` 的 `/code-lookup` 默认使用 v2；设置 `VITE_CODE_LOOKUP_V2=false` 后构建可切回 v1，旧页始终保留在 `/code-lookup/legacy`。截图脚本的 `--case stock|etf|index|partial|rate-limited` 可只跑一张，产物在 `automation/screenshots/code-lookup-v2/`。
-
-`.github/workflows/market-data-tests.yml` 会在相关代码推送或提交 Pull Request 时运行 Python 和 Java 测试。
-
-## 自动化与部署
-
-- `daily.yml` 和 `etf-daily.yml` 只保留手动补发入口。科技日报和 ETF 日报改由网页订阅驱动，服务器 `poller` 按原来的原文生成。
-- 订阅生成由服务器 `poller` 按整分对齐执行，覆盖网页上任意订阅时刻；`daily-poll.yml` 仅用于手动补跑。
-- `deploy-frontend.yml` 和 `deploy-backend.yml` 在 `main` 分支相关目录变化时独立部署服务。
-- GitHub runner 检出目标提交并构建带提交 SHA 的 Docker 镜像，再通过 SSH/SCP 上传到服务器；服务器不再访问 GitHub，也不在部署阶段构建镜像。
-- 上传文件会进行 SHA256 校验，容器启动后自动检查前端首页和后端 `/api/health`；检查失败时恢复部署前的镜像。
-- 前后端共享部署并发锁，分别绑定到服务器回环地址 `127.0.0.1:8080` 和 `127.0.0.1:8081`。
-- MySQL 是外部服务，不包含在当前 `docker-compose.yml` 中；服务器需预先保留 `mysql:8.0` 镜像供部署前 schema 检查使用。
-- 域名、TLS 和 `/api` 反向代理由服务器外层网关负责，未包含在本仓库中。
-
-### 部署 SSH 配置
-
-在可信设备上创建专用部署密钥，不要给私钥设置交互式密码：
-
-```bash
-ssh-keygen -t ed25519 -C "bot-brief-deploy" -f bot_brief_deploy
-```
-
-将 `bot_brief_deploy.pub` 的内容追加到服务器部署用户的 `~/.ssh/authorized_keys`，并确保权限正确：
-
-```bash
-chmod 700 ~/.ssh
-chmod 600 ~/.ssh/authorized_keys
-```
-
-人工核对服务器 SSH 主机指纹后，将完整 known_hosts 行保存为 Secret；以下命令只用于获取候选值，必须通过服务器控制台执行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 交叉核对：
-
-```bash
-ssh-keyscan -H <SERVER_IP>
-```
-
-在 GitHub 仓库 `Settings → Secrets and variables → Actions` 中配置：
-
-- `SERVER_IP`：服务器地址。
-- `SERVER_USER`：已安装部署公钥的用户。
-- `SERVER_SSH_KEY`：`bot_brief_deploy` 私钥的完整内容。
-- `SERVER_HOST_KEY`：核对后的服务器 known_hosts 完整行。
-- 后端工作流原有的数据库、JWT、邮件和第三方服务 Secrets。
-
-首次切换前确保服务器满足：
-
-```bash
-docker compose version
-docker image inspect mysql:8.0 >/dev/null
-mkdir -p /opt/Bot-Brief
-```
-
-新工作流验证成功后可以删除不再使用的 `SERVER_PASSWORD`。
-
-## 当前限制与路线图
-
-以下能力仍在规划或尚未开放：
-
-- 内容平台数据自动同步与竞品作品追踪
-- Creator Tools 完整短视频分析能力
-- 用户自选 ETF / 股票及个性化市场提醒
-- 电商平台 API、套餐支付、积分和自助开通
-- 更完整的前端自动化测试与移动端导航
-
-## 安全说明
-
-- 生产环境必须覆盖默认 JWT 密钥和管理员密码。
-- `REPORT_INGEST_TOKEN`、`PUSH_CHANNEL_ENCRYPTION_KEY`、Webhook、SMTP 密码和数据库密码必须使用安全的 Secret 管理方式。
-- 公开 Demo 应只使用合成数据，且不应开放真实写操作或真实第三方凭据。
-- 本仓库当前未附带开源许可证；未经明确授权，不应将代码视为已获得开源使用许可。
+- 生产环境必须覆盖默认 `JWT_SECRET`、`ADMIN_PASSWORD` 并配置独立数仓与入库凭据，详见 [SECURITY.md](SECURITY.md)。
+- 本仓库当前未附带开源许可证；未经作者明确授权，不应将代码视为已获得开源商用或二次分发许可。

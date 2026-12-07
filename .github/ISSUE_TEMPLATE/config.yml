@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 查看架构设计文档
+    url: https://github.com/1539327601whj/Bot-Brief/blob/main/docs/ARCHITECTURE.md
+    about: 了解四层隔离回测沙箱、14 表投研数仓与六维消息面共振架构
+  - name: 查看部署与运维手册
+    url: https://github.com/1539327601whj/Bot-Brief/blob/main/docs/DEPLOYMENT.md
+    about: 查看数据库迁移（V1~V17）、数仓授权、Docker Compose 与回滚演练

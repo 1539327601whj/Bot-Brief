@@ -1,0 +1,51 @@
+name: Bug 反馈
+description: 报告程序异常、界面错位、数据源异常或回测计算问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: 感谢反馈！请尽量补充复现步骤与环境信息，便于快速定位修复。
+  - type: dropdown
+    id: module
+    attributes:
+      label: 所属模块
+      options:
+        - 代码查询 V2（/code-lookup）
+        - 策略回测实验室（/strategy-lab）
+        - 市场观察消息面看板（/market-watch）
+        - 低估精选（/stock-pick）
+        - AI 简报 / 历史归档 / AI 对话
+        - 订阅管理 / 推送渠道 / 通知记录
+        - 内容增长 / 店铺分析
+        - 投研数仓同步 / 自动化脚本 / 部署
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 简述发生了什么问题，以及预期行为应当是什么。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开页面 '...'
+        2. 输入代码或点击 '...'
+        3. 观察到异常 '...'
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错日志或截图（请先脱敏密钥与个人凭据）
+      description: 可粘贴脱敏后的后端日志、浏览器 Console 报错或粘贴截图。
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      placeholder: 例如：Docker Compose / 本地开发（Windows / Linux）、浏览器版本、桌面端或移动端
