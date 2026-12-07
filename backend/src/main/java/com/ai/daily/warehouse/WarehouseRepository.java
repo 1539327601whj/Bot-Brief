@@ -221,6 +221,13 @@ public class WarehouseRepository {
         return rows.stream().findFirst();
     }
 
+    public long countValuations(String instrumentCode, String source) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM md_valuation_daily WHERE instrument_code = ? AND source = ?",
+                Long.class, instrumentCode, source);
+        return count == null ? 0L : count;
+    }
+
     public List<WarehouseRows.ValuationPoint> valuationSeries(String instrumentCode, String source,
                                                               LocalDate from) {
         return jdbcTemplate.query(

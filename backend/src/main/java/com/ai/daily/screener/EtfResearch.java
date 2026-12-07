@@ -154,6 +154,56 @@ public class EtfResearch {
         return warehouseBarsByPrefix(stockCodes, "STOCK:", from, limit);
     }
 
+    /**
+     * 将低估精选实时拉回的短名单个股前复权日线顺手沉淀进 {@code md_price_daily}，供后续筛选与代码查询复用。
+     *
+     * <p>严格遵守单源锁：若该标的在 {@code md_price_daily} 已存在其它 source，绝不混写；
+     * 写库异常静默降级，绝不中断筛选主链路。
+     */
+    public int saveWarehouseStockBars(String stockCode, List<PricePositionCalculator.Bar> bars, String provider) {
+        if (stockCode == null || stockCode.isBlank() || bars == null || bars.size() < 60) {
+            return 0;
+        }
+        try {
+            if (!schemaGuard.isReady()) {
+                return 0;
+            }
+            String code = stockCode.trim();
+            String source = AltQuoteSource.PROVIDER_TENCENT.equals(provider)
+                    ? "tencent-kline"
+                    : "eastmoney-kline";
+            String instrumentKey = "STOCK:" + code;
+            List<String> existingSources = repository.existingPriceSources(instrumentKey, EtfPriceSeriesSelector.QFQ);
+            if (existingSources != null && !existingSources.isEmpty() && !existingSources.contains(source)) {
+                return 0;
+            }
+            LocalDateTime fetchedAt = LocalDateTime.now(SHANGHAI);
+            String market = code.startsWith("6") ? "SH"
+                    : (code.startsWith("4") || code.startsWith("8") || code.startsWith("92")) ? "BJ" : "SZ";
+            repository.upsertInstrument(new WarehouseRows.Instrument(
+                    instrumentKey, "STOCK", market, code, null, null, null, null, null,
+                    null, "ACTIVE", "eastmoney", fetchedAt));
+            List<PriceBar> rows = new ArrayList<>(bars.size());
+            for (PricePositionCalculator.Bar bar : bars) {
+                if (bar == null || bar.date() == null || bar.close() == null || bar.close().signum() <= 0) {
+                    continue;
+                }
+                rows.add(new PriceBar(
+                        instrumentKey, bar.date(), EtfPriceSeriesSelector.QFQ,
+                        null, null, null, bar.close(),
+                        null, null, null, null, source, fetchedAt));
+            }
+            if (rows.isEmpty()) {
+                return 0;
+            }
+            repository.upsertPrices(rows);
+            return rows.size();
+        } catch (RuntimeException ex) {
+            log.debug("回写短名单个股日线到仓库跳过 code={}：{}", stockCode, ex.toString());
+            return 0;
+        }
+    }
+
     private Map<String, List<PricePositionCalculator.Bar>> warehouseBarsByPrefix(
             List<String> rawCodes, String prefix, LocalDate from, int limit) {
         if (rawCodes == null || rawCodes.isEmpty() || from == null) return Map.of();

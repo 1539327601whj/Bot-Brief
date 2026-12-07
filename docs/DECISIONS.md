@@ -288,3 +288,17 @@
   5. **同赛道 2~4 只标的 PK 对比与历史筛选快照事后复盘**：代码查询页新增 `ComparePanel`（内置四大热门赛道预设与跨页对比篮子，同台对比估值分位、一年价格分位、3/5 年年化、回撤修复、IOPV 溢价率、六维评分及基于同源收盘序列的近 60 交易日日收益皮尔逊相关系数）；后端新增零外呼 `ScreenerHistoryReviewService`（`GET /api/stock-screener/history/{id}/review`），客观对比历史快照记录价与本地最新收盘价，统计稳健低估/低估成长/达标 ETF 三组平均及中位涨跌、正收益占比与跑赢同期沪深 300ETF（`510300`）比例，缺最新价显式标注待同步、绝不补 0。
 - 取舍：行业截面、核心池雷达、AI 对话事实检索与筛选历史复盘全部坚持「100% 零外部网络请求、只读本地预取库与数仓」，彻底杜绝因页面浏览或对话触发东财封禁；PK 对比并发上限锁定 4 只以保护按需查询配额。
 - 回退：`ScreenerInsightsController` 独立于 `StockScreenerController`，`ChatServiceImpl` 与 `CodeLookupV2DTO.QuoteView` 均保留旧构造器兼容；前端各联动组件在接口无数据时自动静默折叠，无需任何数据库 DDL 迁移即可按模块独立开关或回退。
+
+## ADR-022 数据抓取防风控与每日滴灌式慢同步：休市零重复外呼、跨进程冷却互通、增量追平与数仓健康监控
+
+- 日期：2026-12-07
+- 状态：已采纳
+- 背景：ADR-019 补齐数据覆盖后，持续运行仍存在六处风控放大与重复抓取隐患：① 休市/盘后（含周末）每次点击低估精选或代码查询仍重复外呼实时现价，且短名单个股现拉日线只存内存未落 `md_price_daily`；② Java `SharedRateLimitStore` 与 Python `EASTMONEY_HOST_KEYS` 的东财子域冷却 Key 不一致，一端触发 429 后另一端仍继续发车；③ 个股日线与 PE 历史缺 1 天就重拉 10 年全量，春节/国庆长假期间用自然日差判断陈旧会反复触发无效补库；④ `PoolDataWarmupRunner` 单轮启动拉 90 只且无节流停顿，易在部署重启瞬间拉高并发风险，而全市场个股财报与缺失长日线缺乏「每日拉一点、慢慢拉完」的细水长流机制；⑤ 缺少零外呼的管理员观测面板查看本地数仓覆盖率与各外部源实时冷却状态。
+- 决策：
+  1. **休市/盘后现价复用与短名单日线落库沉淀**：`ScreenerCache` 与 `OnDemandSyncService` 识别 A 股交易时段（工作日 `09:20–15:05`），盘中保持原实时/60 秒短缓存行为，休市时段将非空实时报价直接复用至下一交易日开盘前（`09:20`），休市期反复查股零现价外呼；`StockScreenerService` 通过 `EtfResearch.saveWarehouseStockBars` 将短名单个股实时拉回的 >=60 根前复权日线在严格满足 `md_price_daily` 单源锁后顺手落库复用。
+  2. **Java / Python 跨进程限流冷却键名彻底统一**：`SharedRateLimitStore` 将 `eastmoney-kline`、`eastmoney-datacenter`、`eastmoney-notice`、`eastmoney-news` 统一映射至与 Python 完全一致的 `eastmoney:push2his`、`eastmoney:datacenter-web`、`eastmoney:notice`、`eastmoney:search`，`eastmoney` 主通道同时读写 `eastmoney:interactive` 与 `eastmoney:push2`，实现双端共享 MySQL `md_source_state` 冷却互认，遇限流绝不重试。
+  3. **长历史增量追平与基准交易日防长假误刷**：`OnDemandSyncService` 对本地已有 >=250 根日线且仅缺 `<=45` 天的个股改走最近 90 根增量追平，对已有 >=400 条 PE 历史且仅缺 `<=45` 天的个股改走 `StockValuationClient.fetchRecentHistory(code, 40)` 增量追平；同时以本地 `ETF:510300` / `INDEX:SH000300` 最新收盘日作为权威最近交易日（节假日期间不再误判本地收盘价陈旧）。
+  4. **财报季窗口感知 + 每日滴灌式慢同步**：`PoolDataWarmupRunner` 将每 6 小时单轮成分股财报预热上限从 `90` 温和降至 `25` 并为每只增加 `350ms` 节流停顿；Python `financials.py` 引入 `expected_latest_report_date(as_of)`，非财报披露季（非 4/8/10 月）只要已拿到预期最新报告期即视为覆盖完成不再按 30 天重复刷旧年报；`sync_top_stock_fundamentals` 与 `warehouse_worker` 每日盘后定时滴灌 20 只高市值个股（可由环境变量调节）的财报、同源 PE 历史及缺失（<250 根）腾讯前复权长日线，细水长流自然补满全库。
+  5. **零外呼管理员数仓健康度与冷却监控**：新增 `GET /api/admin/warehouse-health`（纯读库零外呼，`SecurityConfig` 与 `SecurityUtils.isAdmin()` 双重管理员门禁）及 `/admin` 页面顶部「数据仓健康度与限流状态」卡片，实时展示 47 只指数池 5 年长日线/权重/财报达标数、个股入仓覆盖数、同步队列计数与各数据源冷却状态。
+- 取舍：单轮降速到「每 6 小时 25 只成分股 + 每日 20 只高市值个股」会让冷库首次填满周期拉长到数周，但彻底消除了集中触发东财风控的风险；已入库标的日常增量追平几乎不消耗外呼配额。
+- 回退：通过 `warehouse.pool-warmup-earnings-limit` 与 `WAREHOUSE_STOCK_FUNDAMENTALS_LIMIT` 环境变量可随时按需调大或关闭滴灌节奏；全部改动零 DDL 变更，不影响既有选股打分与查询契约。

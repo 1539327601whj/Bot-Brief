@@ -19,6 +19,7 @@ from warehouse.sync import SyncOutcome  # noqa: E402
 from warehouse.sync.events import sync_events  # noqa: E402
 from warehouse.sync.etf_catalog import etf_rows, sync_etf_catalog  # noqa: E402
 from warehouse.sync.financials import (  # noqa: E402
+    expected_latest_report_date,
     sync_etf_constituent_earnings,
     sync_top_stock_fundamentals,
 )
@@ -583,6 +584,27 @@ class TopStockFundamentalsSyncTest(unittest.TestCase):
 
         self.assertEqual(east.fin_called, ["600519"])
         self.assertEqual(east.val_called, ["600519"])
+
+    def test_expected_latest_report_date_respects_disclosure_seasons(self):
+        self.assertEqual(expected_latest_report_date(date(2026, 2, 15)), (date(2025, 9, 30), False))
+        self.assertEqual(expected_latest_report_date(date(2026, 4, 20)), (date(2026, 3, 31), True))
+        self.assertEqual(expected_latest_report_date(date(2026, 6, 10)), (date(2026, 3, 31), False))
+        self.assertEqual(expected_latest_report_date(date(2026, 8, 25)), (date(2026, 6, 30), True))
+        self.assertEqual(expected_latest_report_date(date(2026, 10, 28)), (date(2026, 9, 30), True))
+        self.assertEqual(expected_latest_report_date(date(2026, 12, 7)), (date(2026, 9, 30), False))
+
+    def test_drip_feed_also_backfills_missing_long_prices_when_tencent_provided(self):
+        db = FakeDb(query_results=[
+            [{"stock_code": "600519"}],
+            [{"cnt": 0}],
+        ])
+        east = self.FakeEast()
+        east.fetch_kline = lambda *a, **kw: [kline_row()]
+        tencent = FakeTencent(rows=[kline_row()])
+
+        outcome = sync_top_stock_fundamentals(db, east, tencent=tencent, limit=5, today=date(2026, 12, 7))
+        self.assertEqual(outcome.status, "OK")
+        self.assertEqual(len(db.fetch_upsert("md_price_daily")), 1)
 
 
 if __name__ == "__main__":

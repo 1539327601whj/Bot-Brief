@@ -118,10 +118,15 @@ public class StockValuationClient {
      * 过滤时**必须**带单引号（见 {@link MarketDataClient#listUrl}）。两种写法并存不是笔误。
      */
     static String historyUrl(String code) {
+        return historyUrl(code, PAGE_SIZE);
+    }
+
+    static String historyUrl(String code, int pageSize) {
+        int safeSize = Math.max(10, Math.min(pageSize, PAGE_SIZE));
         StringBuilder sb = new StringBuilder(HOST).append(PATH).append('?');
         sb.append("reportName=").append(REPORT);
         sb.append("&columns=").append(COLUMNS);
-        sb.append("&pageSize=").append(PAGE_SIZE);
+        sb.append("&pageSize=").append(safeSize);
         sb.append("&pageNumber=1");
         sb.append("&sortColumns=TRADE_DATE&sortTypes=-1");
         sb.append("&filter=(SECURITY_CODE=").append(code).append(')');
@@ -181,10 +186,19 @@ public class StockValuationClient {
      * @return 失败信息在返回值里；唯一会抛的是被限流
      */
     public History fetchHistory(String code) {
+        return fetchHistoryInternal(code, PAGE_SIZE);
+    }
+
+    /** 增量追平用：当本地已有长估值历史时，仅取最近若干交易日，避免每次重拉 10 年全量。 */
+    public History fetchRecentHistory(String code, int pageSize) {
+        return fetchHistoryInternal(code, pageSize);
+    }
+
+    private History fetchHistoryInternal(String code, int pageSize) {
         if (code == null || !STOCK_CODE.matcher(code).matches()) {
             return History.failed(code, "个股代码必须是 6 位数字");
         }
-        String url = historyUrl(code);
+        String url = historyUrl(code, pageSize);
         try {
             Map<String, Object> body =
                     MarketDataClient.fetchJson(restTemplate, URI.create(url), REFERER);

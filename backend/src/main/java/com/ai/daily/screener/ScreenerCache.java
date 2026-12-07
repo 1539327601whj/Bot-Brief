@@ -77,6 +77,10 @@ public class ScreenerCache {
     private volatile Map<String, MarketValuationHistory> valuations;
     private volatile LocalDateTime valuationsAt;
 
+    /** 休市时段指数 ETF 批量收盘行情缓存：非交易时段内不再重复拉取 47 只 ETF 现价。 */
+    private volatile Map<String, MarketDataClient.EtfQuote> etfQuotes;
+    private volatile LocalDateTime etfQuotesAt;
+
     private record KlineEntry(MarketDataClient.KlineOutcome outcome, LocalDate stamp, LocalDateTime at) {}
 
     /** Spring 用这一个：多注入共享冷却。 */
@@ -349,6 +353,74 @@ public class ScreenerCache {
     public void clearValuations() {
         valuations = null;
         valuationsAt = null;
+    }
+
+    // ==================================================================
+    // 休市时段 ETF 批量行情缓存
+    // ==================================================================
+
+    /** 休市时段（收盘后至次日开盘前 / 周末）命中缓存直接复用；盘中返回 empty 保持实时。 */
+    public Optional<Map<String, MarketDataClient.EtfQuote>> etfQuotesOffHours() {
+        return etfQuotesOffHours(LocalDateTime.now(SHANGHAI));
+    }
+
+    Optional<Map<String, MarketDataClient.EtfQuote>> etfQuotesOffHours(LocalDateTime now) {
+        Map<String, MarketDataClient.EtfQuote> cached = etfQuotes;
+        LocalDateTime at = etfQuotesAt;
+        if (cached == null || cached.isEmpty() || at == null) {
+            return Optional.empty();
+        }
+        if (isSameOffHoursWindow(at, now)) {
+            return Optional.of(cached);
+        }
+        return Optional.empty();
+    }
+
+    public void putEtfQuotes(Map<String, MarketDataClient.EtfQuote> quotes) {
+        putEtfQuotes(quotes, LocalDateTime.now(SHANGHAI));
+    }
+
+    void putEtfQuotes(Map<String, MarketDataClient.EtfQuote> quotes, LocalDateTime now) {
+        if (quotes == null || quotes.isEmpty() || isTradingSession(now)) {
+            return;
+        }
+        etfQuotes = Map.copyOf(quotes);
+        etfQuotesAt = now;
+    }
+
+    public static boolean isTradingSession(LocalDateTime dt) {
+        if (dt == null) return false;
+        java.time.DayOfWeek dow = dt.getDayOfWeek();
+        if (dow == java.time.DayOfWeek.SATURDAY || dow == java.time.DayOfWeek.SUNDAY) {
+            return false;
+        }
+        LocalTime t = dt.toLocalTime();
+        return !t.isBefore(LocalTime.of(9, 20)) && !t.isAfter(LocalTime.of(15, 10));
+    }
+
+    public static boolean isSameOffHoursWindow(LocalDateTime cachedAt, LocalDateTime now) {
+        if (cachedAt == null || now == null || now.isBefore(cachedAt)) {
+            return false;
+        }
+        if (isTradingSession(cachedAt) || isTradingSession(now)) {
+            return false;
+        }
+        return now.isBefore(nextTradingOpenAfter(cachedAt));
+    }
+
+    public static LocalDateTime nextTradingOpenAfter(LocalDateTime dt) {
+        LocalDate d = dt.toLocalDate();
+        java.time.DayOfWeek dow = d.getDayOfWeek();
+        if (dow != java.time.DayOfWeek.SATURDAY && dow != java.time.DayOfWeek.SUNDAY
+                && dt.toLocalTime().isBefore(LocalTime.of(9, 20))) {
+            return d.atTime(9, 20);
+        }
+        LocalDate next = d.plusDays(1);
+        while (next.getDayOfWeek() == java.time.DayOfWeek.SATURDAY
+                || next.getDayOfWeek() == java.time.DayOfWeek.SUNDAY) {
+            next = next.plusDays(1);
+        }
+        return next.atTime(9, 20);
     }
 
     /** 仅测试与诊断用。 */

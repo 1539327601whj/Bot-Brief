@@ -16,6 +16,32 @@ interface InviteCode {
   createdAt: string
 }
 
+interface SourceCooldownItem {
+  provider: string
+  cooling: boolean
+  remainingSeconds: number
+  lastError: string | null
+}
+
+interface WarehouseHealth {
+  checkedAt: string
+  warehouseReady: boolean
+  poolTotal: number
+  poolEtfFiveYearReady: number
+  domesticIndexTotal: number
+  domesticIndexWithConstituents: number
+  domesticIndexEarningsReady: number
+  catalogStockCount: number
+  catalogEtfCount: number
+  stocksWithLongPrices: number
+  stocksWithPeHistory: number
+  stocksWithFinancials: number
+  latestSnapshotTradeDate: string | null
+  latestEtfPriceDate: string | null
+  syncJobsByStatus: Record<string, number>
+  sourceCooldowns: SourceCooldownItem[]
+}
+
 export default function Admin() {
   const { user } = useAuth()
   const isDemo = user?.accountType === 'DEMO'
@@ -24,6 +50,32 @@ export default function Admin() {
   const [count, setCount] = useState(3)
   const [generating, setGenerating] = useState(false)
   const [msg, setMsg] = useState('')
+  const [whHealth, setWhHealth] = useState<WarehouseHealth | null>(null)
+  const [whLoading, setWhLoading] = useState(false)
+  const [whError, setWhError] = useState('')
+
+  const loadWarehouseHealth = () => {
+    if (isDemo) {
+      setWhHealth(null)
+      return
+    }
+    setWhLoading(true)
+    setWhError('')
+    api.get('/admin/warehouse-health')
+      .then(res => {
+        if (res.data?.code === 200) {
+          setWhHealth(res.data.data || null)
+        } else {
+          setWhError(res.data?.message || '读取数据仓状态失败')
+        }
+      })
+      .catch(err => {
+        if (err?.response?.status !== 401) {
+          setWhError(err?.response?.data?.message || '读取数据仓状态失败')
+        }
+      })
+      .finally(() => setWhLoading(false))
+  }
 
   const load = () => {
     if (isDemo) {
@@ -46,7 +98,10 @@ export default function Admin() {
       .finally(() => setLoading(false))
   }
 
-  useEffect(() => { load() }, [isDemo])
+  useEffect(() => {
+    load()
+    loadWarehouseHealth()
+  }, [isDemo])
 
   const generate = async () => {
     if (isDemo) return
@@ -94,9 +149,69 @@ export default function Admin() {
     <div className="admin-page">
       {isDemo && <DemoNotice />}
       <div className="page-header">
-        <h2>🛠 管理员面板 · 邀请码</h2>
-        <p className="page-desc">{isDemo ? '以下为脱敏假邀请码，仅展示管理员界面；公开 Demo 不可注册或分发邀请码。' : '生成邀请码分发给朋友注册。已使用的邀请码不可复用。'}</p>
+        <h2>🛠 管理员面板 · 数据仓与邀请码</h2>
+        <p className="page-desc">{isDemo ? '以下为脱敏假邀请码，仅展示管理员界面；公开 Demo 不可注册或查看真实数据仓指标。' : '查看本地行情数据仓覆盖率与限流冷却状态（零外呼纯读库），并管理注册邀请码。'}</p>
       </div>
+
+      {!isDemo && (
+        <section className="admin-wh-card">
+          <div className="admin-wh-head">
+            <div>
+              <h3>数据仓健康度与限流状态</h3>
+              <span className="admin-wh-sub">
+                {whHealth ? `统计于 ${whHealth.checkedAt} · 全市场快照 ${whHealth.latestSnapshotTradeDate || '暂无'} · ETF 日线 ${whHealth.latestEtfPriceDate || '暂无'}` : '100% 零外呼直读 MySQL 覆盖率与冷却表'}
+              </span>
+            </div>
+            <button className="btn-ghost" onClick={loadWarehouseHealth} disabled={whLoading}>
+              {whLoading ? '刷新中...' : '刷新状态'}
+            </button>
+          </div>
+          {whError && <p className="admin-wh-err">{whError}</p>}
+          {whHealth && (
+            <>
+              <div className="admin-wh-grid">
+                <div className="admin-wh-metric">
+                  <span>指数池 5 年长日线</span>
+                  <strong>{whHealth.poolEtfFiveYearReady} / {whHealth.poolTotal}</strong>
+                </div>
+                <div className="admin-wh-metric">
+                  <span>国内指数成分权重</span>
+                  <strong>{whHealth.domesticIndexWithConstituents} / {whHealth.domesticIndexTotal}</strong>
+                </div>
+                <div className="admin-wh-metric">
+                  <span>成分股财报达标指数</span>
+                  <strong>{whHealth.domesticIndexEarningsReady} / {whHealth.domesticIndexTotal}</strong>
+                </div>
+                <div className="admin-wh-metric">
+                  <span>入仓个股（长日线 / PE / 财报）</span>
+                  <strong>{whHealth.stocksWithLongPrices} / {whHealth.stocksWithPeHistory} / {whHealth.stocksWithFinancials}</strong>
+                </div>
+                <div className="admin-wh-metric">
+                  <span>标的目录（A 股 / ETF）</span>
+                  <strong>{whHealth.catalogStockCount} / {whHealth.catalogEtfCount}</strong>
+                </div>
+                <div className="admin-wh-metric">
+                  <span>同步队列（待跑 / 失败 / 已完）</span>
+                  <strong>{whHealth.syncJobsByStatus?.PENDING ?? 0} / {whHealth.syncJobsByStatus?.FAILED ?? 0} / {whHealth.syncJobsByStatus?.DONE ?? 0}</strong>
+                </div>
+              </div>
+              {whHealth.sourceCooldowns.length > 0 && (
+                <div className="admin-wh-sources">
+                  {whHealth.sourceCooldowns.map(s => (
+                    <span
+                      key={s.provider}
+                      className={`admin-wh-pill ${s.cooling ? 'cooling' : 'ok'}`}
+                      title={s.lastError || ''}
+                    >
+                      {s.provider}：{s.cooling ? `冷却剩 ${Math.ceil(s.remainingSeconds / 60)} 分钟` : '正常'}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       <div className="admin-toolbar">
         <label>

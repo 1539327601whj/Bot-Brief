@@ -191,6 +191,7 @@ def _run_stock_fundamentals(clients: Clients) -> SyncOutcome:
     return sync_top_stock_fundamentals(
         clients.db,
         clients.eastmoney,
+        tencent=clients.tencent,
         limit=_stock_fundamentals_limit(clients.config),
         today=now_beijing().date(),
     )

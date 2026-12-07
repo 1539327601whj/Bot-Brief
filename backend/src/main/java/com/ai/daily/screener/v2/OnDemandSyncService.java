@@ -61,6 +61,13 @@ public class OnDemandSyncService {
 
     private static final int TENCENT_KLINE_PAGE_SIZE = 800;
 
+    /** 本地已有长历史仅缺近期几个交易日时，增量追平日线根数与估值条数，避免重复拉 10 年全量。 */
+    static final int INCREMENTAL_KLINE_LIMIT = 90;
+    static final int INCREMENTAL_VALUATION_PAGE_SIZE = 40;
+    private static final int INCREMENTAL_GAP_DAYS = 45;
+    private static final int MIN_LONG_VALUATION_POINTS = 500;
+    private static final long BENCHMARK_DATE_CACHE_MS = 10 * 60_000L;
+
     /** 与 Python {@code automation/warehouse/sync/prices.py} 的 adj_type 一致。 */
     static final String ADJ_QFQ = "QFQ";
 
@@ -136,6 +143,9 @@ public class OnDemandSyncService {
     /** 标的 → 允许再次尝试直连补财报的时间点（防刚上市无季报标的每次点击都外呼）。 */
     private final Map<String, Long> financialBackfillUntil = new ConcurrentHashMap<>();
 
+    private volatile LocalDate cachedBenchmarkTradeDate;
+    private volatile long benchmarkDateReadAtMillis;
+
     /** 一次按需同步的报告。{@code quote} 可以为 null——那表示连本地缓存都没有。 */
     public record SyncReport(
             FactsSnapshot.Quote quote,
@@ -159,13 +169,22 @@ public class OnDemandSyncService {
         }
     }
 
-    private record CachedQuote(FactsSnapshot.Quote quote, long atMillis) {
+    private record CachedQuote(FactsSnapshot.Quote quote, long atMillis, LocalDateTime cachedAt) {
+    }
+
+    static boolean isQuoteCacheFresh(CachedQuote cached, long nowMillis, LocalDateTime nowDateTime) {
+        if (cached == null) return false;
+        if (nowMillis - cached.atMillis() < QUOTE_CACHE_MS) {
+            return true;
+        }
+        return ScreenerCache.isSameOffHoursWindow(cached.cachedAt(), nowDateTime);
     }
 
     public SyncReport sync(InstrumentCode instrument, String nameHint) {
         long deadline = System.nanoTime() + Math.max(500, properties.getCoreBudgetMs()) * 1_000_000L;
         List<String> notes = new ArrayList<>();
-        LocalDate today = LocalDate.now(SHANGHAI);
+        LocalDateTime nowDateTime = LocalDateTime.now(SHANGHAI);
+        LocalDate today = nowDateTime.toLocalDate();
 
         boolean syncPending = false;
         boolean fetchedFromSource = false;
@@ -186,11 +205,14 @@ public class OnDemandSyncService {
         String industry = null;
         LocalDate listDate = null;
 
+        long quoteCheckMs = System.currentTimeMillis();
         CachedQuote cached = quoteCache.get(instrument.key());
-        if (cached != null && System.currentTimeMillis() - cached.atMillis() < QUOTE_CACHE_MS) {
+        if (isQuoteCacheFresh(cached, quoteCheckMs, nowDateTime)) {
             quote = cached.quote();
             quoteStatus = DataStatus.OK;
-            quoteNote = "行情来自 60 秒内缓存";
+            quoteNote = (quoteCheckMs - cached.atMillis() < QUOTE_CACHE_MS)
+                    ? "行情来自 60 秒内缓存"
+                    : "休市时段复用已缓存收盘行情，未重复外呼";
         }
 
         if (quote == null && properties.isOnDemandEnabled()) {
@@ -210,7 +232,8 @@ public class OnDemandSyncService {
                         name = row.getName();
                         industry = row.getIndustry();
                         listDate = row.getListDate();
-                        quoteCache.put(instrument.key(), new CachedQuote(quote, System.currentTimeMillis()));
+                        quoteCache.put(instrument.key(),
+                                new CachedQuote(quote, System.currentTimeMillis(), LocalDateTime.now(SHANGHAI)));
                     } else if (row != null) {
                         name = row.getName();
                         industry = row.getIndustry();
@@ -256,7 +279,8 @@ public class OnDemandSyncService {
                     quoteStatus = DataStatus.OK;
                     fetchedFromSource = true;
                     quoteNote = "行情取自" + providerLabel(quote.provider()) + "（东财没给到）";
-                    quoteCache.put(instrument.key(), new CachedQuote(quote, System.currentTimeMillis()));
+                    quoteCache.put(instrument.key(),
+                            new CachedQuote(quote, System.currentTimeMillis(), LocalDateTime.now(SHANGHAI)));
                 }
             }
             eastmoneyAnsweredAbsent = eastmoneyAnsweredAbsent || fallbackAnsweredAbsent;
@@ -291,7 +315,8 @@ public class OnDemandSyncService {
         String priceKey = instrument.key();
         String latestDate = repository.latestPriceDate(priceKey);
         long priceCount = repository.countPrices(priceKey);
-        boolean fresh = isFresh(latestDate, properties.getPriceStaleTradingDays(), today);
+        LocalDate benchmarkDate = authoritativeLatestTradeDate(today, nowDateTime);
+        boolean fresh = isFresh(latestDate, properties.getPriceStaleTradingDays(), today, benchmarkDate);
         boolean priceFetched = false;
         long nowMillis = System.currentTimeMillis();
         boolean shortHistory = shouldBackfillHistory(priceKey, priceCount, listDate,
@@ -316,6 +341,8 @@ public class OnDemandSyncService {
                         && !lockedSources.contains(PRICE_SOURCE);
                 boolean eastmoneyKlineCooling = cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)
                         || cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_KLINE);
+                boolean incrementalKline = shouldUseIncrementalKline(priceCount, latestDate, shortHistory, today);
+                int requestKlineLimit = incrementalKline ? INCREMENTAL_KLINE_LIMIT : klineLimit;
 
                 if (!lockedToTencent && !eastmoneyKlineCooling && System.nanoTime() < deadline) {
                     if (shortHistory) {
@@ -323,12 +350,12 @@ public class OnDemandSyncService {
                         historyBackfillUntil.put(priceKey, nowMillis + HISTORY_BACKFILL_TTL_MS);
                     }
                     MarketDataClient.KlineRowsOutcome outcome =
-                            marketDataClient.fetchKlineRows(secid, klineLimit);
+                            marketDataClient.fetchKlineRows(secid, requestKlineLimit);
                     if (outcome.ok()) {
                         persistPrices(priceKey, outcome.rows(), PRICE_SOURCE);
                         priceFetched = true;
                         fetchedFromSource = true;
-                        priceCount = outcome.rows().size();
+                        priceCount = Math.max(priceCount, outcome.rows().size());
                         priceStatus = priceCount >= 250 ? DataStatus.OK : DataStatus.PARTIAL;
                         priceNote = priceCount >= 250 ? null : "拿到 " + priceCount + " 根日线，不足 250 根";
                     } else {
@@ -370,9 +397,10 @@ public class OnDemandSyncService {
                 if (canTryTencentKline) {
                     String txSymbol = MarketCodes.quoteSymbol(instrument);
                     if (txSymbol != null) {
-                        boolean wantFull = priceCount < MIN_PRICE_HISTORY_BARS;
-                        List<MarketDataClient.KlineRow> txRows =
-                                fetchTencentKlinePaged(txSymbol, wantFull ? klineLimit : TENCENT_KLINE_PAGE_SIZE);
+                        int txTargetLimit = incrementalKline
+                                ? INCREMENTAL_KLINE_LIMIT
+                                : (priceCount < MIN_PRICE_HISTORY_BARS ? klineLimit : TENCENT_KLINE_PAGE_SIZE);
+                        List<MarketDataClient.KlineRow> txRows = fetchTencentKlinePaged(txSymbol, txTargetLimit);
                         if (!txRows.isEmpty()) {
                             persistPrices(priceKey, txRows, TENCENT_PRICE_SOURCE);
                             priceFetched = true;
@@ -401,9 +429,10 @@ public class OnDemandSyncService {
             String raw = instrument.rawCode();
             Optional<WarehouseRows.ValuationPoint> latest =
                     repository.latestValuation(priceKey, VALUATION_SOURCE);
+            LocalDate valRefDate = (benchmarkDate != null && benchmarkDate.isBefore(today)) ? benchmarkDate : today;
             boolean valuationFresh = latest
                     .map(v -> v.tradeDate() != null
-                            && !v.tradeDate().isBefore(today.minusDays(7)))
+                            && !v.tradeDate().isBefore(valRefDate.minusDays(7)))
                     .orElse(false);
 
             if (valuationFresh) {
@@ -424,7 +453,10 @@ public class OnDemandSyncService {
                 syncPending = true;
             } else {
                 try {
-                    StockValuationClient.History history = stockValuationClient.fetchHistory(raw);
+                    boolean incrementalVal = shouldUseIncrementalValuation(latest, priceKey, today);
+                    StockValuationClient.History history = incrementalVal
+                            ? stockValuationClient.fetchRecentHistory(raw, INCREMENTAL_VALUATION_PAGE_SIZE)
+                            : stockValuationClient.fetchHistory(raw);
                     if (history.ok() && !history.points().isEmpty()) {
                         persistValuations(priceKey, history.points());
                         valuationStatus = DataStatus.OK;
@@ -833,13 +865,76 @@ public class OnDemandSyncService {
      * @param maxDays 允许落后几个交易日
      */
     static boolean isFresh(String latest, int maxDays, LocalDate today) {
+        return isFresh(latest, maxDays, today, null);
+    }
+
+    /**
+     * 结合市场权威最近交易日（基准 ETF 510300 / SH000300）判断新鲜度，防止春节/国庆长假误判过期并触发无效外呼。
+     */
+    static boolean isFresh(String latest, int maxDays, LocalDate today, LocalDate authoritativeLatestTradeDate) {
         if (latest == null || latest.isBlank() || today == null) {
             return false;
         }
         try {
-            return tradingDaysBetween(LocalDate.parse(latest), today) <= Math.max(0, maxDays);
+            LocalDate parsed = LocalDate.parse(latest);
+            if (authoritativeLatestTradeDate != null
+                    && !authoritativeLatestTradeDate.isAfter(today)
+                    && authoritativeLatestTradeDate.isAfter(today.minusDays(14))
+                    && !parsed.isBefore(authoritativeLatestTradeDate)) {
+                return true;
+            }
+            return tradingDaysBetween(parsed, today) <= Math.max(0, maxDays);
         } catch (RuntimeException e) {
             return false;
+        }
+    }
+
+    static boolean shouldUseIncrementalKline(long priceCount, String latestDate, boolean shortHistory, LocalDate today) {
+        if (shortHistory || priceCount < MIN_PRICE_HISTORY_BARS || latestDate == null || latestDate.isBlank()) {
+            return false;
+        }
+        try {
+            return !LocalDate.parse(latestDate).isBefore(today.minusDays(INCREMENTAL_GAP_DAYS));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private boolean shouldUseIncrementalValuation(
+            Optional<WarehouseRows.ValuationPoint> latest, String priceKey, LocalDate today) {
+        if (latest.isEmpty() || latest.get().tradeDate() == null) {
+            return false;
+        }
+        if (latest.get().tradeDate().isBefore(today.minusDays(INCREMENTAL_GAP_DAYS))) {
+            return false;
+        }
+        try {
+            return repository.countValuations(priceKey, VALUATION_SOURCE) >= MIN_LONG_VALUATION_POINTS;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private LocalDate authoritativeLatestTradeDate(LocalDate today, LocalDateTime now) {
+        if (ScreenerCache.isTradingSession(now)) {
+            return null;
+        }
+        long nowMs = System.currentTimeMillis();
+        LocalDate cached = cachedBenchmarkTradeDate;
+        if (cached != null && nowMs - benchmarkDateReadAtMillis < BENCHMARK_DATE_CACHE_MS) {
+            return cached;
+        }
+        try {
+            String d = repository.latestPriceDate("ETF:510300");
+            if (d == null || d.isBlank()) {
+                d = repository.latestPriceDate("INDEX:SH000300");
+            }
+            LocalDate parsed = (d == null || d.isBlank()) ? null : LocalDate.parse(d);
+            cachedBenchmarkTradeDate = parsed;
+            benchmarkDateReadAtMillis = nowMs;
+            return parsed;
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 

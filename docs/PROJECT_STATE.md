@@ -4,9 +4,17 @@
 
 ## 当前阶段
 
-已完成股票与 ETF 投研全链路联动与高阶分析闭环（ADR-021：跨模块投研状态中心与组合实时市值/JSON 备份、AI 对话「简报 + 本地数仓客观事实」双引擎检索、科技简报产业链 ETF 锚点、零 `clist` 本地行业经营截面与核心池阈值雷达、2~4 只同赛道标的 PK 对比与 60 日相关性矩阵、低估精选历史快照事后客观复盘，以及北证 50 `BJ899050` 解析与 ETF 实时 IOPV 溢价透出）；连同「策略回测实验室（`/strategy-lab`）」一期（ADR-020）、数据覆盖补齐（ADR-019）与「市场观察（`/market-watch`）」六维深化（ADR-017/018）全栈测试全绿。
+已完成数据抓取防风控与「每日滴灌式慢同步」体系升级（ADR-022：休市/盘后零现价重复外呼、短名单个股日线落库沉淀、Java/Python 跨进程限流冷却键名彻底统一、日线与 PE 历史增量追平及长假权威交易日防误刷、财报季窗口感知 + 每日滴灌慢同步、纯读库管理员数仓健康度与限流冷却监控面板）；连同股票与 ETF 投研全链路联动（ADR-021）、策略回测实验室（ADR-020）、数据覆盖补齐（ADR-019）与市场观察六维深化（ADR-017/018）全栈测试全绿。
 
 ## 已完成
+
+- 2026-12-07：完成数据抓取防风控、每日滴灌慢同步与数仓健康监控升级（ADR-022）：
+  - **休市零重复外呼与日线落库沉淀**：`ScreenerCache` 与 `OnDemandSyncService` 区分交易时段（工作日 `09:20–15:05`）与休市窗口，休市期复用非空收盘报价至下个交易日 `09:20`（盘中保持实时）；`StockScreenerService` 通过 `EtfResearch.saveWarehouseStockBars` 将短名单个股实时拉回的 >=60 根日线在遵守 `md_price_daily` 单源锁前提下写回本地数仓复用。
+  - **跨进程限流冷却统一**：`SharedRateLimitStore` 将 `eastmoney-kline` / `eastmoney-datacenter` / `eastmoney-notice` / `eastmoney-news` 与 Python `EASTMONEY_HOST_KEYS`（`eastmoney:push2his` 等）及 `eastmoney:interactive` / `eastmoney:push2` 完全对齐，双端共享 `md_source_state` 冷却互认。
+  - **增量追平、基准交易日与财报季感知滴灌**：`OnDemandSyncService` 对本地已有长历史且仅缺 45 天内的日线（最近 90 根）和 PE 历史（`StockValuationClient.fetchRecentHistory(code, 40)`）改走增量追平，并用 `ETF:510300` / `INDEX:SH000300` 最新收盘日防春节/国庆长假误刷；`PoolDataWarmupRunner` 降速为每 6 小时 25 只 + 350ms 间隔温和滴灌；Python `financials.py` 与 `warehouse_worker.py` 新增 `expected_latest_report_date` 财报季窗口感知（非披露季已覆盖即跳过）并在每日 20 只高市值个股滴灌同步时一并补齐 `<250` 根的缺失腾讯前复权长日线。
+  - **零外呼管理员数仓监控**：新增 `WarehouseHealthService`、`WarehouseHealthController`（`GET /api/admin/warehouse-health`）与前端 `Admin.tsx` / `Admin.css` 顶部「数据仓健康度与限流状态」卡片（100% 复用 `index.css` 语义 Token，Demo 态自动隐藏）。
+  - **验证**：新增 `DataFetchOptimizationTest`（6 项）与 Python 财报季/滴灌补日线测试（2 项）；后端 `mvn package -B` `1202/1202` 全绿并产出 `backend/target/daily-1.0.0.jar`；Python `unittest discover` `567/567` 全绿；前端 `npm run test` 与 `npm run build` 全绿；禁止词与硬编码色值扫描均为 0 命中。
+  - **未改事项**：零 DDL 变更；本地 `8081` 进程由用户按原有环境变量重启最新 `backend/target/daily-1.0.0.jar` 或推送部署即可生效。
 
 - 2026-12-07：完成「估值精选（`/stock-pick`）」与「代码查询（`/code-lookup`）」股票及 ETF 数据覆盖全链路补齐（ADR-019）：
   - **东财子域冷却隔离与个股腾讯长日线/报价兜底**：保持 `MarketProviders` 事前 150ms 发车限速共享桶不变，将事后封禁冷却拆分为 `eastmoney`（`push2` 报价）、`eastmoney-kline`（`push2his` 日线）与 `eastmoney-datacenter`（`datacenter-web` 清单/估值/财报），解决 `push2his` 单子域断连误锁 `datacenter-web` 与 `push2` 10 分钟的问题；为 `OnDemandSyncService`、`StockScreenerService` 及 Python `sync_price_series`（含 `eastmoney:push2his` 冷却期对未锁源新标的平滑降级）补齐个股与沪深指数腾讯前复权翻页日线兜底，并在 `WarehouseRepository` 读侧按最新一根 `source` 强制同源过滤；`AltQuoteSource` 恢复解析腾讯个股 `PE(TTM)`、`PB`、换手率，全面打通北交所 `BJ`（含 `920xxx` 新号段与 87 列报文）东财/腾讯符号映射及 `fetch_stock_catalog` 目录收录。

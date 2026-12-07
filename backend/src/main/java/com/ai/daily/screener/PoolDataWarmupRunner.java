@@ -90,8 +90,8 @@ public class PoolDataWarmupRunner implements ApplicationListener<ApplicationRead
     @Value("${warehouse.pool-warmup-delay-seconds:8}")
     private int delaySeconds = 8;
 
-    @Value("${warehouse.pool-warmup-earnings-limit:90}")
-    private int earningsLimit = 90;
+    @Value("${warehouse.pool-warmup-earnings-limit:25}")
+    private int earningsLimit = 25;
 
     public PoolDataWarmupRunner(
             IndexFundPool indexPool,
@@ -376,6 +376,10 @@ public class PoolDataWarmupRunner implements ApplicationListener<ApplicationRead
                     repository.upsertFinancials(outcome.reports());
                     synced++;
                 }
+                Thread.sleep(350L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
             } catch (MarketDataException.MarketDataRateLimitedException e) {
                 cache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER);
                 log.warn("指数成分股财报预热触发限流，已进入冷却 code={}", stockCode);

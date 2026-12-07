@@ -86,23 +86,31 @@ public class SharedRateLimitStore {
         if (!enabled()) {
             return Optional.empty();
         }
-        String lane = lane(provider);
+        java.util.List<String> keys = cooldownKeys(provider);
         long now = System.currentTimeMillis();
-        CachedCooldown cached = cooldownCache.get(lane);
-        if (cached != null && now - cached.readAtMillis() < properties.getSharedCooldownCacheMs()) {
-            return Optional.of(cached.info());
+        CooldownInfo best = new CooldownInfo(false, 0, null);
+        for (String key : keys) {
+            CachedCooldown cached = cooldownCache.get(key);
+            CooldownInfo info;
+            if (cached != null && now - cached.readAtMillis() < properties.getSharedCooldownCacheMs()) {
+                info = cached.info();
+            } else {
+                try {
+                    Optional<WarehouseRepository.CooldownState> state = repository.cooldownState(key);
+                    info = state
+                            .map(s -> new CooldownInfo(s.cooling(), s.remainingMs(), s.lastError()))
+                            .orElseGet(() -> new CooldownInfo(false, 0, null));
+                    cooldownCache.put(key, new CachedCooldown(now, info));
+                } catch (RuntimeException e) {
+                    degrade("读取冷却", e);
+                    return Optional.empty();
+                }
+            }
+            if (info.cooling() && (!best.cooling() || info.remainingMs() > best.remainingMs())) {
+                best = info;
+            }
         }
-        try {
-            Optional<WarehouseRepository.CooldownState> state = repository.cooldownState(lane);
-            CooldownInfo info = state
-                    .map(s -> new CooldownInfo(s.cooling(), s.remainingMs(), s.lastError()))
-                    .orElseGet(() -> new CooldownInfo(false, 0, null));
-            cooldownCache.put(lane, new CachedCooldown(now, info));
-            return Optional.of(info);
-        } catch (RuntimeException e) {
-            degrade("读取冷却", e);
-            return Optional.empty();
-        }
+        return Optional.of(best);
     }
 
     /** 把「被源拒绝」写进共享状态；本地冷却仍由 {@code ScreenerCache} 负责。 */
@@ -110,12 +118,14 @@ public class SharedRateLimitStore {
         if (!enabled()) {
             return;
         }
-        String lane = lane(provider);
+        java.util.List<String> keys = cooldownKeys(provider);
+        long now = System.currentTimeMillis();
+        CooldownInfo info = new CooldownInfo(true, Math.max(1, seconds) * 1000L, reason);
         try {
-            repository.enterCooldown(lane, seconds, reason);
-            // 立刻让下一次读取看到新状态，而不是等缓存过期
-            cooldownCache.put(lane, new CachedCooldown(System.currentTimeMillis(),
-                    new CooldownInfo(true, Math.max(1, seconds) * 1000L, reason)));
+            for (String key : keys) {
+                repository.enterCooldown(key, seconds, reason);
+                cooldownCache.put(key, new CachedCooldown(now, info));
+            }
         } catch (RuntimeException e) {
             degrade("写入冷却", e);
         }
@@ -125,10 +135,12 @@ public class SharedRateLimitStore {
         if (!enabled()) {
             return;
         }
-        String lane = lane(provider);
-        cooldownCache.remove(lane);
+        java.util.List<String> keys = cooldownKeys(provider);
+        keys.forEach(cooldownCache::remove);
         try {
-            repository.clearCooldown(lane);
+            for (String key : keys) {
+                repository.clearCooldown(key);
+            }
         } catch (RuntimeException e) {
             degrade("清除冷却", e);
         }
@@ -140,17 +152,31 @@ public class SharedRateLimitStore {
     }
 
     /**
-     * provider → 车道键。**这是 Java 与 Python 的唯一约定**，改动必须两边一起改。
+     * provider → 车道/域族键。**这是 Java 与 Python {@code EASTMONEY_HOST_KEYS} 的统一约定**，
+     * 保证两端对同一域名族的冷却完全互通。
      */
     public static String lane(String provider) {
         if (provider == null || provider.isBlank()) {
             return "unknown";
         }
         String key = provider.strip();
-        if ("eastmoney".equals(key)) {
-            return "eastmoney:interactive";
+        return switch (key) {
+            case "eastmoney" -> "eastmoney:interactive";
+            case "eastmoney-kline" -> "eastmoney:push2his";
+            case "eastmoney-datacenter" -> "eastmoney:datacenter-web";
+            case "eastmoney-notice" -> "eastmoney:notice";
+            case "eastmoney-news" -> "eastmoney:search";
+            default -> key;
+        };
+    }
+
+    /** 跨进程冷却读写的键集合：{@code eastmoney} 同时关联交互车道与 {@code eastmoney:push2} 域族。 */
+    public static java.util.List<String> cooldownKeys(String provider) {
+        String primary = lane(provider);
+        if ("eastmoney:interactive".equals(primary)) {
+            return java.util.List.of("eastmoney:interactive", "eastmoney:push2");
         }
-        return key;
+        return java.util.List.of(primary);
     }
 
     private boolean enabled() {

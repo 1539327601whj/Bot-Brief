@@ -654,6 +654,9 @@ public class StockScreenerService {
             notes.add("其中 " + recovered + " 只的日线来自腾讯兜底源（同为前复权口径）");
         }
 
+        // 将本次实时拉回的短名单个股前复权日线顺手沉淀进本地仓库 md_price_daily（遵守单源锁），后续筛选与代码查询免重复外呼。
+        persistFetchedStockKlinesQuietly(pending, out);
+
         // 限流信号要**分两批**收，只看最终的 out 会漏：
         //
         // * 兜底成功会把 out 里那条「东财限流」换成一条正常结果。若不先记下主源那一批，
@@ -1433,6 +1436,11 @@ public class StockScreenerService {
      */
     private Map<String, MarketDataClient.EtfQuote> fetchIndexQuotes(
             List<String> degradations, List<String> notes) {
+        Optional<Map<String, MarketDataClient.EtfQuote>> offHoursCached = cache.etfQuotesOffHours();
+        if (offHoursCached.isPresent()) {
+            notes.add("指数行情复用本休市时段缓存（收盘后零外呼，下个交易日开盘自动刷新）");
+            return new LinkedHashMap<>(offHoursCached.get());
+        }
         Map<String, MarketDataClient.EtfQuote> out = new LinkedHashMap<>();
         List<IndexFundPool.Fund> funds = indexPool.withEtf();
         List<String> secids = funds.stream().map(IndexFundPool.Fund::secid).toList();
@@ -1449,6 +1457,7 @@ public class StockScreenerService {
                     + "（东财、腾讯、新浪），这些指数的价格与成交额本次为空");
         }
         if (!out.isEmpty()) {
+            cache.putEtfQuotes(out);
             Map<String, Long> byProvider = new LinkedHashMap<>();
             out.values().forEach(q -> byProvider.merge(
                     q.provider() == null ? "未知来源" : q.provider(), 1L, Long::sum));
@@ -1456,6 +1465,28 @@ public class StockScreenerService {
                     + "；兜底源只在主源没给到该只时才启用");
         }
         return out;
+    }
+
+    private void persistFetchedStockKlinesQuietly(
+            List<Map.Entry<String, String>> pending,
+            Map<String, MarketDataClient.KlineOutcome> out) {
+        if (pending == null || pending.isEmpty() || etfResearch == null) {
+            return;
+        }
+        Set<String> indexCodes = new LinkedHashSet<>();
+        for (IndexFundPool.Fund f : indexPool.withEtf()) indexCodes.add(f.etfCode());
+        for (Map.Entry<String, String> e : pending) {
+            String code = e.getKey();
+            if (code == null || indexCodes.contains(code)) continue;
+            MarketDataClient.KlineOutcome outcome = out.get(code);
+            if (outcome == null || !outcome.ok() || outcome.bars() == null || outcome.bars().size() < 60) {
+                continue;
+            }
+            if (MarketDataClient.PROVIDER_LOCAL.equals(outcome.provider())) {
+                continue;
+            }
+            etfResearch.saveWarehouseStockBars(code, outcome.bars(), outcome.provider());
+        }
     }
 
     /** 这一批里主源还没给到的代码。每层兜底前重算一次，所以只会问真正缺的那几只。 */

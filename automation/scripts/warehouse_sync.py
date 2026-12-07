@@ -282,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
         results["stockFundamentals"] = _run(
             "个股多期财报与PE历史补齐",
             lambda: sync_top_stock_fundamentals(
-                clients.db, clients.eastmoney, limit=args.fundamentals_limit
+                clients.db, clients.eastmoney, tencent=clients.tencent, limit=args.fundamentals_limit
             ),
         ).as_dict()
 
