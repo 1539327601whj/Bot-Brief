@@ -35,7 +35,7 @@
     linear-gradient(rgba(var(--tint-rgb), 0.022) 1px, transparent 1px),
     linear-gradient(90deg, rgba(var(--tint-rgb), 0.022) 1px, transparent 1px);
   background-size: 52px 52px;
-  mask-image: linear-gradient(90deg, black, rgba(var(--shadow-rgb), 0.38) 72%, transparent);
+  mask-image: linear-gradient(90deg, var(--text), rgba(var(--shadow-rgb), 0.38) 72%, transparent);
 }
 
 .business-kicker {
@@ -83,6 +83,8 @@
 }
 
 .business-card {
+  display: flex;
+  flex-direction: column;
   padding: 22px;
   border: 1px solid var(--border);
   border-radius: 20px;
@@ -107,16 +109,26 @@
 }
 
 .business-card-icon {
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
   margin-bottom: 14px;
-  border: 1px solid rgba(var(--accent-rgb), 0.12);
+  border: 1px solid rgba(var(--accent-rgb), 0.22);
   border-radius: 13px;
   background: var(--accent-soft);
-  font-size: 22px;
+  color: var(--accent-strong);
+}
+
+.business-card .coming-soon,
+.business-card .business-go {
+  margin-top: auto;
+  align-self: flex-start;
+}
+
+.business-card .business-list {
+  margin-bottom: 18px;
 }
 
 .business-card h3 {
@@ -184,6 +196,7 @@
 
 .plan-badge {
   display: inline-flex;
+  align-self: flex-start;
   padding: 4px 10px;
   border: 1px solid rgba(var(--accent-rgb), 0.24);
   border-radius: 999px;

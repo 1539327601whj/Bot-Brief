@@ -1,9 +1,18 @@
+import {
+  IconAdminKey,
+  IconCheckCircle,
+  IconCreatorVideo,
+  IconPricing,
+  IconShopAnalytics,
+  IconSparkles,
+  IconStockPick,
+} from '../components/Icons'
 import './BusinessPages.css'
 
 const plans = [
   {
     name: '免费版',
-    icon: '🌱',
+    icon: <IconCheckCircle size={20} />,
     price: '0',
     unit: '元/月',
     desc: '适合体验每日简报和基础市场观察的个人用户。',
@@ -11,7 +20,7 @@ const plans = [
   },
   {
     name: '个人 Pro',
-    icon: '🚀',
+    icon: <IconSparkles size={20} />,
     price: '29',
     unit: '元/月',
     desc: '适合希望定制关注方向、追踪市场和自动接收日报的深度用户。',
@@ -20,7 +29,7 @@ const plans = [
   },
   {
     name: '创作者版',
-    icon: '🎬',
+    icon: <IconCreatorVideo size={20} />,
     price: '99',
     unit: '元/月起',
     desc: '适合短视频博主、运营人员和 MCN 持续分析内容增长。',
@@ -28,7 +37,7 @@ const plans = [
   },
   {
     name: '商家版',
-    icon: '🛍️',
+    icon: <IconShopAnalytics size={20} />,
     price: '199',
     unit: '元/月起',
     desc: '适合商家持续追踪店铺经营、商品表现和客户需求。',
@@ -41,7 +50,7 @@ export default function Pricing() {
     <div className="business-page">
       <div className="business-hero">
         <div className="business-kicker">Commercial Plans</div>
-        <h2>💎 套餐权益</h2>
+        <h2>套餐权益</h2>
         <p>采用“订阅套餐 + 每月 AI 积分 + 超额积分包”计费。积分用于生成定制日报和深度分析，查看套餐内已有内容不重复扣费。</p>
       </div>
 
@@ -66,7 +75,7 @@ export default function Pricing() {
       <h3 className="business-section-title">AI 积分说明</h3>
       <div className="business-grid two">
         <div className="business-card">
-          <div className="business-card-icon">⚡</div>
+          <div className="business-card-icon"><IconStockPick size={20} /></div>
           <h3>按任务消耗积分</h3>
           <p>积分只在生成新内容时扣除，实际消耗会根据任务的数据量和分析深度确定。</p>
           <ul className="business-list">
@@ -77,7 +86,7 @@ export default function Pricing() {
           </ul>
         </div>
         <div className="business-card">
-          <div className="business-card-icon">➕</div>
+          <div className="business-card-icon"><IconPricing size={20} /></div>
           <h3>超额积分包</h3>
           <p>套餐积分不足时可以单独补充，不需要立即升级套餐。</p>
           <ul className="business-list">
@@ -91,7 +100,7 @@ export default function Pricing() {
 
       <h3 className="business-section-title">团队版</h3>
       <div className="business-card">
-        <div className="business-card-icon">🏢</div>
+        <div className="business-card-icon"><IconAdminKey size={20} /></div>
         <span className="plan-badge">699 元/月起</span>
         <h3 className="team-plan-title">按成员和账号规模配置</h3>
         <p>适合公司或团队统一管理多个成员、多个平台账号和专属推送渠道。</p>

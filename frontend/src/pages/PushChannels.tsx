@@ -270,14 +270,21 @@ export default function PushChannels() {
     <div className="channels-page">
       {isDemo && <DemoNotice />}
       <div className="page-header">
-        <h2>🔔 推送渠道</h2>
-        <p className="page-desc">这里只保存账号。每个主题要推到哪里，去订阅管理里绑定；不绑定就只在网页看。</p>
+        <div>
+          <span className="channels-kicker">DELIVERY CHANNELS</span>
+          <h2>推送渠道</h2>
+          <p className="page-desc">集中维护企业微信、飞书、钉钉与邮箱接收账号；各主题的投递绑定在「订阅管理」中统一配置。</p>
+        </div>
+        <div className="channels-header-actions">
+          <button type="button" className="btn-primary" onClick={startNew} disabled={isDemo || !!editing}>+ 添加渠道</button>
+        </div>
       </div>
 
-      <div className="channels-toolbar">
-        <button className="btn-primary" onClick={startNew} disabled={isDemo || !!editing}>+ 添加渠道</button>
-        {feedback && <span className={`channels-msg ${feedback.type}`}>{feedback.text}</span>}
-      </div>
+      {feedback && (
+        <div className="channels-toolbar">
+          <span className={`channels-msg ${feedback.type}`}>{feedback.text}</span>
+        </div>
+      )}
 
       {editing && (
         <div className="channel-form">

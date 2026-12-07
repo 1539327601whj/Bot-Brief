@@ -1,9 +1,10 @@
-/* 订阅管理页面 - 赛博朋克科技风格 */
+/* 订阅管理页面 */
 .subscription-page {
-  max-width: 940px;
+  width: 100%;
+  max-width: 1480px;
   margin: 0 auto;
-  padding: 24px;
-  animation: fadeIn 0.3s ease;
+  padding: 0;
+  animation: fadeIn 0.24s ease;
 }
 
 .subscription-page .alert-line {
@@ -33,19 +34,30 @@
 
 .subscription-page h2 {
   margin: 0 0 8px 0;
-  font-size: 24px;
-  font-weight: 600;
-  color: var(--text-gh);
+  font-size: clamp(24px, 2.2vw, 30px);
+  line-height: 1.2;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+  color: var(--text);
 }
 
-.page-header {
-  margin-bottom: 24px;
+.subscription-page .page-header {
+  margin-bottom: 18px;
+  padding: 26px 28px;
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  background:
+    radial-gradient(circle at 12% 0%, rgba(var(--accent-rgb), 0.13), transparent 36%),
+    radial-gradient(circle at 92% 100%, rgba(var(--teal-rgb), 0.08), transparent 32%),
+    linear-gradient(180deg, rgba(var(--hero2-from-rgb), 0.95), rgba(var(--hero2-to-rgb), 0.88));
+  box-shadow: var(--shadow-soft), inset 0 1px 0 rgba(var(--tint-rgb), 0.05);
 }
 
-.page-desc {
+.subscription-page .page-desc {
   margin: 0;
-  font-size: 14px;
-  color: var(--text-gh-muted);
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
 }
 
 .subscription-pane {
@@ -214,7 +226,7 @@ a.ghost-link {
 
 .field-tag.selected {
   background: linear-gradient(135deg, var(--purple) 0%, var(--teal) 100%);
-  color: #fff;
+  color: var(--on-vivid);
   border-color: transparent;
   font-weight: 500;
   box-shadow: 0 4px 15px rgba(var(--purple-rgb), 0.3);
@@ -269,7 +281,7 @@ a.ghost-link {
 
 .toggle input:checked + .slider::after {
   left: 27px;
-  background: #fff;
+  background: var(--on-vivid);
   box-shadow: 0 2px 8px rgba(var(--shadow-rgb), 0.3);
 }
 
@@ -411,7 +423,7 @@ a.ghost-link {
 
 .topic-switch input:checked + .slider::after,
 .topic-switch-row em input:checked + .slider::after {
-  background: #fff;
+  background: var(--on-vivid);
 }
 
 /* 保存按钮 */
@@ -450,11 +462,17 @@ a.ghost-link {
 
 .subscription-save-bar {
   position: sticky;
-  bottom: 0;
+  bottom: 14px;
   z-index: 8;
-  margin: 8px -8px 0;
-  padding: 12px 8px 4px;
-  background: linear-gradient(180deg, rgba(var(--glass-rgb), 0), rgba(var(--glass-rgb), 0.92) 28%, var(--bg));
+  display: flex;
+  justify-content: flex-end;
+  margin: 18px 0 0;
+  padding: 12px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: rgba(var(--glass-rgb), 0.88);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--shadow-soft);
 }
 
 .subscription-drawer {
@@ -504,17 +522,17 @@ a.ghost-link {
 }
 
 .save-btn {
-  width: 100%;
-  padding: 16px;
+  min-width: 180px;
+  padding: 11px 28px;
   background: linear-gradient(135deg, var(--purple) 0%, var(--teal) 100%);
-  color: #fff;
+  color: var(--on-vivid);
   border: none;
-  border-radius: 10px;
-  font-size: 16px;
-  font-weight: 600;
+  border-radius: 11px;
+  font-size: 14.5px;
+  font-weight: 680;
   cursor: pointer;
-  transition: all 0.3s ease;
-  margin-top: 8px;
+  transition: transform 0.16s ease, box-shadow 0.2s ease, opacity 0.16s ease;
+  margin-top: 0;
 }
 
 .save-btn:hover {

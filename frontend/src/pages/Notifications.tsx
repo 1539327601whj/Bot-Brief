@@ -10,6 +10,7 @@ import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../context/ThemeContext'
 import { getAntdTheme } from '../theme/antdTheme'
 import DemoNotice from '../components/DemoNotice'
+import { IconNotifications } from '../components/Icons'
 import { demoPushLogs, demoTodayStatus } from '../demo/fixtures'
 import { CHANNEL_LABEL, channelLabel, dispatchKeyOf, missKey, missStamp, pushKindFromDispatchKey, visibleGenerationMisses, type TodayProgress, type TopicProgressItem } from '../utils/pushDisplay'
 import './Notifications.css'
@@ -165,7 +166,8 @@ export default function Notifications() {
     <div className="notifications-page">
       {isDemo && <DemoNotice />}
       <div className="page-header">
-        <h2>🔔 通知记录</h2>
+        <span className="notifications-kicker">NOTIFICATION LOGS</span>
+        <h2>通知记录</h2>
         <p className="page-desc">测试推送、订阅投递和未写成的日报会分开标注。未生成里能看到主题和原因。可按时间段筛选，每页 10 条。</p>
       </div>
 
@@ -206,7 +208,7 @@ export default function Notifications() {
         <div className="loading">加载中...</div>
       ) : visibleCount === 0 ? (
         <div className="empty-state">
-          <div className="empty-icon">🕊️</div>
+          <div className="empty-icon"><IconNotifications size={26} /></div>
           <p>{loadError || emptyHint(filter, hasExtraFilter)}</p>
           <p className="hint">{showingMisses ? '到点没写成的订阅会出现在这里，首页「哪条没写成」只留最近 4 条。' : '在「推送渠道」点测试，或等到订阅时刻自动投递后，都会出现在这里。'}</p>
         </div>

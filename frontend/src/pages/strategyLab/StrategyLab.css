@@ -464,7 +464,7 @@
 
 .sl-grid-3 {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 0.85fr) minmax(0, 1.55fr);
   gap: 10px;
 }
 

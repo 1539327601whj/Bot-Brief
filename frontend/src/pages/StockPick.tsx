@@ -8,6 +8,7 @@ import {
   ScreenerRadarPanel,
 } from './stockPick/ScreenerInsightsPanel'
 import { useAuth } from '../context/AuthContext'
+import { IconAlertTriangle, IconLock, IconStockPick } from '../components/Icons'
 import api from '../utils/api'
 import './MarketWatch.css'
 import './StockPick.css'
@@ -1385,7 +1386,7 @@ export default function StockPick() {
 
   if (!canSee) {
     return (
-      <div className="market-watch-page">
+      <div className="market-watch-page stockpick-page">
         <header className="market-watch-hero">
           <div>
             <div className="market-watch-kicker">Stock Screening</div>
@@ -1402,7 +1403,7 @@ export default function StockPick() {
     : false
 
   return (
-    <div className="market-watch-page">
+    <div className="market-watch-page stockpick-page">
       <header className="market-watch-hero">
         <div>
           <div className="market-watch-kicker">Stock Screening</div>
@@ -1415,17 +1416,19 @@ export default function StockPick() {
             规则全文见 <code>automation/agents/stock_screening_rules.md</code>；「跌得多」不构成入选理由。
           </p>
         </div>
-        <div className="market-watch-risk-badge">风险提示优先</div>
+        <div className="market-watch-risk-badge">
+          <IconAlertTriangle size={14} />
+          <span>风险提示优先</span>
+        </div>
       </header>
 
       <CompareDockStrip />
 
-      <ScreenerRadarPanel
-        excludedIndustries={form.excludedIndustries}
-        onExcludeIndustries={next => patch({ excludedIndustries: next })}
-      />
-
       <section className="stockpick-panel">
+        <div className="stockpick-panel-head">
+          <h3>实时筛选条件</h3>
+          <span>留空项自动按对应档位默认值执行，点击下方「开始筛选」按需拉取最新行情与估值</span>
+        </div>
         <div className="stockpick-panel-row">
           <label>
             <span>类别</span>
@@ -1586,23 +1589,34 @@ export default function StockPick() {
 
       {!isAdmin && !loading && !result && !error && !rateLimited && (
         <section className="stockpick-forbidden">
-          <h3>当前账号只能查看</h3>
-          <p>
-            筛选条件可以照常调整，但发起筛选需要管理员账号：
-            一次筛选要向东财发几十次请求，出口 IP 会被按 IP 限流，所以触发口只留一个。
-          </p>
+          <span className="stockpick-idle-icon"><IconLock size={18} /></span>
+          <div>
+            <h3>当前账号只能查看</h3>
+            <p>
+              筛选条件可以照常调整，但发起筛选需要管理员账号：
+              一次筛选要向东财发几十次请求，出口 IP 会被按 IP 限流，所以触发口只留一个。
+            </p>
+          </div>
         </section>
       )}
 
       {isAdmin && !loading && !result && !error && !rateLimited && (
         <section className="stockpick-idle">
-          <h3>还没开始筛选</h3>
-          <p>
-            条件已经填好默认值，点上面的「开始筛选」再跑。
-            进页面不会自动跑——行情源按 IP 限流，进一次跑一次只会让限流来得更快。
-          </p>
+          <span className="stockpick-idle-icon"><IconStockPick size={18} /></span>
+          <div>
+            <h3>还没开始筛选</h3>
+            <p>
+              条件已经填好默认值，点上面的「开始筛选」再跑。
+              进页面不会自动跑——行情源按 IP 限流，进一次跑一次只会让限流来得更快。
+            </p>
+          </div>
         </section>
       )}
+
+      <ScreenerRadarPanel
+        excludedIndustries={form.excludedIndustries}
+        onExcludeIndustries={next => patch({ excludedIndustries: next })}
+      />
 
       {result && (
         <>

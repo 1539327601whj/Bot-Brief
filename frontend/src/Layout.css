@@ -91,12 +91,12 @@
 
 .sidebar-nav {
   flex: 1;
-  padding: 12px 11px 16px;
+  padding: 10px 11px 16px;
   overflow-y: auto;
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .sidebar-nav::-webkit-scrollbar {
@@ -111,11 +111,11 @@
 .nav-group {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .nav-group-header {
-  padding: 2px 11px 4px;
+  padding: 1px 11px 3px;
   display: flex;
   align-items: center;
 }
@@ -131,14 +131,14 @@
 .nav-group-items {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1.5px;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 9px 11px;
+  padding: 7.5px 11px;
   border-radius: 10px;
   color: var(--text-muted);
   text-decoration: none;

@@ -1,35 +1,66 @@
 /* 推送渠道页 */
 .channels-page {
-  max-width: 780px;
+  width: 100%;
+  max-width: 1480px;
   margin: 0 auto;
-  padding: 24px;
-  animation: fadeIn 0.3s ease;
+  padding: 0;
+  animation: fadeIn 0.24s ease;
 }
-.channels-page .page-header { margin-bottom: 20px; }
+.channels-page .page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  margin-bottom: 18px;
+  padding: 26px 28px;
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  background:
+    radial-gradient(circle at 12% 0%, rgba(var(--accent-rgb), 0.13), transparent 36%),
+    radial-gradient(circle at 92% 100%, rgba(var(--teal-rgb), 0.08), transparent 32%),
+    linear-gradient(180deg, rgba(var(--hero2-from-rgb), 0.95), rgba(var(--hero2-to-rgb), 0.88));
+  box-shadow: var(--shadow-soft), inset 0 1px 0 rgba(var(--tint-rgb), 0.05);
+}
+.channels-kicker {
+  display: inline-block;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--accent-text);
+}
+.channels-header-actions {
+  flex-shrink: 0;
+}
 .channels-page h2 {
   margin: 0 0 8px 0;
-  font-size: 24px;
-  font-weight: 600;
-  color: var(--text-gh);
+  font-size: clamp(24px, 2.2vw, 30px);
+  line-height: 1.2;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+  color: var(--text);
 }
 .channels-page .page-desc {
   margin: 0;
-  font-size: 14px;
-  color: var(--text-gh-muted);
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
 }
 
 .channels-toolbar {
   display: flex;
   align-items: center;
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 .delivery-settings {
-  margin-bottom: 24px;
-  padding: 20px;
-  background: rgba(var(--panel-2-rgb), 0.6);
-  border: 1px solid rgba(var(--teal-rgb), 0.25);
-  border-radius: 12px;
+  margin-bottom: 20px;
+  padding: 22px 24px;
+  background: linear-gradient(180deg, rgba(var(--panel-rgb), 0.94), rgba(var(--panel-soft-rgb), 0.9));
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  box-shadow: var(--shadow-soft);
 }
 .delivery-header {
   display: flex;
@@ -94,13 +125,13 @@ a.btn-primary {
 .btn-primary {
   padding: 10px 18px;
   background: linear-gradient(135deg, var(--purple) 0%, var(--teal) 100%);
-  color: #fff;
+  color: var(--on-vivid);
   border: none;
-  border-radius: 8px;
-  font-size: 14px;
-  font-weight: 600;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 650;
   cursor: pointer;
-  transition: transform 0.1s, box-shadow 0.2s;
+  transition: transform 0.14s ease, box-shadow 0.2s ease;
 }
 .btn-primary:hover:not(:disabled) {
   transform: translateY(-1px);

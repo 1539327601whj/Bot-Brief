@@ -1,4 +1,157 @@
-/* 「低估精选」页面专有样式。页面骨架复用 MarketWatch.css 的 market-watch-* 类。 */
+/* 「低估精选」页面专有样式（独立完整的卡片与布局骨架，不依赖易变的外部 section 类）。 */
+
+.stockpick-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.stockpick-page .market-watch-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin: 0;
+  padding: 26px 28px;
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  background:
+    radial-gradient(circle at 12% 0%, rgba(var(--accent-rgb), 0.12), transparent 36%),
+    radial-gradient(circle at 92% 100%, rgba(var(--teal-rgb), 0.08), transparent 32%),
+    linear-gradient(180deg, rgba(var(--hero2-from-rgb), 0.96), rgba(var(--hero2-to-rgb), 0.9));
+  box-shadow: var(--shadow-soft), inset 0 1px 0 rgba(var(--tint-rgb), 0.05);
+}
+
+.stockpick-page .market-watch-hero h2 {
+  margin: 0 0 8px;
+  color: var(--text);
+  font-size: clamp(24px, 2.2vw, 30px);
+  line-height: 1.2;
+  font-weight: 760;
+  letter-spacing: -0.035em;
+}
+
+.stockpick-page .market-watch-hero p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 1.65;
+  max-width: 860px;
+}
+
+.stockpick-page .market-watch-hero p b {
+  color: var(--text);
+  font-weight: 680;
+}
+
+.stockpick-page .market-watch-risk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--warning-rgb), 0.34);
+  background: rgba(var(--warning-rgb), 0.1);
+  color: var(--warning);
+  font-size: 12px;
+  font-weight: 660;
+  white-space: nowrap;
+}
+
+.stockpick-page .market-watch-section {
+  margin: 0;
+  padding: 22px 24px;
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  background: linear-gradient(180deg, rgba(var(--panel-rgb), 0.94), rgba(var(--panel-soft-rgb), 0.9));
+  box-shadow: var(--shadow-soft), inset 0 1px 0 rgba(var(--tint-rgb), 0.04);
+}
+
+.stockpick-page .market-watch-section-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  margin-bottom: 16px;
+}
+
+.stockpick-page .market-watch-section-header h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 16.5px;
+  font-weight: 730;
+  letter-spacing: -0.02em;
+}
+
+.stockpick-page .market-watch-section-header > span,
+.stockpick-page .market-watch-section-header > div > span {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.stockpick-page .market-watch-section-header > span {
+  margin-top: 2px;
+}
+
+.stockpick-radar-panel.is-collapsed .market-watch-section-header {
+  margin-bottom: 0;
+  align-items: center;
+}
+
+.stockpick-radar-head-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.stockpick-radar-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--teal-rgb), 0.28);
+  background: rgba(var(--teal-rgb), 0.1);
+  color: var(--teal);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.stockpick-radar-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: rgba(var(--tint-rgb), 0.035);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 640;
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.stockpick-radar-toggle-btn:hover {
+  border-color: rgba(var(--accent-rgb), 0.45);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.stockpick-radar-toggle-btn svg {
+  transition: transform 0.2s ease;
+}
+
+.stockpick-radar-toggle-btn.is-open svg {
+  transform: rotate(180deg);
+}
 
 .stockpick-rule-note {
   margin-top: 8px !important;
@@ -6,26 +159,52 @@
 }
 
 .stockpick-rule-note code {
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: rgba(var(--tint-rgb), 0.06);
-  font-size: 11px;
+  padding: 1.5px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(var(--tint-rgb), 0.045);
+  color: var(--text-gh-secondary);
+  font-size: 11.5px;
 }
 
 /* ---------- 条件面板 ---------- */
 
 .stockpick-panel {
-  margin-bottom: 20px;
-  padding: 20px 22px;
+  margin: 0;
+  padding: 22px 24px;
   border: 1px solid var(--border-strong);
   border-radius: 20px;
-  background: linear-gradient(180deg, rgba(var(--panel-rgb), 0.94), rgba(var(--panel-rgb), 0.9));
-  box-shadow: var(--shadow-card);
+  background: linear-gradient(180deg, rgba(var(--panel-rgb), 0.96), rgba(var(--panel-soft-rgb), 0.92));
+  box-shadow: var(--shadow-soft), inset 0 1px 0 rgba(var(--tint-rgb), 0.04);
+}
+
+.stockpick-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 16px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--border);
+}
+
+.stockpick-panel-head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 15.5px;
+  font-weight: 720;
+  letter-spacing: -0.02em;
+}
+
+.stockpick-panel-head span {
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .stockpick-panel-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px 18px;
 }
 
@@ -41,27 +220,29 @@
 .stockpick-industry-picker > span {
   color: var(--text-muted);
   font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-weight: 620;
+  letter-spacing: 0.01em;
 }
 
 .stockpick-panel-row select,
 .stockpick-panel-row input {
   width: 100%;
-  padding: 9px 11px;
+  height: 38px;
+  padding: 0 12px;
   border: 1px solid var(--border-strong);
   border-radius: 10px;
-  background: rgba(var(--tint-rgb), 0.03);
+  background: rgba(var(--input-bg-rgb), 0.72);
   color: var(--text);
   font-size: 13px;
   font-family: inherit;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
 }
 
 .stockpick-panel-row select:focus,
 .stockpick-panel-row input:focus {
   outline: none;
-  border-color: rgba(var(--accent-rgb), 0.55);
+  background: rgba(var(--input-bg-strong-rgb), 0.92);
+  border-color: rgba(var(--accent-rgb), 0.62);
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
 }
 
@@ -176,8 +357,8 @@
 /* ---------- 错误与空态 ---------- */
 
 .stockpick-error {
-  margin-bottom: 20px;
-  padding: 20px 22px;
+  margin: 0;
+  padding: 20px 24px;
   border: 1px solid rgba(var(--danger-rgb), 0.35);
   border-radius: 18px;
   background: rgba(var(--danger-rgb), 0.07);
@@ -198,8 +379,8 @@
 /* 限流用警示色而不是错误色：它是「等一下再来」，不是「坏了」。
    处置也不同——这一块里刻意没有自动重试。 */
 .stockpick-throttled {
-  margin-bottom: 20px;
-  padding: 20px 22px;
+  margin: 0;
+  padding: 20px 24px;
   border: 1px solid rgba(var(--warning-rgb), 0.35);
   border-radius: 18px;
   background: rgba(var(--warning-rgb), 0.07);
@@ -223,37 +404,48 @@
 }
 
 .stockpick-empty {
-  margin-bottom: 20px;
+  margin: 0;
 }
 
-/* 「还没问过」的空态。和 .stockpick-empty（问过了、答案是「没有候选」）不是一回事：
-   那是结果，这是还没开始。所以用中性色 + 虚线，不用警示色，也不给按钮——
-   要跑的那个按钮就在上面，这里再放一个是重复。
-
-   .stockpick-forbidden 视觉与它完全相同，但**另起一个类名**：那个的含义是「你没法开始」，
-   不是「还没开始」。两者共用一个规则块是因为它们对读者的分量一致——都不是错误、都不用报警；
-   分成两个类是因为将来只会改其中一个的措辞或颜色。合成一个类名就又分不出来了。 */
 .stockpick-idle,
 .stockpick-forbidden {
-  margin-bottom: 20px;
-  padding: 20px 22px;
-  border: 1px dashed var(--border-solid);
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin: 0;
+  padding: 20px 24px;
+  border: 1px dashed var(--border-strong);
   border-radius: 18px;
-  background: var(--bg-soft);
+  background: rgba(var(--panel-rgb), 0.65);
+}
+
+.stockpick-idle-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  border: 1px solid rgba(var(--accent-rgb), 0.24);
+  color: var(--accent-strong);
 }
 
 .stockpick-idle h3,
 .stockpick-forbidden h3 {
-  margin: 0 0 8px;
+  margin: 0 0 5px;
   color: var(--text);
-  font-size: 16px;
+  font-size: 15.5px;
+  font-weight: 700;
 }
 
 .stockpick-idle p,
 .stockpick-forbidden p {
   margin: 0;
   color: var(--text-muted);
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.65;
 }
 
 /* ---------- 候选卡片 ---------- */
@@ -756,10 +948,16 @@
 }
 
 .stockpick-history-list > li {
-  padding: 12px 14px;
+  padding: 15px 18px;
   border: 1px solid var(--border);
   border-radius: 14px;
-  background: rgba(var(--tint-rgb), 0.03);
+  background: rgba(var(--tint-rgb), 0.025);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.stockpick-history-list > li:hover {
+  border-color: var(--border-strong);
+  background: rgba(var(--tint-rgb), 0.04);
 }
 
 /* 正在回放的那一条：左边一道强调色，和卡片上的徽章是同一件事的两种提示 */
@@ -806,7 +1004,11 @@
 }
 
 .stockpick-history-actions {
-  margin-top: 9px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 11px;
 }
 
 .stockpick-history-replay {
@@ -1123,6 +1325,17 @@
   overflow-wrap: break-word;
 }
 
+@media (max-width: 960px) {
+  .stockpick-panel-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stockpick-page .market-watch-hero {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
 @media (max-width: 720px) {
   .stockpick-grid {
     grid-template-columns: 1fr;
@@ -1138,7 +1351,11 @@
 }
 
 @media (max-width: 480px) {
-  .stockpick-panel {
+  .stockpick-page .market-watch-hero,
+  .stockpick-page .market-watch-section,
+  .stockpick-panel,
+  .stockpick-idle,
+  .stockpick-forbidden {
     padding: 16px;
   }
 
@@ -1263,14 +1480,14 @@
 }
 
 .stockpick-review-wrap {
-  display: inline-block;
-  width: 100%;
-  margin-top: 6px;
+  display: contents;
 }
 
 .stockpick-review-box {
-  margin-top: 10px;
-  padding: 12px 14px;
+  flex: 1 0 100%;
+  width: 100%;
+  margin-top: 8px;
+  padding: 14px 16px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface-1);

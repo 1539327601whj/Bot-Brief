@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
+import { IconChevronDown } from '../../components/Icons'
 import api from '../../utils/api'
 import {
   INVESTMENT_SYNC_EVENT,
@@ -283,14 +284,22 @@ export function ScreenerRadarPanel({
     contractionList.length > 0 && contractionList.every(ind => excludedIndustries.includes(ind))
 
   return (
-    <section className="market-watch-section stockpick-radar-panel">
+    <section className={`market-watch-section stockpick-radar-panel ${open ? '' : 'is-collapsed'}`}>
       <div className="market-watch-section-header">
         <div>
-          <h3>本地阈值观察与行业经营截面（零外呼读本地库）</h3>
-          <span>无需触发实时扫描即可查看池内 ETF 客观阈值跨线状态与全市场行业当期扩张/收缩截面</span>
+          <div className="stockpick-radar-head-title">
+            <h3>本地阈值观察与行业经营截面</h3>
+            <span className="stockpick-radar-pill">零外呼读本地库</span>
+          </div>
+          <span>无需触发实时扫描即可查看池内 ETF 客观阈值跨线状态与全市场行业当期扩张 / 收缩截面</span>
         </div>
-        <button type="button" className="stockpick-filter-chip" onClick={() => setOpen(v => !v)}>
-          {open ? '收起观察面板' : '展开本地雷达'}
+        <button
+          type="button"
+          className={`stockpick-radar-toggle-btn ${open ? 'is-open' : ''}`}
+          onClick={() => setOpen(v => !v)}
+        >
+          <span>{open ? '收起观察面板' : '展开本地雷达'}</span>
+          <IconChevronDown size={14} />
         </button>
       </div>
 
