@@ -81,8 +81,31 @@ public record FactsSnapshot(
             BigDecimal peTtm,
             BigDecimal pb,
             BigDecimal dividendYield,
-            LocalDate asOf
+            LocalDate asOf,
+            BigDecimal iopv,
+            BigDecimal premiumRatePct
     ) {
+        public Quote(
+                String provider,
+                String providerLabel,
+                BigDecimal price,
+                BigDecimal pctChange,
+                BigDecimal amount,
+                BigDecimal turnoverRate,
+                BigDecimal totalMarketCap,
+                BigDecimal peTtm,
+                BigDecimal pb,
+                BigDecimal dividendYield,
+                LocalDate asOf
+        ) {
+            this(provider, providerLabel, price, pctChange, amount, turnoverRate,
+                    totalMarketCap, peTtm, pb, dividendYield, asOf, null, null);
+        }
+
+        public Quote withIopv(BigDecimal iopvVal, BigDecimal premiumPctVal) {
+            return new Quote(provider, providerLabel, price, pctChange, amount, turnoverRate,
+                    totalMarketCap, peTtm, pb, dividendYield, asOf, iopvVal, premiumPctVal);
+        }
     }
 
     /**

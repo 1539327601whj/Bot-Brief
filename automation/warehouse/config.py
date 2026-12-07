@@ -36,6 +36,7 @@ DEFAULT_MIN_INTERVAL_MS: dict[str, int] = {
     "google-news": 1000,
     "eastmoney-news": 400,
     "eastmoney-notice": 400,
+    "eastmoney-fund": 400,
 }
 
 # 东财的域族。封禁可能只落在其中一个域名上（push2 挂 ≠ datacenter-web 全挂），
@@ -47,6 +48,7 @@ EASTMONEY_HOST_KEYS: dict[str, str] = {
     "search-api-web.eastmoney.com": "eastmoney:search",
     "np-anotice-stock.eastmoney.com": "eastmoney:notice",
     "api.fund.eastmoney.com": "eastmoney:fund",
+    "fundf10.eastmoney.com": "eastmoney:fund",
 }
 
 TRUE_VALUES = {"1", "true", "yes", "y", "on"}
@@ -232,7 +234,10 @@ class Config:
     batch_start_hour: int = 17
     industry_start_hour: int = 17
     industry_start_minute: int = 30
+    #: 东财行业板块 clist 接口按 IP 封禁风险高，默认关闭每日定时抓取（需开启时显式配置 WAREHOUSE_INDUSTRY_ENABLED=true）
+    industry_enabled: bool = False
     news_refresh_enabled: bool = False
+    stock_fundamentals_limit: int = 20
     universe_size: int = 3000
     #: 行情批量大小。清单走 datacenter-web 优先一次取完，只有服务端截断页大小才翻页，
     #: 所以这里只剩这一个批量旋钮。
@@ -240,7 +245,7 @@ class Config:
     db_batch_size: int = 500
     kline_limit: int = 2600
     valuation_page_size: int = 5000
-    financial_page_size: int = 16
+    financial_page_size: int = 28
     moneyflow_limit: int = 260
     csindex_limit: int = 60
     job_poll_seconds: float = 2.0
@@ -262,13 +267,15 @@ class Config:
             batch_start_hour=env_int("WAREHOUSE_BATCH_START_HOUR", 17, 0),
             industry_start_hour=env_int("WAREHOUSE_INDUSTRY_START_HOUR", 17, 0),
             industry_start_minute=env_int("WAREHOUSE_INDUSTRY_START_MINUTE", 30, 0),
+            industry_enabled=env_bool("WAREHOUSE_INDUSTRY_ENABLED", False),
             news_refresh_enabled=env_bool("WAREHOUSE_NEWS_REFRESH_ENABLED", False),
+            stock_fundamentals_limit=env_int("WAREHOUSE_STOCK_FUNDAMENTALS_LIMIT", 20, 1),
             universe_size=env_int("WAREHOUSE_UNIVERSE_SIZE", 3000, 100),
             quote_batch_size=env_int("WAREHOUSE_QUOTE_BATCH_SIZE", 100, 1),
             db_batch_size=env_int("WAREHOUSE_DB_BATCH_SIZE", 500, 1),
             kline_limit=env_int("WAREHOUSE_KLINE_LIMIT", 2600, 250),
             valuation_page_size=env_int("WAREHOUSE_VALUATION_PAGE_SIZE", 5000, 100),
-            financial_page_size=env_int("WAREHOUSE_FINANCIAL_PAGE_SIZE", 16, 4),
+            financial_page_size=env_int("WAREHOUSE_FINANCIAL_PAGE_SIZE", 28, 4),
             moneyflow_limit=env_int("WAREHOUSE_MONEYFLOW_LIMIT", 260, 5),
             csindex_limit=env_int("WAREHOUSE_CSINDEX_LIMIT", 60, 0),
             job_poll_seconds=env_float("WAREHOUSE_JOB_POLL_SECONDS", 2.0, 0.2),

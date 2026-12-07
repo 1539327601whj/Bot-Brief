@@ -1,9 +1,23 @@
-import React, { useState, useRef, useEffect } from 'react'
+import type React from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import api from '../utils/api'
 import { useAuth } from '../context/AuthContext'
 import { getReportEditionInfo } from '../utils/reportEdition'
+import MarketMarkdown from '../components/MarketMarkdown'
 import DemoNotice from '../components/DemoNotice'
+import {
+  EditionSvgIcon,
+  IconAlertTriangle,
+  IconArrowRight,
+  IconCheck,
+  IconCopy,
+  IconReports,
+  IconSend,
+  IconSparkles,
+  IconTrash,
+  IconUser,
+} from '../components/Icons'
 import './Chat.css'
 
 interface Message {
@@ -17,13 +31,26 @@ interface SourceItem {
   title: string
   edition: string
   createdAt: string
+  lookupCode?: string | null
 }
 
-const SUGGESTIONS = [
-  '最近有哪些 AI 大模型更新？',
-  '最近的 AI 安全新闻有哪些？',
-  '有哪些新的开源 AI 项目？',
-  '沪深300ETF 现在估值贵吗？'
+const SUGGESTION_CARDS = [
+  {
+    category: '大模型动态',
+    prompt: '最近有哪些 AI 大模型更新？',
+  },
+  {
+    category: 'ETF 消息面',
+    prompt: '今天大盘主线与人工智能ETF、半导体ETF消息面怎么看？',
+  },
+  {
+    category: '开源生态',
+    prompt: '有哪些新的开源 AI 项目？',
+  },
+  {
+    category: '数仓对比核验',
+    prompt: '对比沪深300ETF(510300)与半导体ETF(512480)的估值分位和近三年年化',
+  },
 ]
 
 export default function Chat() {
@@ -34,6 +61,7 @@ export default function Chat() {
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -43,7 +71,7 @@ export default function Chat() {
 
   useEffect(() => {
     scrollToBottom()
-  }, [messages])
+  }, [messages, loading])
 
   const handleSubmit = async (question?: string) => {
     const q = question || input.trim()
@@ -64,7 +92,7 @@ export default function Chat() {
         const assistantMessage: Message = {
           role: 'assistant',
           content: result.data.answer || '抱歉，未能获取有效回答',
-          sources: result.data.sources || []
+          sources: result.data.sources || [],
         }
         setMessages(prev => [...prev, assistantMessage])
       } else {
@@ -86,123 +114,251 @@ export default function Chat() {
     }
   }
 
-  const formatEdition = (edition: string) => {
-    if (edition === 'w00_06' || edition === 'w06_12') return '🌅 早间主题'
-    if (edition === 'w12_18' || edition === 'w18_24') return '🌙 晚间主题'
-    const info = getReportEditionInfo(edition)
-    return `${info.icon} ${info.shortLabel}`
+  const handleClear = () => {
+    if (loading) return
+    setMessages([])
+    setError('')
+    setCopiedIndex(null)
+    inputRef.current?.focus()
   }
 
-  return (
-    <div className="chat-container">
-      {isDemo && <DemoNotice />}
-      {/* 头部 */}
-      <header className="chat-header">
-        <div className="header-title">
-          <span className="ai-icon">💬</span>
-          <span>AI 对话</span>
-        </div>
-        <div className="header-subtitle">按主题检索科技日报与市场观察，再据此回答</div>
-      </header>
+  const handleCopy = async (text: string, idx: number) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedIndex(idx)
+      window.setTimeout(() => {
+        setCopiedIndex(prev => (prev === idx ? null : prev))
+      }, 1800)
+    } catch {
+      // 忽略剪贴板权限异常
+    }
+  }
 
-      {/* 消息区域 */}
-      <div className="chat-messages">
-        {messages.length === 0 && !loading && (
-          <div className="welcome">
-            <div className="welcome-icon">🤖</div>
-            <h2>你好！我是 AI 小助手</h2>
-            <p>先定位对应主题的科技日报或行情简报，再据此回答。也可以接着追问。</p>
-            <div className="suggestions">
-              {SUGGESTIONS.map((s, i) => (
-                <button
-                  key={i}
-                  className="suggestion-btn"
-                  disabled={isDemo}
-                  onClick={() => handleSubmit(s)}
-                >
-                  {s}
-                </button>
-              ))}
+  const formatEditionLabel = (edition: string) => {
+    if (edition === 'code_lookup') return '数仓事实'
+    if (edition === 'w00_06' || edition === 'w06_12') return '早间主题'
+    if (edition === 'w12_18' || edition === 'w18_24') return '晚间主题'
+    const info = getReportEditionInfo(edition)
+    return info.shortLabel
+  }
+
+  const userInitial = (user?.displayName || user?.email || '').charAt(0).toUpperCase()
+
+  return (
+    <div className="chat-shell">
+      {isDemo && <DemoNotice />}
+
+      <div className="chat-container">
+        <header className="chat-header">
+          <div className="chat-header-left">
+            <div className="chat-brand-orb">
+              <IconSparkles size={18} />
+            </div>
+            <div>
+              <div className="chat-title-row">
+                <h2>AI 简报与投研助手</h2>
+                <span className="chat-status-pill">
+                  <span className="chat-status-dot" />
+                  <span>归档知识库已就绪</span>
+                </span>
+              </div>
+              <p className="chat-subtitle">先检索匹配的科技日报、个人订阅与市场观察归档，再基于证据生成回答</p>
             </div>
           </div>
-        )}
 
-        {messages.map((msg, index) => (
-          <div key={index} className={`message ${msg.role}`}>
-            <div className="message-avatar">
-              {msg.role === 'user' ? '👤' : '🤖'}
-            </div>
-            <div className="message-content">
-              <div className="message-text">
-                {msg.content.split('\n').map((line, i) => (
-                  <p key={i}>{line || <br/>}</p>
+          {messages.length > 0 && (
+            <button
+              type="button"
+              className="chat-clear-btn"
+              onClick={handleClear}
+              disabled={loading}
+              title="清空当前会话并重新开始"
+            >
+              <IconTrash size={14} />
+              <span>新对话</span>
+            </button>
+          )}
+        </header>
+
+        <div className="chat-messages">
+          {messages.length === 0 && !loading && (
+            <div className="chat-welcome">
+              <div className="chat-welcome-emblem">
+                <IconSparkles size={26} />
+              </div>
+              <h3>有什么想从近期简报与行情中核实的？</h3>
+              <p>选择下方高频问题一键发起检索，或直接输入关键词并连续追问上下文。</p>
+
+              <div className="chat-suggestion-grid">
+                {SUGGESTION_CARDS.map((card, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    className="chat-suggestion-card"
+                    disabled={isDemo}
+                    onClick={() => handleSubmit(card.prompt)}
+                  >
+                    <span className="chat-suggestion-cat">{card.category}</span>
+                    <div className="chat-suggestion-main">
+                      <span>{card.prompt}</span>
+                      <IconArrowRight size={14} />
+                    </div>
+                  </button>
                 ))}
               </div>
-              {msg.sources && msg.sources.length > 0 && (
-                <div className="sources">
-                  <div className="sources-title">📚 参考来源</div>
-                  {msg.sources.map((source, i) => (
-                    <div
-                      key={i}
-                      className={`source-item${source.id ? '' : ' is-static'}`}
-                      onClick={() => source.id && navigate(`/report/${source.id}`)}
-                    >
-                      <span className="source-tag">{formatEdition(source.edition)}</span>
-                      <span className="source-title">{source.title}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
-          </div>
-        ))}
+          )}
 
-        {loading && (
-          <div className="message assistant">
-            <div className="message-avatar">🤖</div>
-            <div className="message-content">
-              <div className="typing">
-                <span></span>
-                <span></span>
-                <span></span>
+          {messages.map((msg, index) => (
+            <div key={index} className={`message ${msg.role}`}>
+              <div className="message-avatar">
+                {msg.role === 'user'
+                  ? (userInitial || <IconUser size={16} />)
+                  : <IconSparkles size={16} />}
+              </div>
+
+              <div className="message-content">
+                <div className="message-role-label">
+                  {msg.role === 'user' ? (user?.displayName || '我') : 'BriefMind AI'}
+                </div>
+
+                <div className="message-bubble">
+                  {msg.role === 'assistant' ? (
+                    <MarketMarkdown>{msg.content}</MarketMarkdown>
+                  ) : (
+                    msg.content.split('\n').map((line, i) => (
+                      <p key={i}>{line || <br />}</p>
+                    ))
+                  )}
+                </div>
+
+                {msg.role === 'assistant' && (
+                  <div className="message-actions">
+                    <button
+                      type="button"
+                      className={`msg-action-btn ${copiedIndex === index ? 'is-copied' : ''}`}
+                      onClick={() => handleCopy(msg.content, index)}
+                    >
+                      {copiedIndex === index ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                      <span>{copiedIndex === index ? '已复制' : '复制回答'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {msg.sources && msg.sources.length > 0 && (
+                  <div className="sources">
+                    <div className="sources-title">
+                      <IconReports size={13} />
+                      <span>引用简报出处 ({msg.sources.length})</span>
+                    </div>
+                    <div className="sources-list">
+                      {msg.sources.map((source, i) => {
+                        const clickable = Boolean(source.lookupCode || source.id)
+                        const openSource = () => {
+                          if (source.lookupCode) {
+                            navigate(`/code-lookup?code=${encodeURIComponent(source.lookupCode)}`)
+                          } else if (source.id) {
+                            navigate(`/report/${source.id}`)
+                          }
+                        }
+                        return (
+                          <div
+                            key={i}
+                            className={`source-item${clickable ? '' : ' is-static'}`}
+                            onClick={openSource}
+                            role={clickable ? 'link' : undefined}
+                            tabIndex={clickable ? 0 : undefined}
+                            onKeyDown={e => {
+                              if (clickable && (e.key === 'Enter' || e.key === ' ')) {
+                                e.preventDefault()
+                                openSource()
+                              }
+                            }}
+                          >
+                            <span className="source-icon">
+                              <EditionSvgIcon edition={source.edition} size={14} />
+                            </span>
+                            <span className="source-tag">{formatEditionLabel(source.edition)}</span>
+                            <span className="source-title">{source.title}</span>
+                            {clickable && (
+                              <span className="source-arrow" aria-hidden="true">
+                                <IconArrowRight size={13} />
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
-          </div>
-        )}
+          ))}
 
-        {error && (
-          <div className="error-message">❌ {error}</div>
-        )}
+          {loading && (
+            <div className="message assistant">
+              <div className="message-avatar"><IconSparkles size={16} /></div>
+              <div className="message-content">
+                <div className="message-role-label">BriefMind AI · 正在检索归档并整理回答...</div>
+                <div className="typing" aria-label="正在生成回答">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+              </div>
+            </div>
+          )}
 
-        <div ref={messagesEndRef} />
-      </div>
+          {error && (
+            <div className="error-message" role="alert">
+              <IconAlertTriangle size={15} />
+              <span>{error}</span>
+            </div>
+          )}
 
-      {/* 输入区域 */}
-      <div className="chat-input-area">
-        <div className="input-wrapper">
-          <textarea
-            ref={inputRef}
-            className="chat-input"
-            placeholder="输入问题..."
-            value={input}
-            onChange={e => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            rows={1}
-            disabled={isDemo || loading}
-          />
-          <button
-            className="send-btn"
-            onClick={() => handleSubmit()}
-            disabled={isDemo || !input.trim() || loading}
-          >
-            {loading ? (
-              <span className="loading-spinner"></span>
-            ) : (
-              '发送'
-            )}
-          </button>
+          <div ref={messagesEndRef} />
         </div>
-        <div className="input-hint">{isDemo ? '公开 Demo 中 AI 对话不可提交' : '按 Enter 发送，Shift + Enter 换行；可接着上一问追问'}</div>
+
+        <div className="chat-input-area">
+          <div className="composer-box">
+            <textarea
+              ref={inputRef}
+              className="chat-input"
+              placeholder={isDemo ? '公开 Demo 只读模式下暂不支持发送提问' : '输入你想了解的科技动态、ETF 估值或订阅简报内容...'}
+              value={input}
+              onChange={e => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              rows={2}
+              disabled={isDemo || loading}
+            />
+            <div className="composer-toolbar">
+              <div className="input-hint">
+                {isDemo ? (
+                  '公开 Demo 中 AI 对话不可提交'
+                ) : (
+                  <>
+                    按 <kbd>Enter</kbd> 发送，<kbd>Shift + Enter</kbd> 换行 · 自动保留最近 6 轮上下文追问
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                className="send-btn"
+                onClick={() => handleSubmit()}
+                disabled={isDemo || !input.trim() || loading}
+              >
+                {loading ? (
+                  <span className="loading-spinner" />
+                ) : (
+                  <>
+                    <span>发送</span>
+                    <IconSend size={14} />
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   )

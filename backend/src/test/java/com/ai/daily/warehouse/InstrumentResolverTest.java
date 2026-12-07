@@ -79,6 +79,9 @@ class InstrumentResolverTest {
         assertThat(resolver.resolve("SH600519").key()).isEqualTo("STOCK:600519");
         assertThat(resolver.resolve("SZ399006").key()).isEqualTo("INDEX:SZ399006");
         assertThat(resolver.resolve("SZ000001").key()).isEqualTo("STOCK:000001");
+        assertThat(resolver.resolve("BJ899050").key()).isEqualTo("INDEX:BJ899050");
+        assertThat(resolver.resolve("BJ899050").market()).isEqualTo("BJ");
+        assertThat(resolver.resolve("899050").key()).isEqualTo("INDEX:BJ899050");
     }
 
     @Test

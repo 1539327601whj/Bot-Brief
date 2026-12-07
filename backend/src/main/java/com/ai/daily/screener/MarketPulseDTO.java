@@ -1,0 +1,279 @@
+package com.ai.daily.screener;
+
+import java.math.BigDecimal;
+import java.util.List;
+
+/**
+ * 「市场观察 · 大盘与 ETF 消息面看板」前后端契约 DTO（ADR-017 / ADR-018）。
+ *
+ * <p>涵盖：
+ * <ol>
+ *   <li>同花顺式大盘全景 + 全球隔夜跨市场风向条；</li>
+ *   <li>各核心与自选 ETF 的三态消息面倾向（利好 / 利空 / 震荡等待）；</li>
+ *   <li>消息面 × 估值分位四象限共振定性；</li>
+ *   <li>跨境 QDII / ETF 实时 IOPV 折溢价率三级风控熔断灯；</li>
+ *   <li>消息硬核度三级分类（L1 真金白银 / L2 规划动态 / L3 观点快讯）与量价真伪成色校验；</li>
+ *   <li>历史信号 T+1 / T+3 / T+5 真实反应回测账本与盘中突发推送哨兵状态。</li>
+ * </ol>
+ */
+public final class MarketPulseDTO {
+
+    private MarketPulseDTO() {
+    }
+
+    public static final String SIGNAL_BULLISH = "BULLISH";
+    public static final String SIGNAL_BEARISH = "BEARISH";
+    public static final String SIGNAL_WAIT = "WAIT";
+
+    public static final String MODE_AI_ENHANCED = "AI_ENHANCED";
+    public static final String MODE_RULE_BASED = "RULE_BASED";
+
+    public static final String TIER_L1 = "L1";
+    public static final String TIER_L2 = "L2";
+    public static final String TIER_L3 = "L3";
+
+    public static final String DISCLAIMER =
+            "消息面倾向（利好 / 利空 / 震荡等待）、估值四象限共振及历史 T+N 统计均基于公开资讯与历史行情计算，"
+                    + "仅供研究参考，不构成投资建议、证券推荐、买卖依据或收益承诺。";
+
+    /** 顶层看板快照。 */
+    public record PulseSnapshot(
+            String generatedAt,
+            String marketDate,
+            String weekdayLabel,
+            String marketStatus,
+            String marketStatusLabel,
+            String analysisMode,
+            boolean fromCache,
+            MarketOverview overview,
+            SignalSummary signalSummary,
+            List<EtfPulseCard> etfs,
+            List<PulseNewsItem> liveFeed,
+            SentinelStatusView sentinelStatus,
+            List<String> degradations,
+            String disclaimer
+    ) {
+        public PulseSnapshot withFromCache(boolean cached) {
+            return new PulseSnapshot(
+                    generatedAt, marketDate, weekdayLabel, marketStatus, marketStatusLabel,
+                    analysisMode, cached, overview, signalSummary, etfs, liveFeed,
+                    sentinelStatus, degradations, disclaimer);
+        }
+
+        public PulseSnapshot withSentinelAndTracks(
+                SentinelStatusView sentinel, List<EtfPulseCard> enrichedEtfs) {
+            return new PulseSnapshot(
+                    generatedAt, marketDate, weekdayLabel, marketStatus, marketStatusLabel,
+                    analysisMode, fromCache, overview, signalSummary, enrichedEtfs, liveFeed,
+                    sentinel, degradations, disclaimer);
+        }
+    }
+
+    /** 顶部大盘概览区（含全球隔夜与跨市场风向条）。 */
+    public record MarketOverview(
+            List<IndexCard> indices,
+            List<GlobalBenchmarkCard> globalBenchmarks,
+            BreadthView breadth,
+            TurnoverView turnover,
+            BigDecimal netInflowYi,
+            StyleCompareView styleCompare,
+            String marketHeadline,
+            List<PulseNewsItem> spotlightNews
+    ) {
+    }
+
+    /** 单张大盘指数点位卡。 */
+    public record IndexCard(
+            String symbol,
+            String code,
+            String name,
+            BigDecimal price,
+            BigDecimal changeAmount,
+            BigDecimal pctChange,
+            BigDecimal amountYi,
+            String quoteTime
+    ) {
+    }
+
+    /** 全球隔夜与跨市场风向指标卡（纳指、标普、恒指、A50期指、纽约黄金、离岸人民币）。 */
+    public record GlobalBenchmarkCard(
+            String symbol,
+            String name,
+            String regionTag,
+            BigDecimal price,
+            BigDecimal pctChange,
+            String quoteTime
+    ) {
+    }
+
+    /** 全市场涨跌家数分布进度条。 */
+    public record BreadthView(
+            Integer upCount,
+            Integer downCount,
+            Integer flatCount,
+            BigDecimal upRatioPct,
+            BigDecimal downRatioPct,
+            String note
+    ) {
+        public boolean available() {
+            return upCount != null && downCount != null && (upCount + downCount) > 0;
+        }
+    }
+
+    /** 两市/三市成交额与较上一交易日放量/缩量对比。 */
+    public record TurnoverView(
+            BigDecimal totalAmountYi,
+            BigDecimal prevAmountYi,
+            BigDecimal changeVsPrevYi,
+            String changeDirection,
+            String changeLabel,
+            boolean intradayEstimated
+    ) {
+    }
+
+    /** 大小盘强弱对比（沪深300 vs 中证1000）。 */
+    public record StyleCompareView(
+            String largeLabel,
+            BigDecimal largePctChange,
+            String smallLabel,
+            BigDecimal smallPctChange,
+            String verdictLabel
+    ) {
+    }
+
+    /** 下方 ETF 倾向分布汇总。 */
+    public record SignalSummary(
+            int totalCount,
+            int bullishCount,
+            int bearishCount,
+            int waitCount
+    ) {
+    }
+
+    /** 单只 ETF 的实时行情 + 消息面倾向 + 估值四象限 + IOPV 溢价风控 + 量价成色 + 历史回测账本。 */
+    public record EtfPulseCard(
+            String code,
+            String symbol,
+            String name,
+            String fullName,
+            String category,
+            String categoryLabel,
+            String assetGroup,
+            boolean custom,
+            boolean qdii,
+            BigDecimal price,
+            BigDecimal changeAmount,
+            BigDecimal pctChange,
+            BigDecimal amountYi,
+            BigDecimal scaleYi,
+            String signal,
+            String signalLabel,
+            int sentimentScore,
+            String headline,
+            String rationale,
+            List<String> catalysts,
+            ValuationQuadrantView quadrant,
+            PremiumRiskView premiumRisk,
+            PriceVolumeVerifyView tapeVerify,
+            SignalTrackRecordView trackRecord,
+            List<PulseNewsItem> news
+    ) {
+        public EtfPulseCard withTrackRecord(SignalTrackRecordView record) {
+            return new EtfPulseCard(
+                    code, symbol, name, fullName, category, categoryLabel, assetGroup,
+                    custom, qdii, price, changeAmount, pctChange, amountYi, scaleYi,
+                    signal, signalLabel, sentimentScore, headline, rationale, catalysts,
+                    quadrant, premiumRisk, tapeVerify, record, news
+            );
+        }
+    }
+
+    /** 功能 1：「消息面 × 估值分位」四象限共振视图。 */
+    public record ValuationQuadrantView(
+            String quadrantCode,
+            String quadrantLabel,
+            String valuationZone,
+            BigDecimal peTtm,
+            BigDecimal pePercentile,
+            String valuationSource,
+            BigDecimal pricePercentile1Y,
+            String actionHint
+    ) {
+    }
+
+    /** 功能 2：ETF 实时 IOPV 参考净值与场内折溢价三级风控灯。 */
+    public record PremiumRiskView(
+            BigDecimal iopv,
+            BigDecimal premiumRatePct,
+            String level,
+            String label,
+            String advice
+    ) {
+    }
+
+    /** 功能 3：当日量价成色校验（识别放量真认 vs 冲高回落一日游兑现）。 */
+    public record PriceVolumeVerifyView(
+            String verifyCode,
+            String verifyLabel,
+            BigDecimal volumeRatio,
+            BigDecimal intradayRetainPct,
+            String detail
+    ) {
+    }
+
+    /** 功能 6：历史「利好 / 利空」T+1 / T+3 / T+5 真实反应回测账本。 */
+    public record SignalTrackRecordView(
+            int totalRecordedDays,
+            SignalBucketStats bullishStats,
+            SignalBucketStats bearishStats,
+            String summaryNote
+    ) {
+    }
+
+    public record SignalBucketStats(
+            String signal,
+            int triggerCount,
+            int settledT1Count,
+            BigDecimal t1PositiveRatePct,
+            BigDecimal t1MedianReturnPct,
+            int settledT3Count,
+            BigDecimal t3MedianReturnPct,
+            int settledT5Count,
+            BigDecimal t5MedianReturnPct
+    ) {
+    }
+
+    /** 功能 5：盘中重磅突发快讯与异动推送哨兵状态。 */
+    public record SentinelStatusView(
+            boolean enabled,
+            int todayTriggeredCount,
+            int dailyLimit,
+            String lastAlertTime,
+            String lastAlertTitle
+    ) {
+    }
+
+    /** 新闻/快讯条目（含硬核度分级 L1/L2/L3 与完整详情正文）。 */
+    public record PulseNewsItem(
+            String id,
+            String title,
+            String content,
+            String publishedAt,
+            String source,
+            String url,
+            List<String> tags,
+            String polarity,
+            String polarityLabel,
+            String tier,
+            String tierLabel,
+            boolean important,
+            String impactNote
+    ) {
+    }
+
+    /** 手动刷新或带自选 ETF 请求体。 */
+    public record RefreshRequest(
+            List<String> codes
+    ) {
+    }
+}

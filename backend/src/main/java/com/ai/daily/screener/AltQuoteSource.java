@@ -129,9 +129,15 @@ public class AltQuoteSource {
     static final int TENCENT_PREV_CLOSE = 4;
     static final int TENCENT_PCT_CHANGE = 32;
     static final int TENCENT_AMOUNT_WAN = 37;
+    static final int TENCENT_TURNOVER_RATE = 38;
+    static final int TENCENT_PE_TTM = 39;
     static final int TENCENT_MARKET_CAP_YI = 45;
-    /** 实测的字段总数。对不上就说明位置会漂，见 {@link #parseTencentQuotes}。 */
+    static final int TENCENT_PB = 46;
+    static final int TENCENT_PREMIUM_PCT = 77;
+    static final int TENCENT_IOPV = 78;
+    /** 实测的字段总数（沪深 88 列，北交所少最末一格空尾为 87 列）。对不上就说明位置会漂，见 {@link #parseTencentQuotes}。 */
     static final int TENCENT_FIELD_COUNT = 88;
+    static final int TENCENT_BJ_FIELD_COUNT = 87;
 
     static final int SINA_NAME = 0;
     static final int SINA_PREV_CLOSE = 2;
@@ -264,6 +270,18 @@ public class AltQuoteSource {
     }
 
     /**
+     * 按显式符号（{@code sh600519} / {@code sz300750} / {@code bj920982}）取腾讯前复权完整 OHLC 日线。
+     */
+    public MarketDataClient.KlineRowsOutcome fetchTencentKlineRowsBySymbol(String symbol, LocalDate end,
+                                                                           int limit) {
+        if (!isSymbol(symbol)) {
+            return MarketDataClient.KlineRowsOutcome.failed(
+                    "腾讯日线符号不是 sh/sz/bj+6 位：" + symbol, PROVIDER_TENCENT);
+        }
+        return tencentKlineRowsOutcome(symbol, end, limit);
+    }
+
+    /**
      * 一次腾讯日线请求的**唯一**出口：URL 拼装、解析、失败映射都只写这一份。
      *
      * <p>限流那条 catch 尤其不能复制——它一旦出现第二份，「被限流翻译成 throttled」这件事
@@ -378,12 +396,33 @@ public class AltQuoteSource {
             BigDecimal price = MarketDataClient.parseDecimal(at(f, TENCENT_PRICE));
             if (price == null || price.signum() <= 0) continue;
 
-            boolean positionsTrustworthy = f.length == TENCENT_FIELD_COUNT;
+            boolean positionsTrustworthy = f.length == TENCENT_FIELD_COUNT
+                    || (symbol.startsWith("bj") && f.length == TENCENT_BJ_FIELD_COUNT);
             if (!positionsTrustworthy) {
                 log.warn("腾讯行情字段数 {} != {}，涨跌幅/成交额/市值的位置不再可信，本轮按缺失处理：{}",
                         f.length, TENCENT_FIELD_COUNT, symbol);
             }
             String code = symbol.substring(2);
+            boolean etfLike = code.startsWith("5") || code.startsWith("1");
+            BigDecimal turnover = positionsTrustworthy
+                    ? positiveOrNull(MarketDataClient.parseDecimal(at(f, TENCENT_TURNOVER_RATE))) : null;
+            // ETF 在腾讯报文中 [39] 为空串、[46] 常回 "0.00" 占位，一律保持 null 不编；个股才解析真实 PE/PB。
+            BigDecimal peTtm = positionsTrustworthy && !etfLike
+                    ? nonZeroOrNull(MarketDataClient.parseDecimal(at(f, TENCENT_PE_TTM))) : null;
+            BigDecimal pb = positionsTrustworthy && !etfLike
+                    ? positiveOrNull(MarketDataClient.parseDecimal(at(f, TENCENT_PB))) : null;
+            BigDecimal iopv = positionsTrustworthy && etfLike
+                    ? positiveOrNull(MarketDataClient.parseDecimal(at(f, TENCENT_IOPV))) : null;
+            BigDecimal premiumRatePct = null;
+            if (positionsTrustworthy && etfLike) {
+                if (iopv != null && iopv.signum() > 0) {
+                    premiumRatePct = price.subtract(iopv)
+                            .multiply(BigDecimal.valueOf(100L))
+                            .divide(iopv, 2, RoundingMode.HALF_UP);
+                } else {
+                    premiumRatePct = MarketDataClient.parseDecimal(at(f, TENCENT_PREMIUM_PCT));
+                }
+            }
             out.put(code, new MarketDataClient.EtfQuote(
                     code,
                     MarketDataClient.str(at(f, TENCENT_NAME)),
@@ -394,8 +433,7 @@ public class AltQuoteSource {
                             ? scaled(at(f, TENCENT_AMOUNT_WAN), WAN) : null,
                     positionsTrustworthy
                             ? scaled(at(f, TENCENT_MARKET_CAP_YI), YI) : null,
-                    // ETF 没有 PE/PB，不编
-                    null, null,
+                    peTtm, pb, turnover, iopv, premiumRatePct,
                     PROVIDER_TENCENT));
         }
     }
@@ -569,7 +607,15 @@ public class AltQuoteSource {
 
     private static boolean isSymbol(String symbol) {
         return symbol != null && symbol.length() == 8
-                && (symbol.startsWith("sh") || symbol.startsWith("sz"));
+                && (symbol.startsWith("sh") || symbol.startsWith("sz") || symbol.startsWith("bj"));
+    }
+
+    private static BigDecimal positiveOrNull(BigDecimal value) {
+        return value != null && value.signum() > 0 ? value : null;
+    }
+
+    private static BigDecimal nonZeroOrNull(BigDecimal value) {
+        return value != null && value.signum() != 0 ? value : null;
     }
 
     /**

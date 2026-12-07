@@ -6,6 +6,7 @@ import com.ai.daily.entity.Report;
 import com.ai.daily.entity.TopicSection;
 import com.ai.daily.security.SecurityUtils;
 import com.ai.daily.service.AiClientService;
+import com.ai.daily.service.ChatMarketFactsRetriever;
 import com.ai.daily.service.ChatPromptBuilder;
 import com.ai.daily.service.ChatReportRanker;
 import com.ai.daily.service.ChatSectionRanker;
@@ -18,8 +19,9 @@ import com.ai.daily.service.ReportWindows;
 import com.ai.daily.service.TopicSectionService;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -32,7 +34,6 @@ import java.util.Map;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ChatServiceImpl implements ChatService {
 
     private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
@@ -44,6 +45,29 @@ public class ChatServiceImpl implements ChatService {
     private final TopicSectionService topicSectionService;
     private final ReportService reportService;
     private final AiClientService aiClientService;
+    private final ChatMarketFactsRetriever marketFactsRetriever;
+
+    public ChatServiceImpl(
+            ReportQueryService reportQueryService,
+            TopicSectionService topicSectionService,
+            ReportService reportService,
+            AiClientService aiClientService) {
+        this(reportQueryService, topicSectionService, reportService, aiClientService, null);
+    }
+
+    @Autowired
+    public ChatServiceImpl(
+            ReportQueryService reportQueryService,
+            TopicSectionService topicSectionService,
+            ReportService reportService,
+            AiClientService aiClientService,
+            @Nullable ChatMarketFactsRetriever marketFactsRetriever) {
+        this.reportQueryService = reportQueryService;
+        this.topicSectionService = topicSectionService;
+        this.reportService = reportService;
+        this.aiClientService = aiClientService;
+        this.marketFactsRetriever = marketFactsRetriever;
+    }
 
     @Override
     public ChatResponseDTO chat(String question, List<ChatMessageDTO> history, Long userId) {
@@ -94,6 +118,21 @@ public class ChatServiceImpl implements ChatService {
         List<String> topics = ReportPersonalizationService.matchingTopics(question);
         List<Passage> passages = new ArrayList<>();
 
+        if (marketFactsRetriever != null && intent != ChatReportRanker.Intent.TECH && SecurityUtils.canReadPublicDigest()) {
+            for (ChatMarketFactsRetriever.FactPassage fact : marketFactsRetriever.retrieve(question)) {
+                passages.add(new Passage(
+                        null,
+                        fact.title(),
+                        "code_lookup",
+                        fact.asOf(),
+                        fact.heading(),
+                        fact.body(),
+                        fact.lookupCode()
+                ));
+                if (passages.size() >= 3) break;
+            }
+        }
+
         if (intent != ChatReportRanker.Intent.MARKET) {
             LocalDate since = LocalDate.now(BEIJING).minusDays(21);
             List<TopicSection> sections = topicSectionService.listRecent(
@@ -126,6 +165,7 @@ public class ChatServiceImpl implements ChatService {
             addReports(unique, pageReports(userId, Report.PERSONAL, start, 15));
         }
         if (intent != ChatReportRanker.Intent.TECH) {
+            addReports(unique, pageReports(userId, "market_watch_pulse", start, 15));
             addReports(unique, pageReports(userId, "market_watch_evening", start, 15));
             addReports(unique, pageReports(userId, "market_watch_morning", start, 5));
         }
@@ -198,7 +238,10 @@ public class ChatServiceImpl implements ChatService {
             item.setTitle(passage.title());
             item.setEdition(passage.edition() == null ? "" : passage.edition());
             item.setCreatedAt(passage.createdAt());
-            String key = passage.reportId() != null ? "r-" + passage.reportId() : "t-" + passage.title();
+            item.setLookupCode(passage.lookupCode());
+            String key = passage.lookupCode() != null
+                    ? "c-" + passage.lookupCode()
+                    : (passage.reportId() != null ? "r-" + passage.reportId() : "t-" + passage.title());
             unique.putIfAbsent(key, item);
             if (unique.size() == 5) break;
         }
@@ -262,7 +305,11 @@ public class ChatServiceImpl implements ChatService {
             String edition,
             String createdAt,
             String heading,
-            String body
+            String body,
+            String lookupCode
     ) {
+        private Passage(Long reportId, String title, String edition, String createdAt, String heading, String body) {
+            this(reportId, title, edition, createdAt, heading, body, null);
+        }
     }
 }

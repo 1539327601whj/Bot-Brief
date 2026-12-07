@@ -1,12 +1,13 @@
 import { useEffect, useRef } from 'react'
 import * as echarts from 'echarts/core'
-import { BarChart, CandlestickChart, LineChart, PieChart, RadarChart } from 'echarts/charts'
+import { BarChart, CandlestickChart, LineChart, PieChart, RadarChart, ScatterChart } from 'echarts/charts'
 import {
   DataZoomComponent,
   GridComponent,
   LegendComponent,
   MarkAreaComponent,
   MarkLineComponent,
+  MarkPointComponent,
   TitleComponent,
   TooltipComponent,
 } from 'echarts/components'
@@ -19,12 +20,14 @@ echarts.use([
   CandlestickChart,
   RadarChart,
   PieChart,
+  ScatterChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,
   DataZoomComponent,
   MarkAreaComponent,
   MarkLineComponent,
+  MarkPointComponent,
   TitleComponent,
   CanvasRenderer,
 ])
@@ -37,6 +40,7 @@ export interface ChartColors {
   accent: string
   accentStrong: string
   accentSoft: string
+  teal: string
   success: string
   warning: string
   danger: string
@@ -65,6 +69,7 @@ export function readChartColors(): ChartColors {
     accent: css('--accent', '#8b9cff'),
     accentStrong: css('--accent-strong', '#a8b2ff'),
     accentSoft: css('--accent-soft', 'rgba(139,156,255,0.14)'),
+    teal: css('--teal', '#00d4aa'),
     success: css('--success', '#3dd68c'),
     warning: css('--warning', '#f5c451'),
     danger: css('--danger', '#ff6b6b'),

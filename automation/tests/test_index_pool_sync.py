@@ -422,6 +422,37 @@ class PriceBackfillTests(unittest.TestCase):
                           Mock(side_effect=RuntimeError("腾讯日线数量不足"))):
             self.assertEqual(sync.sync_pool_prices([fund]), ["510300"])
 
+    def test_pages_second_batch_when_cached_same_source_bars_below_five_year_floor(self):
+        fund = csindex_fund("000300", etf="510300")
+        pushed = {}
+        newest_page = bars(800)  # 2023-01-01 .. 2025-03-10
+        older_start = datetime(2020, 10, 1, tzinfo=timezone(timedelta(hours=8))).date()
+        older_page = [{
+            "date": (older_start + timedelta(days=day)).isoformat(),
+            "open": 3.5, "close": 3.6, "high": 3.7, "low": 3.4,
+            "source": "腾讯前复权日线", "adjustmentType": "QFQ",
+        } for day in range(800)]
+
+        calls = []
+
+        def fake_fetch(etf, end_date=None, limit=800):
+            calls.append(end_date)
+            return older_page if end_date else newest_page
+
+        def fake_push(etf, prices, quote, cached=None):
+            pushed["prices"] = prices
+            return True
+
+        with patch.object(report, "fetch_etf_daily_prices_from_tencent", fake_fetch), \
+                patch.object(report, "fetch_cached_etf_prices", Mock(return_value=[])), \
+                patch.object(report, "push_etf_price_history", fake_push):
+            failures = sync.sync_pool_prices([fund])
+
+        self.assertEqual(failures, [])
+        self.assertEqual(calls, [None, "2022-12-31"])
+        self.assertEqual(len(pushed["prices"]), sync.POOL_PRICE_BARS)
+        self.assertEqual(pushed["prices"][-1]["date"], newest_page[-1]["date"])
+
 
 class NoArchiveTests(unittest.TestCase):
     def test_the_archive_is_never_touched_by_the_pool_sync(self):

@@ -124,6 +124,21 @@ class ChatServiceImplTest {
     }
 
     @Test
+    void marketPulseQuestionLoadsPulseEditionReports() {
+        setPrincipal(1L, "ADMIN", "NORMAL");
+        when(reportQueryService.pageVisible(
+                eq(1L), eq(true), eq(true), any(), eq("market_watch_pulse"),
+                any(), nullable(LocalDateTime.class), nullable(String.class)))
+                .thenReturn(pageOf(report(9, "market_watch_pulse",
+                        "大盘与 ETF 消息面研判日报 · 2026-12-07", "半导体ETF 512480 利好，大盘主力资金净流入 65 亿。")));
+
+        ChatResponseDTO response = service.chat("今天大盘主力资金与半导体ETF消息面怎么看？", List.of(), 1L);
+
+        assertThat(response.getSources()).extracting(ChatResponseDTO.SourceItem::getEdition)
+                .containsExactly("market_watch_pulse");
+    }
+
+    @Test
     void normalUserCannotReadPublicMarketWatchReports() {
         setPrincipal(2L, "USER", "NORMAL");
 

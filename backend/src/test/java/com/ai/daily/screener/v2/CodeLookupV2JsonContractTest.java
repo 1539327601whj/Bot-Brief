@@ -90,6 +90,8 @@ class CodeLookupV2JsonContractTest {
         for (String key : new String[]{"quote", "prices", "valuations", "financials"}) {
             assertThat(json.path("data").has(key)).isTrue();
         }
+        assertThat(json.path("quote").has("iopv")).isTrue();
+        assertThat(json.path("quote").has("premiumRatePct")).isTrue();
     }
 
     @Test

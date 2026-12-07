@@ -34,7 +34,9 @@ from warehouse.sync.events import sync_events
 from warehouse.sync.etf_catalog import sync_etf_catalog
 from warehouse.sync.financials import (
     DEFAULT_ETF_EARNINGS_LIMIT,
+    DEFAULT_STOCK_FUNDAMENTALS_LIMIT,
     sync_etf_constituent_earnings,
+    sync_top_stock_fundamentals,
 )
 from warehouse.sync.index_profile import sync_index_detail
 from warehouse.sync.industry import sync_industry_boards
@@ -57,6 +59,7 @@ BATCH_TASKS = frozenset({
     jobs.TASK_DAILY_ETF_CATALOG,
     jobs.TASK_DAILY_STOCK_CATALOG,
     jobs.TASK_DAILY_ETF_EARNINGS,
+    jobs.TASK_DAILY_STOCK_FUNDAMENTALS,
     jobs.TASK_DAILY_ETF_NEWS,
     jobs.TASK_NEWS_REFRESH,
 })
@@ -109,6 +112,10 @@ def _run_index_profile(clients: Clients, job: dict[str, Any]) -> SyncOutcome:
             index_code=index_code,
             csindex_code=entry.get("csindexCode"),
             danjuan_code=entry.get("danjuanCode"),
+            eastmoney=clients.eastmoney,
+            etf_code=entry.get("etfCode"),
+            category=entry.get("category"),
+            index_name=entry.get("indexName"),
         )
         parts[index_code] = outcome
         if outcome.status != "FAILED":
@@ -166,6 +173,29 @@ def _run_etf_earnings(clients: Clients) -> SyncOutcome:
     )
 
 
+def _stock_fundamentals_limit(config: Config) -> int:
+    raw = (os.environ.get("WAREHOUSE_STOCK_FUNDAMENTALS_LIMIT") or "").strip()
+    if not raw:
+        return max(1, min(int(getattr(config, "stock_fundamentals_limit", DEFAULT_STOCK_FUNDAMENTALS_LIMIT)), 50))
+    try:
+        return max(1, min(int(raw), 50))
+    except ValueError:
+        logger.warning(
+            "WAREHOUSE_STOCK_FUNDAMENTALS_LIMIT=%r 非法，回退默认 %s",
+            raw, DEFAULT_STOCK_FUNDAMENTALS_LIMIT,
+        )
+        return DEFAULT_STOCK_FUNDAMENTALS_LIMIT
+
+
+def _run_stock_fundamentals(clients: Clients) -> SyncOutcome:
+    return sync_top_stock_fundamentals(
+        clients.db,
+        clients.eastmoney,
+        limit=_stock_fundamentals_limit(clients.config),
+        today=now_beijing().date(),
+    )
+
+
 def _run_etf_news(clients: Clients) -> SyncOutcome:
     topics = ("科技ETF", "创业板", "沪深300", "红利ETF", "黄金ETF", "美联储议息")
     parts = {}
@@ -195,11 +225,28 @@ def dispatch(clients: Clients, job: dict[str, Any]) -> SyncOutcome:
         index_code = data.get("index_code")
         if not index_code:
             return SyncOutcome("FAILED", error="INDEX_DETAIL 缺少 index_code")
+        etf_code = data.get("etf_code")
+        category = data.get("category")
+        index_name = data.get("index_name")
+        if not etf_code:
+            try:
+                for item in load_index_pool(clients.config):
+                    if str(item.get("indexCode") or "").upper() == str(index_code).upper():
+                        etf_code = item.get("etfCode")
+                        category = category or item.get("category")
+                        index_name = index_name or item.get("indexName")
+                        break
+            except Exception:  # noqa: BLE001
+                pass
         return sync_index_detail(
             clients.db, clients.csindex, clients.danjuan,
             index_code=index_code,
             csindex_code=data.get("csindex_code"),
             danjuan_code=data.get("danjuan_code"),
+            eastmoney=clients.eastmoney,
+            etf_code=etf_code,
+            category=category,
+            index_name=index_name,
         )
 
     if task == jobs.TASK_DAILY_MARKET_SNAPSHOT:
@@ -219,6 +266,9 @@ def dispatch(clients: Clients, job: dict[str, Any]) -> SyncOutcome:
 
     if task == jobs.TASK_DAILY_ETF_EARNINGS:
         return _run_etf_earnings(clients)
+
+    if task == jobs.TASK_DAILY_STOCK_FUNDAMENTALS:
+        return _run_stock_fundamentals(clients)
 
     if task == jobs.TASK_DAILY_ETF_NEWS:
         return _run_etf_news(clients)
@@ -299,7 +349,7 @@ def _schedule(clients: Clients, now: datetime) -> None:
 
 def _schedule_bucket(config: Config, now: datetime) -> tuple:
     in_batch = now.hour >= config.batch_start_hour
-    in_industry = (now.hour, now.minute) >= (config.industry_start_hour, config.industry_start_minute)
+    in_industry = config.industry_enabled and (now.hour, now.minute) >= (config.industry_start_hour, config.industry_start_minute)
     news_hour = now.hour if config.news_refresh_enabled else -1
     return (now.date(), in_batch, in_industry, news_hour)
 

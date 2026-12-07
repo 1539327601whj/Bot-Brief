@@ -1,0 +1,265 @@
+package com.ai.daily.screener;
+
+import com.ai.daily.screener.MarketPulseDTO.EtfPulseCard;
+import com.ai.daily.screener.MarketPulseDTO.PulseNewsItem;
+import com.ai.daily.screener.MarketPulseDTO.PulseSnapshot;
+import com.ai.daily.screener.MarketPulseRuleEngine.AiEnhancement;
+import com.ai.daily.screener.MarketPulseRuleEngine.AiEtfOpinion;
+import com.ai.daily.screener.MarketPulseRuleEngine.EtfSpec;
+import com.ai.daily.screener.MarketPulseRuleEngine.RawBreadthFlow;
+import com.ai.daily.screener.MarketPulseRuleEngine.RawNews;
+import com.ai.daily.screener.MarketPulseRuleEngine.RawQuote;
+import com.ai.daily.screener.MarketPulseRuleEngine.RawTurnoverHistory;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class MarketPulseRuleEngineTest {
+
+    private static final LocalDateTime CLOSED_NOW = LocalDateTime.of(2026, 12, 7, 16, 15, 0);
+
+    @Test
+    void evaluatesMarketOverviewAndEtfSignalsAccurately() {
+        Map<String, RawQuote> quotes = sampleQuotes();
+        RawBreadthFlow breadth = new RawBreadthFlow(
+                1582, 3925, 148,
+                new BigDecimal("-38424518112"),
+                null
+        );
+        RawTurnoverHistory turnoverHistory = new RawTurnoverHistory(
+                LocalDate.of(2026, 12, 7),
+                new BigDecimal("1574319230000"),
+                LocalDate.of(2026, 12, 4),
+                new BigDecimal("2029319230000")
+        );
+
+        List<RawNews> rawNews = List.of(
+                new RawNews("",
+                        "【A股收评：双创指数震荡走低均跌超2%，市场缩量超4500亿元】A股三大指数今日集体下跌，截至收盘，上证指数跌0.5%，深证成指跌0.95%，创业板指跌2.25%。",
+                        LocalDateTime.of(2026, 12, 7, 15, 1, 0),
+                        "新浪财经 7x24",
+                        "https://finance.sina.cn/7x24/detail-1.html",
+                        List.of("市场", "焦点", "A股")),
+                // 近似重复快讯：应被 3-gram 去重滤除
+                new RawNews("",
+                        "【A股收评：双创指数震荡走低均跌超2% 市场缩量超4500亿元】三大指数集体下跌。",
+                        LocalDateTime.of(2026, 12, 7, 15, 2, 0),
+                        "转载源",
+                        "https://other.example.com/dup.html",
+                        List.of("A股")),
+                new RawNews("",
+                        "【半导体大基金持续支持国产算力芯片突破，晶圆订单超预期大增】国产半导体芯片产业链订单回暖，多家龙头获大单中标，行业景气度持续提振。",
+                        LocalDateTime.of(2026, 12, 7, 14, 20, 0),
+                        "新浪财经 7x24",
+                        "https://finance.sina.cn/7x24/detail-chip.html",
+                        List.of("行业", "焦点")),
+                new RawNews("",
+                        "【创业板权重股遭大幅减持净流出，光伏锂电短期走弱承压】双创板块今日明显走低，部分成长权重资金净流出。",
+                        LocalDateTime.of(2026, 12, 7, 14, 10, 0),
+                        "新浪财经 7x24",
+                        "https://finance.sina.cn/7x24/detail-cyb.html",
+                        List.of("行业")),
+                new RawNews("",
+                        "【央行购金连续推进叠加地缘避险升温，国际金价走高突破关口】全球避险情绪升温，黄金配置需求增长。",
+                        LocalDateTime.of(2026, 12, 7, 13, 30, 0),
+                        "新浪财经 7x24",
+                        "https://finance.sina.cn/7x24/detail-gold.html",
+                        List.of("国际", "焦点"))
+        );
+
+        List<EtfSpec> specs = new ArrayList<>(MarketPulseRuleEngine.DEFAULT_ETFS);
+        specs.add(MarketPulseRuleEngine.buildCustomEtfSpec("512660", "军工ETF国泰", "中证军工"));
+
+        Map<String, List<RawNews>> extra = Map.of(
+                "512660", List.of(new RawNews(
+                        "商业航天与低空经济获批新试点，军工订单加快落地",
+                        "多地推进商业航天与国防军工高端装备配套扶持政策，龙头订单超预期增长。",
+                        LocalDateTime.of(2026, 12, 7, 11, 0, 0),
+                        "证券时报",
+                        "https://finance.eastmoney.com/a/jg1.html",
+                        List.of("军工")
+                ))
+        );
+
+        PulseSnapshot snap = MarketPulseRuleEngine.evaluate(
+                CLOSED_NOW, quotes, breadth, turnoverHistory, rawNews, extra, specs, List.of(), null
+        );
+
+        assertThat(snap.marketStatus()).isEqualTo("CLOSED");
+        assertThat(snap.marketStatusLabel()).isEqualTo("已收盘");
+        assertThat(snap.weekdayLabel()).isEqualTo("星期一");
+        assertThat(snap.analysisMode()).isEqualTo(MarketPulseDTO.MODE_RULE_BASED);
+
+        // 大盘点位、成交额缩量、涨跌家数与大小盘强弱核验
+        assertThat(snap.overview().indices()).hasSize(6);
+        assertThat(snap.overview().indices().get(0).price()).isEqualByComparingTo("3600.62");
+        assertThat(snap.overview().breadth().upCount()).isEqualTo(1582);
+        assertThat(snap.overview().breadth().downCount()).isEqualTo(3925);
+        assertThat(snap.overview().netInflowYi()).isEqualByComparingTo("-384.25");
+        assertThat(snap.overview().turnover().totalAmountYi()).isEqualByComparingTo("15852");
+        assertThat(snap.overview().turnover().changeDirection()).isEqualTo("SHRINK");
+        assertThat(snap.overview().turnover().changeLabel()).contains("缩量 -4550亿");
+        assertThat(snap.overview().styleCompare().verdictLabel()).isEqualTo("小盘股更弱");
+
+        // 快讯去重核验：5 条原始快讯中 1 条近似重复被剔除，剩余 4 条
+        assertThat(snap.liveFeed()).hasSize(4);
+
+        // 半导体 ETF：正向重磅催化 + 盘面红盘 -> BULLISH（利好）
+        EtfPulseCard semi = findCard(snap, "512480");
+        assertThat(semi.signal()).isEqualTo(MarketPulseDTO.SIGNAL_BULLISH);
+        assertThat(semi.signalLabel()).isEqualTo("利好");
+        assertThat(semi.news()).isNotEmpty();
+        assertThat(semi.news().get(0).content()).contains("国产半导体芯片产业链订单回暖");
+
+        // 创业板 ETF：负面消息 + 盘面跌 2.25% -> BEARISH（利空）
+        EtfPulseCard cyb = findCard(snap, "159915");
+        assertThat(cyb.signal()).isEqualTo(MarketPulseDTO.SIGNAL_BEARISH);
+        assertThat(cyb.signalLabel()).isEqualTo("利空");
+
+        // 黄金 ETF：避险与央行购金专属极性 -> BULLISH（利好）
+        EtfPulseCard gold = findCard(snap, "518880");
+        assertThat(gold.signal()).isEqualTo(MarketPulseDTO.SIGNAL_BULLISH);
+
+        // 自定义自选军工 ETF：补充源匹配 + 正向消息 -> BULLISH（利好）且标记 custom=true
+        EtfPulseCard defense = findCard(snap, "512660");
+        assertThat(defense.custom()).isTrue();
+        assertThat(defense.signal()).isEqualTo(MarketPulseDTO.SIGNAL_BULLISH);
+        assertThat(defense.news()).hasSize(1);
+    }
+
+    @Test
+    void positiveNewsWithSharpPriceDropDowngradesToWait() {
+        Map<String, RawQuote> quotes = Map.of(
+                "sh512480", new RawQuote("sh512480", "512480", "半导体ETF",
+                        new BigDecimal("0.950"), new BigDecimal("0.980"),
+                        new BigDecimal("-0.030"), new BigDecimal("-3.06"),
+                        new BigDecimal("1800000000"), new BigDecimal("22000000000"),
+                        CLOSED_NOW, "tencent")
+        );
+        List<RawNews> rawNews = List.of(
+                new RawNews("",
+                        "【半导体行业获扶持补贴利好，订单超预期增长】芯片国产替代加快推进。",
+                        CLOSED_NOW.minusHours(1),
+                        "新浪财经 7x24",
+                        "https://finance.sina.cn/7x24/chip2.html",
+                        List.of("行业", "焦点"))
+        );
+
+        PulseSnapshot snap = MarketPulseRuleEngine.evaluate(
+                CLOSED_NOW, quotes, null, null, rawNews, Map.of(),
+                List.of(MarketPulseRuleEngine.DEFAULT_ETFS.get(4)), List.of(), null
+        );
+        EtfPulseCard semi = findCard(snap, "512480");
+        assertThat(semi.signal()).isEqualTo(MarketPulseDTO.SIGNAL_WAIT);
+        assertThat(semi.signalLabel()).isEqualTo("震荡等待");
+        assertThat(semi.rationale()).contains("盘面下跌");
+    }
+
+    @Test
+    void rejectsAiOpinionContainingBannedTargetPriceOrPromiseWords() {
+        Map<String, RawQuote> quotes = sampleQuotes();
+        List<RawNews> rawNews = List.of(
+                new RawNews("", "【沪深300核心资产企稳】A股窄幅波动。",
+                        CLOSED_NOW.minusHours(1), "新浪财经 7x24", "https://example.com/1", List.of("A股"))
+        );
+
+        AiEnhancement badAi = new AiEnhancement(
+                "明日必涨，建议满仓抄底，目标价4000点",
+                Map.of(
+                        "510300", new AiEtfOpinion("BULLISH", "满仓必涨", "目标价5.50元稳赚不赔", List.of("抄底")),
+                        "512480", new AiEtfOpinion("WAIT", "多空均衡观察量能", "芯片端消息温和，结合盘面窄幅震荡，建议耐心观察后续成交配合。", List.of("芯片订单"))
+                )
+        );
+
+        PulseSnapshot snap = MarketPulseRuleEngine.evaluate(
+                CLOSED_NOW, quotes, null, null, rawNews, Map.of(),
+                List.of(MarketPulseRuleEngine.DEFAULT_ETFS.get(0), MarketPulseRuleEngine.DEFAULT_ETFS.get(4)),
+                List.of(), badAi
+        );
+
+        // 含违规词的大盘主线与 510300 解读被拦截回退，合规的 512480 解读正常采纳
+        assertThat(snap.overview().marketHeadline()).doesNotContain("必涨").doesNotContain("目标价");
+        EtfPulseCard csi300 = findCard(snap, "510300");
+        assertThat(csi300.rationale()).doesNotContain("目标价").doesNotContain("稳赚");
+
+        EtfPulseCard semi = findCard(snap, "512480");
+        assertThat(semi.signal()).isEqualTo(MarketPulseDTO.SIGNAL_WAIT);
+        assertThat(semi.headline()).isEqualTo("多空均衡观察量能");
+        assertThat(snap.analysisMode()).isEqualTo(MarketPulseDTO.MODE_AI_ENHANCED);
+    }
+
+    @Test
+    void intradayTurnoverUsesElapsedTradingMinutesProportionally() {
+        LocalDateTime morningTrading = LocalDateTime.of(2026, 12, 7, 10, 30, 0); // 开盘 60 分钟 = 全天 1/4
+        Map<String, RawQuote> quotes = Map.of(
+                "sh000001", new RawQuote("sh000001", "000001", "上证指数",
+                        new BigDecimal("3610.00"), new BigDecimal("3600.00"),
+                        new BigDecimal("10.00"), new BigDecimal("0.28"),
+                        new BigDecimal("300000000000"), null, morningTrading, "tencent"),
+                "sz399001", new RawQuote("sz399001", "399001", "深证成指",
+                        new BigDecimal("10650.00"), new BigDecimal("10600.00"),
+                        new BigDecimal("50.00"), new BigDecimal("0.47"),
+                        new BigDecimal("350000000000"), null, morningTrading, "tencent")
+        );
+        // 上一交易日全天 20000 亿 -> 开盘 60 分钟同口径基准为 5000 亿；当前 6500 亿 -> 较上日同期放量 +1500亿
+        RawTurnoverHistory history = new RawTurnoverHistory(
+                LocalDate.of(2026, 12, 7), new BigDecimal("650000000000"),
+                LocalDate.of(2026, 12, 4), new BigDecimal("2000000000000")
+        );
+
+        PulseSnapshot snap = MarketPulseRuleEngine.evaluate(
+                morningTrading, quotes, null, history, List.of(), Map.of(),
+                List.of(MarketPulseRuleEngine.DEFAULT_ETFS.get(0)), List.of(), null
+        );
+        assertThat(snap.marketStatus()).isEqualTo("TRADING");
+        assertThat(snap.overview().turnover().intradayEstimated()).isTrue();
+        assertThat(snap.overview().turnover().changeDirection()).isEqualTo("EXPAND");
+        assertThat(snap.overview().turnover().changeLabel()).contains("较上日同期放量 +1500亿");
+    }
+
+    private static EtfPulseCard findCard(PulseSnapshot snap, String code) {
+        return snap.etfs().stream()
+                .filter(c -> code.equals(c.code()))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private static Map<String, RawQuote> sampleQuotes() {
+        Map<String, RawQuote> m = new LinkedHashMap<>();
+        m.put("sh000001", quote("sh000001", "000001", "上证指数", "3600.62", "-18.07", "-0.50", "733220670000", null));
+        m.put("sz399001", quote("sz399001", "399001", "深证成指", "10599.24", "-101.82", "-0.95", "841098560000", null));
+        m.put("sz399006", quote("sz399006", "399006", "创业板指", "2301.07", "-53.02", "-2.25", "382000360000", null));
+        m.put("sh000688", quote("sh000688", "000688", "科创50", "1328.37", "-32.71", "-2.40", "102107570000", null));
+        m.put("sh000300", quote("sh000300", "000300", "沪深300", "3994.11", "-11.68", "-0.29", "426995040000", null));
+        m.put("sh000852", quote("sh000852", "000852", "中证1000", "5980.25", "-89.75", "-1.48", "299824570000", null));
+        m.put("bj899050", quote("bj899050", "899050", "北证50", "795.82", "-33.30", "-4.02", "10920920000", null));
+
+        m.put("sh510300", quote("sh510300", "510300", "沪深300ETF", "4.012", "-0.012", "-0.30", "4500000000", "280000000000"));
+        m.put("sz159915", quote("sz159915", "159915", "创业板ETF", "2.185", "-0.050", "-2.24", "3200000000", "85000000000"));
+        m.put("sh512480", quote("sh512480", "512480", "半导体ETF", "1.028", "0.016", "1.58", "2600000000", "24500000000"));
+        m.put("sh518880", quote("sh518880", "518880", "黄金ETF", "6.125", "0.068", "1.12", "1900000000", "31000000000"));
+        m.put("sh512660", quote("sh512660", "512660", "军工ETF", "1.105", "0.019", "1.75", "980000000", "11200000000"));
+        return m;
+    }
+
+    private static RawQuote quote(String symbol, String code, String name,
+                                  String price, String change, String pct,
+                                  String amountYuan, String capYuan) {
+        BigDecimal p = new BigDecimal(price);
+        BigDecimal c = new BigDecimal(change);
+        return new RawQuote(
+                symbol, code, name, p, p.subtract(c), c, new BigDecimal(pct),
+                amountYuan == null ? null : new BigDecimal(amountYuan),
+                capYuan == null ? null : new BigDecimal(capYuan),
+                CLOSED_NOW, "tencent"
+        );
+    }
+}

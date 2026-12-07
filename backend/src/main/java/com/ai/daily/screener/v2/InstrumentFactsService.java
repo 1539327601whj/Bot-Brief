@@ -59,10 +59,13 @@ public class InstrumentFactsService {
     static final String RULES_VERSION = com.ai.daily.screener.v2.analysis.InvestmentAnalysisService.RULES_VERSION;
 
     private static final int PRICE_BARS = 2600;
-    private static final int FINANCIAL_REPORTS = 8;
+    /** 读取最近 24 期（约 6 年）财报，保证覆盖最新一期季报及往前至少 3–5 年的 12 月年报基准以计算 3 年 CAGR。 */
+    private static final int FINANCIAL_REPORTS = 24;
     private static final int MONEYFLOW_ROWS = 30;
     private static final int EVENT_ROWS = 50;
     private static final int MIN_VALUATION_POINTS = 500;
+    /** 5 年年化至少需要 1000 根（1250×80%）；成立满 4 年而本地少于 1250 根时触发一次腾讯多页长历史补齐。 */
+    private static final int MIN_FIVE_YEAR_ETF_BARS = 1250;
 
     private final InstrumentResolver resolver;
     private final OnDemandSyncService onDemandSyncService;
@@ -119,10 +122,13 @@ public class InstrumentFactsService {
             int staleGap = best.isEmpty() ? Integer.MAX_VALUE
                     : OnDemandSyncService.tradingDaysBetween(lastDate(best), today);
 
-            // 池外 ETF 没有预取，东财又被限流时两路都空。这里现取腾讯日线并写回
-            // etf_price_history。**只在历史不足或已陈旧时补**：否则每个用户点一下，
+            // 池外 ETF 没有预取，池内旧预取若只有 800 根也不够算 5/10 年指标。这里现取腾讯日线并写回
+            // etf_price_history。**只在历史不足（且非刚成立不足 4 年的新基金）或已陈旧时补**：否则每个用户点一下，
             // 都会为了「今天多了一根」重翻四页。
-            boolean fullHistory = best.size() < 500;   // 池内预取只有 260 根 → 翻满十年
+            LocalDate inception = fundProfile.data() == null ? null : fundProfile.data().inceptionDate();
+            boolean establishedForFiveYear = inception == null || !inception.isAfter(today.minusYears(4));
+            boolean fullHistory = best.size() < 500
+                    || (establishedForFiveYear && best.size() < MIN_FIVE_YEAR_ETF_BARS);
             boolean liveFetched = false;
             if (fullHistory || staleGap > 5) {
                 List<WarehouseRows.PriceBar> live =
@@ -323,7 +329,10 @@ public class InstrumentFactsService {
         LocalDate listDate = row != null && row.listDate() != null ? row.listDate() : report.listDate();
         String status = row == null || row.status() == null ? "ACTIVE" : row.status();
 
-        if (stored.isEmpty() || name != null && (row.name() == null || row.name().isBlank())) {
+        boolean newlyMatchedTracking = stored.isPresent()
+                && (row.trackingIndexCode() == null || row.trackingIndexCode().isBlank())
+                && trackingIndex != null;
+        if (stored.isEmpty() || name != null && (row.name() == null || row.name().isBlank()) || newlyMatchedTracking) {
             // 只补身份，不覆盖已有值：COALESCE 在 SQL 里守着，这里给全量快照即可。
             repository.upsertInstrument(new WarehouseRows.Instrument(instrument.key(),
                     instrument.assetType(), instrument.market(), instrument.rawCode(), name,
@@ -338,18 +347,100 @@ public class InstrumentFactsService {
         return new WareHousIdentity(identity, indexCode);
     }
 
-    private String matchTrackingTarget(String target) {
+    private static final Map<String, String> TRACKING_ALIAS_TO_INDEX = Map.ofEntries(
+            Map.entry("纳斯达克100", "NDX"),
+            Map.entry("NASDAQ-100", "NDX"),
+            Map.entry("NASDAQ100", "NDX"),
+            Map.entry("纳指100", "NDX"),
+            Map.entry("标准普尔500", "SP500"),
+            Map.entry("标普500", "SP500"),
+            Map.entry("德国DAX30", "GDAXI"),
+            Map.entry("DAX", "GDAXI"),
+            Map.entry("科创板50", "SH000688"),
+            Map.entry("科创50", "SH000688"),
+            Map.entry("科创板100", "SH000698"),
+            Map.entry("科创100", "SH000698"),
+            Map.entry("科创创业50", "CSI931643"),
+            Map.entry("双创50", "CSI931643"),
+            Map.entry("恒生中国企业", "HKHSCEI"),
+            Map.entry("恒生国企", "HKHSCEI"),
+            Map.entry("恒生港股通新经济", "HKHSSCNE"),
+            Map.entry("恒生中国25", "HSFML25"),
+            Map.entry("中国互联网50", "CSIH30533"),
+            Map.entry("海外中国互联网50", "CSIH30533"),
+            Map.entry("中概互联网50", "CSIH30533"),
+            Map.entry("半导体产品与设备", "CSIH30184"),
+            Map.entry("证券公司", "SZ399975"),
+            Map.entry("可选消费", "SH000989"),
+            Map.entry("信息技术", "SH000993"),
+            Map.entry("原材料", "SH000987"),
+            Map.entry("800金融地产", "SH000934"),
+            Map.entry("央视财经50", "SZ399550"),
+            Map.entry("500行业中性低波动", "CSI930782"),
+            Map.entry("500低波动", "CSI930782"),
+            Map.entry("沪深300红利", "SH000821"),
+            Map.entry("沪深300价值", "SH000919"),
+            Map.entry("锐联基本面50", "SH000925"),
+            Map.entry("基本面50", "SH000925"),
+            Map.entry("人工智能", "CSI930713"),
+            Map.entry("新能源汽车", "CSI930997"),
+            Map.entry("新能源车", "CSI930997"),
+            Map.entry("5G通信", "CSI931079"),
+            Map.entry("动漫游戏", "CSI930901"),
+            Map.entry("红利低波动", "CSIH30269"),
+            Map.entry("红利低波", "CSIH30269"),
+            Map.entry("MSCI中国A股人民币", "CSI716567")
+    );
+
+    String matchTrackingTarget(String target) {
         if (target == null || target.isBlank()) return null;
         String key = trackingName(target);
-        List<String> matches = indexFundPool.funds().stream()
+        if (key.isEmpty()) return null;
+        List<String> exact = indexFundPool.funds().stream()
                 .filter(fund -> key.equals(trackingName(fund.tracking()))
                         || key.equals(trackingName(fund.indexName())))
                 .map(IndexFundPool.Fund::indexCode).distinct().toList();
-        return matches.size() == 1 ? matches.get(0) : null;
+        if (exact.size() == 1) {
+            return exact.get(0);
+        }
+
+        // 国证 / 中华交易服务 等非中证同主题指数与池内中证指数并非同一编制口径，绝不混同冒充。
+        String trimmed = target.replaceAll("\\s+", "");
+        if (trimmed.startsWith("国证") || trimmed.startsWith("中华交易服务")) {
+            return null;
+        }
+
+        String canonical = canonicalTrackingKey(target);
+        if (canonical.isEmpty()) return null;
+
+        String aliased = TRACKING_ALIAS_TO_INDEX.get(canonical);
+        if (aliased != null && indexFundPool.byIndexCode(aliased) != null) {
+            return aliased;
+        }
+
+        List<String> canonicalMatches = indexFundPool.funds().stream()
+                .filter(fund -> canonical.equals(canonicalTrackingKey(fund.tracking()))
+                        || canonical.equals(canonicalTrackingKey(fund.indexName())))
+                .map(IndexFundPool.Fund::indexCode).distinct().toList();
+        return canonicalMatches.size() == 1 ? canonicalMatches.get(0) : null;
     }
 
     private static String trackingName(String value) {
-        return value == null ? "" : value.replaceAll("\\s+", "").replaceFirst("指数$", "");
+        return value == null ? "" : value.replaceAll("\\s+", "")
+                .replaceAll("[（(](?:价格|净收益|全收益|港元|人民币|美元|HKD|CNY|USD)[)）]$", "")
+                .replaceFirst("指数$", "")
+                .replaceAll("[（(](?:价格|净收益|全收益|港元|人民币|美元|HKD|CNY|USD)[)）]$", "");
+    }
+
+    private static String canonicalTrackingKey(String value) {
+        if (value == null) return "";
+        String s = trackingName(value)
+                .replaceAll("[（(][^）)]*[）)]", "")
+                .toUpperCase(java.util.Locale.ROOT);
+        s = s.replaceFirst("^(?:中证全指|中证|上证|深证)", "");
+        s = s.replaceAll("(?:成份|成分|主题|产业|行业|指数|指)$", "");
+        s = s.replaceAll("(?:成份|成分|主题)$", "");
+        return s;
     }
 
     private static List<WarehouseRows.PriceBar> preferVolumePrices(List<WarehouseRows.PriceBar> volume,

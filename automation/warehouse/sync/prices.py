@@ -18,7 +18,7 @@ from typing import Sequence
 
 from ..db import WarehouseDb
 from ..normalize import now_beijing
-from ..rate_limit import RateLimited, SourceError, SourceUnavailable
+from ..rate_limit import RateLimited, SourceCooling, SourceError, SourceUnavailable
 from ..sources.eastmoney import SOURCE_KLINE as EM_KLINE, EastmoneyClient
 from ..sources.tencent import SOURCE_KLINE as TX_KLINE, TencentClient
 from . import SyncOutcome
@@ -103,14 +103,14 @@ def sync_price_series(
             TX_KLINE,
         )
 
-    # 新序列：东财优先。
+    # 新序列：东财优先；若东财 push2his 不可用或已处于网络冷却中，尚未锁源的新标的平滑切腾讯前复权。
     try:
         rows = eastmoney.fetch_kline(asset_type, raw_code, market, limit=limit, adj_type=adj_type)
     except RateLimited:
-        # 不降级，交给任务层写冷却后重排。
+        # 显式 429 不降级，交给任务层写冷却后重排。
         raise
-    except (SourceUnavailable, SourceError) as exc:
-        logger.info("东财日线不可用，尝试腾讯兜底 %s: %s", instrument_code, exc)
+    except (SourceCooling, SourceUnavailable, SourceError) as exc:
+        logger.info("东财日线不可用或冷却中，尝试腾讯兜底 %s: %s", instrument_code, exc)
         rows = []
     if rows:
         return write(rows, EM_KLINE)

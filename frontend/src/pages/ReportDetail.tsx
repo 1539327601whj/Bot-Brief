@@ -4,6 +4,7 @@ import { ConfigProvider, Pagination } from 'antd'
 import type { PaginationProps } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import MarketMarkdown from '../components/MarketMarkdown'
+import ReportEtfAnchors from '../components/ReportEtfAnchors'
 import api from '../utils/api'
 import { goBackOr } from '../utils/navigation'
 import { getReportEditionInfo, reportSlotStamp } from '../utils/reportEdition'
@@ -155,6 +156,12 @@ export default function ReportDetail() {
           <div className="article-content">
             <MarketMarkdown>{stripLeadTitleQuote(report.content || '')}</MarketMarkdown>
           </div>
+
+          <ReportEtfAnchors
+            edition={report.edition}
+            title={report.title}
+            content={report.content || report.summary || ''}
+          />
 
           {pagerAvailable && (
             <div className="report-pager">

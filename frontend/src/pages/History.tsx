@@ -10,6 +10,21 @@ import { getReportEditionInfo, reportSlotStamp } from '../utils/reportEdition'
 import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../context/ThemeContext'
 import { getAntdTheme } from '../theme/antdTheme'
+import {
+  EditionSvgIcon,
+  IconAlertTriangle,
+  IconArrowRight,
+  IconBarChart,
+  IconCalendar,
+  IconChannels,
+  IconClock,
+  IconClose,
+  IconContentGrowth,
+  IconEveningMoon,
+  IconReports,
+  IconSparkles,
+  IconSunrise,
+} from '../components/Icons'
 import './History.css'
 
 const { RangePicker } = DatePicker
@@ -31,6 +46,31 @@ interface PageData {
   pages: number
   current: number
   size: number
+}
+
+function editionToneClass(edition: string) {
+  if (edition === 'morning') return 'tone-amber'
+  if (edition === 'evening') return 'tone-violet'
+  if (edition === 'personal') return 'tone-indigo'
+  if (edition.startsWith('market_watch') || edition.startsWith('etf_')) return 'tone-teal'
+  return 'tone-neutral'
+}
+
+function HistoryListSkeleton() {
+  return (
+    <div className="reports-list" role="status" aria-label="正在加载简报列表">
+      {[0, 1, 2, 3].map(idx => (
+        <div key={idx} className="history-skeleton-card">
+          <div className="ui-skeleton" style={{ width: 46, height: 46, borderRadius: 13, flexShrink: 0 }} />
+          <div className="history-skeleton-body">
+            <div className="ui-skeleton" style={{ width: 140, height: 14 }} />
+            <div className="ui-skeleton" style={{ width: '62%', height: 20 }} />
+            <div className="ui-skeleton" style={{ width: '90%', height: 14 }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
 }
 
 export default function History() {
@@ -175,22 +215,45 @@ export default function History() {
 
   const renderReportCard = (report: Report) => {
     const editionInfo = getReportEditionInfo(report.edition, report.displayTime, report.title)
+    const toneCls = editionToneClass(report.edition)
     return (
-      <div key={report.id} className="report-card" onClick={() => navigate(`/report/${report.id}`)}>
-        <div className="report-icon">{editionInfo.icon}</div>
+      <div
+        key={report.id}
+        className="report-card"
+        onClick={() => navigate(`/report/${report.id}`)}
+        role="link"
+        tabIndex={0}
+        onKeyDown={e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            navigate(`/report/${report.id}`)
+          }
+        }}
+      >
+        <div className={`report-icon ${toneCls}`}>
+          <EditionSvgIcon edition={report.edition} size={21} />
+        </div>
         <div className="report-content">
           <div className="report-meta">
-            <span className="report-category">{editionInfo.label}</span>
+            <span className={`report-category ${toneCls}`}>{editionInfo.label}</span>
             <span className="report-version">{editionInfo.version}</span>
           </div>
           <h3 className="report-title">{report.title}</h3>
           <p className="report-summary">{report.summary}</p>
           <div className="report-footer">
-            <span className="report-date">{reportSlotStamp(report, 'YYYY-MM-DD')}</span>
-            <span className="report-time">{reportSlotStamp(report, 'HH:mm')}</span>
+            <span className="report-date tabular-nums">
+              <IconCalendar size={12} />
+              <span>{reportSlotStamp(report, 'YYYY-MM-DD')}</span>
+            </span>
+            <span className="report-time tabular-nums">
+              <IconClock size={12} />
+              <span>{reportSlotStamp(report, 'HH:mm')}</span>
+            </span>
           </div>
         </div>
-        <div className="report-arrow">→</div>
+        <div className="report-arrow" aria-hidden="true">
+          <IconArrowRight size={17} />
+        </div>
       </div>
     )
   }
@@ -210,13 +273,20 @@ export default function History() {
       <div className="history-page">
         <div className="history-header">
           <div className="header-info">
-            <h2>📋 历史简报</h2>
-            <p className="header-desc">{isDemo ? '查看和筛选已生成的 AI 简报与市场观察' : isAdmin ? '未筛选时上面是公共日报，下面是你的个人简报。也可以用标签单独查看。' : '我的简报只显示你勾选过的主题'}</p>
+            <span className="history-kicker">ARCHIVE · 简报归档检索库</span>
+            <h2>历史简报</h2>
+            <p className="header-desc">
+              {isDemo
+                ? '浏览与筛选已生成的 AI 科技简报、大盘消息面与 ETF 行情归档'
+                : isAdmin
+                ? '未按版次筛选时上方展示全站公共日报，下方独立展示你的个人定制简报；支持日期区间与全文检索。'
+                : '按版次、日期与关键词检索为你生成的历史关注简报'}
+            </p>
           </div>
           <div className="header-stats">
             <div className="stat-badge">
               <span className="stat-number">{total}</span>
-              <span className="stat-label">{hasFilter ? '筛选结果' : '总计'}</span>
+              <span className="stat-label">{hasFilter ? '匹配简报' : '归档总计'}</span>
             </div>
           </div>
         </div>
@@ -224,99 +294,147 @@ export default function History() {
         <div className="history-toolbar">
           <div className="history-filter-group">
             <button
+              type="button"
               className={`history-chip ${edition === '' ? 'active' : ''}`}
               onClick={() => changeEdition('')}
-            >全部</button>
+            >
+              <span>全部版次</span>
+            </button>
             {canSeePublicDigest && (
               <>
                 <button
+                  type="button"
                   className={`history-chip ${edition === 'morning' ? 'active' : ''}`}
                   onClick={() => changeEdition('morning')}
-                >🌅 AI 早报</button>
+                >
+                  <IconSunrise size={14} />
+                  <span>AI 早报</span>
+                </button>
                 <button
+                  type="button"
                   className={`history-chip ${edition === 'evening' ? 'active' : ''}`}
                   onClick={() => changeEdition('evening')}
-                >🌙 AI 晚报</button>
+                >
+                  <IconEveningMoon size={14} />
+                  <span>AI 晚报</span>
+                </button>
               </>
             )}
             {!isDemo && (
               <button
+                type="button"
                 className={`history-chip ${edition === 'personal' ? 'active' : ''}`}
                 onClick={() => changeEdition('personal')}
-              >✨ 我的简报</button>
+              >
+                <IconSparkles size={14} />
+                <span>我的简报</span>
+              </button>
             )}
             {canSeePublicDigest && (
               <>
                 <button
+                  type="button"
+                  className={`history-chip ${edition === 'market_watch_pulse' ? 'active' : ''}`}
+                  onClick={() => changeEdition('market_watch_pulse')}
+                >
+                  <IconChannels size={14} />
+                  <span>消息面日报</span>
+                </button>
+                <button
+                  type="button"
                   className={`history-chip ${edition === 'market_watch_morning' ? 'active' : ''}`}
                   onClick={() => changeEdition('market_watch_morning')}
-                >📈 市场观察·早间</button>
+                >
+                  <IconContentGrowth size={14} />
+                  <span>市场观察·早间</span>
+                </button>
                 <button
+                  type="button"
                   className={`history-chip ${edition === 'market_watch_evening' ? 'active' : ''}`}
                   onClick={() => changeEdition('market_watch_evening')}
-                >📊 市场观察·晚间</button>
+                >
+                  <IconBarChart size={14} />
+                  <span>市场观察·晚间</span>
+                </button>
               </>
             )}
           </div>
 
-          <RangePicker
-            value={range as any}
-            onChange={(v) => changeRange(v as [Dayjs | null, Dayjs | null] | null)}
-            placeholder={['开始日期', '结束日期']}
-            allowClear
-            className="history-range"
-          />
+          <div className="history-toolbar-inputs">
+            <RangePicker
+              value={range as any}
+              onChange={(v) => changeRange(v as [Dayjs | null, Dayjs | null] | null)}
+              placeholder={['开始日期', '结束日期']}
+              allowClear
+              className="history-range"
+            />
 
-          <Input.Search
-            value={keyword}
-            onChange={(e) => changeKeyword(e.target.value)}
-            placeholder="搜索标题或摘要"
-            allowClear
-            className="history-search"
-          />
+            <Input.Search
+              value={keyword}
+              onChange={(e) => changeKeyword(e.target.value)}
+              placeholder="搜索简报标题或摘要关键词..."
+              allowClear
+              className="history-search"
+            />
 
-          {hasFilter && (
-            <button className="history-reset" onClick={resetFilters}>清空</button>
-          )}
+            {hasFilter && (
+              <button type="button" className="history-reset" onClick={resetFilters}>
+                <IconClose size={13} />
+                <span>重置筛选</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {loading ? (
-          <div className="loading-spinner">
-            <div className="spinner"></div>
-            <p>加载中...</p>
-          </div>
+          <HistoryListSkeleton />
         ) : error ? (
           <div className="history-error">
+            <span className="state-icon-box danger"><IconAlertTriangle size={22} /></span>
             <p>{error}</p>
             <button type="button" onClick={() => setRetryKey(value => value + 1)}>重新加载</button>
           </div>
         ) : reports.length === 0 ? (
           <div className="empty-state">
-            <p>{hasFilter ? '当前条件下暂无匹配的简报' : (isDemo ? '暂无历史简报' : isAdmin ? '暂无公共简报或你的简报' : '暂无属于你的简报，请先勾选兴趣并等到生成时刻')}</p>
-            {!hasFilter && !isDemo && (
-              <Link to="/subscription" className="history-empty-link">去订阅管理勾选兴趣</Link>
-            )}
+            <span className="state-icon-box"><IconReports size={24} /></span>
+            <h3>{hasFilter ? '未找到匹配的简报记录' : '暂无历史归档简报'}</h3>
+            <p>
+              {hasFilter
+                ? '可尝试放宽日期范围、切换版次或清空搜索关键词'
+                : (isDemo ? '当前演示空间暂无历史简报' : isAdmin ? '暂无公共简报或个人简报入库' : '请先前往订阅管理勾选关注主题，到预定时刻后将自动生成归档')}
+            </p>
+            {hasFilter ? (
+              <button type="button" className="history-empty-link" onClick={resetFilters}>清空筛选条件</button>
+            ) : !isDemo ? (
+              <Link to="/subscription" className="history-empty-link">去订阅管理勾选兴趣 →</Link>
+            ) : null}
           </div>
         ) : (
           <>
             {isAdmin && !edition ? (
               <>
                 <div className="history-group">
-                  <h3>公共日报</h3>
+                  <div className="history-group-head">
+                    <h3>公共日报</h3>
+                    <span className="history-group-tag">全站可见</span>
+                  </div>
                   <div className="reports-list">
                     {reports.filter(report => report.edition !== 'personal').map(renderReportCard)}
                   </div>
                   {reports.every(report => report.edition === 'personal') && (
-                    <div className="empty-state"><p>当前页没有公共日报</p></div>
+                    <div className="empty-state compact"><p>当前分页下没有公共日报记录</p></div>
                   )}
                 </div>
                 <div className="history-group personal">
-                  <h3>我的个人简报</h3>
+                  <div className="history-group-head">
+                    <h3>我的个人简报</h3>
+                    <span className="history-group-tag teal">仅自己可见</span>
+                  </div>
                   <div className="reports-list">
                     {reports.filter(report => report.edition === 'personal').map(renderReportCard)}
                   </div>
                   {reports.every(report => report.edition !== 'personal') && (
-                    <div className="empty-state"><p>当前页没有个人简报</p></div>
+                    <div className="empty-state compact"><p>当前分页下没有个人简报记录</p></div>
                   )}
                 </div>
               </>

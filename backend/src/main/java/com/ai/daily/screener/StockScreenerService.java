@@ -73,7 +73,7 @@ public class StockScreenerService {
      * 与 3 年回撤修复所需的历史深度，并留足春节等长假余量（ADR-015）。取不到更早的不会报错，
      * 只是长期指标按覆盖率门槛留空。
      */
-    static final int DB_LOOKBACK_DAYS = 2000;
+    static final int DB_LOOKBACK_DAYS = 2150;
 
     static final String DISCLAIMER =
             "本页仅为公开行情数据的规则化筛选结果，是待核实的观察清单，"
@@ -101,6 +101,14 @@ public class StockScreenerService {
      */
     @Value("${screener.prefetch.max-stale-days:14}")
     private int prefetchMaxStaleDays = 14;
+
+    /** 短名单个股在东财日线不可用时，最多向腾讯前复权日线兜底拉取多少只（置 0 可一键关闭）。 */
+    @Value("${screener.stock-kline-max-live-fetches:60}")
+    private int stockKlineMaxLiveFetches = 60;
+
+    /** 最终入选但尚未入仓的个股，单次筛选最多按需补齐多少只的多期财报与同源估值历史（置 0 可关闭）。 */
+    @Value("${screener.stock-fundamentals-max-live-fetches:10}")
+    private int stockFundamentalsMaxLiveFetches = 10;
 
     public StockScreenerService(
             MarketDataClient marketDataClient,
@@ -280,19 +288,10 @@ public class StockScreenerService {
                 outcome.ok() ? PricePositionCalculator.compute(outcome.bars())
                         : PricePosition.unavailable(outcome.failureReason())));
 
-        // ---- 零外呼批量读取本地仓库多期财报与同源 PE 历史（仅针对短名单个股）----
+        // ---- 批量读取本地仓库多期财报与同源 PE 历史（优先零外呼命中仓库）----
+        List<String> shortCodeList = new ArrayList<>(shortCodes);
         Map<String, EtfResearch.StockWarehouseData> stockWarehouse =
-                shortCodes.isEmpty() ? Map.of() : safeWarehouseStockData(new ArrayList<>(shortCodes), today);
-        if (p.wantsStocks() && !shortCodes.isEmpty()) {
-            long finHits = stockWarehouse.values().stream()
-                    .filter(d -> d != null && d.financials() != null && !d.financials().isEmpty())
-                    .count();
-            long valHits = stockWarehouse.values().stream()
-                    .filter(d -> d != null && d.valuations() != null && !d.valuations().isEmpty())
-                    .count();
-            notes.add("短名单 " + shortCodes.size() + " 只个股中，本地仓库零外呼命中多期财报 " + finHits
-                    + " 只、同源 PE 历史 " + valHits + " 只（未命中的个股可点卡片底部去代码查询补齐，或运行 warehouse_sync.py --stock-fundamentals）");
-        }
+                shortCodes.isEmpty() ? Map.of() : safeWarehouseStockData(shortCodeList, today);
 
         // ---- 定稿 ----
         Map<String, Integer> industryUsed = new HashMap<>();
@@ -317,6 +316,49 @@ public class StockScreenerService {
                         INDUSTRY_MAX_PER_BUCKET, INDUSTRY_MAX_TOTAL))
                 : new ScreeningRules.Selection(List.of(), 0, 0);
         List<ScreeningRules.Selected> growth = growthSel.picked();
+
+        // 若最终入选个股在本地仓库中仍缺多期财报或同源 PE 历史，在额度内按需直连补齐一次并重算，消除入选卡「仓库待同步」。
+        if (p.wantsStocks() && stockFundamentalsMaxLiveFetches > 0 && (!steady.isEmpty() || !growth.isEmpty())) {
+            List<StockRow> pickedRows = new ArrayList<>(steady.size() + growth.size());
+            steady.forEach(s -> pickedRows.add(s.row()));
+            growth.forEach(s -> pickedRows.add(s.row()));
+            Map<String, EtfResearch.StockWarehouseData> enriched =
+                    safeBackfillStockData(pickedRows, stockWarehouse, shortCodeList, today);
+            if (enriched != null && !enriched.isEmpty() && enriched != stockWarehouse) {
+                stockWarehouse = enriched;
+                industryUsed.clear();
+                usedCodes.clear();
+                steadySel = p.wantsSteady()
+                        ? ScreeningRules.select(steadyShort, ScreeningRules.Bucket.STEADY, p, positions,
+                        stockWarehouse,
+                        new ScreeningRules.Constraints(p.getPerBucket(), Set.of(), industryUsed,
+                                INDUSTRY_MAX_PER_BUCKET, INDUSTRY_MAX_TOTAL))
+                        : new ScreeningRules.Selection(List.of(), 0, 0);
+                steady = steadySel.picked();
+                steady.forEach(s -> {
+                    usedCodes.add(s.row().getCode());
+                    industryUsed.merge(ScreeningRules.industryKey(s.row()), 1, Integer::sum);
+                });
+                growthSel = p.wantsGrowth()
+                        ? ScreeningRules.select(growthShort, ScreeningRules.Bucket.GROWTH, p, positions,
+                        stockWarehouse,
+                        new ScreeningRules.Constraints(p.getPerBucket(), usedCodes, industryUsed,
+                                INDUSTRY_MAX_PER_BUCKET, INDUSTRY_MAX_TOTAL))
+                        : new ScreeningRules.Selection(List.of(), 0, 0);
+                growth = growthSel.picked();
+            }
+        }
+
+        if (p.wantsStocks() && !shortCodes.isEmpty()) {
+            long finHits = stockWarehouse.values().stream()
+                    .filter(d -> d != null && d.financials() != null && !d.financials().isEmpty())
+                    .count();
+            long valHits = stockWarehouse.values().stream()
+                    .filter(d -> d != null && d.valuations() != null && !d.valuations().isEmpty())
+                    .count();
+            notes.add("短名单 " + shortCodes.size() + " 只个股中，本地仓库已覆盖多期财报 " + finHits
+                    + " 只、同源 PE 历史 " + valHits + " 只（入选未入仓个股已在额度内自动按需补齐并落库复用）");
+        }
 
         int requested = (p.wantsSteady() ? p.getPerBucket() : 0) + (p.wantsGrowth() ? p.getPerBucket() : 0);
         int got = steady.size() + growth.size();
@@ -563,9 +605,13 @@ public class StockScreenerService {
         if (pending.isEmpty()) return out;
 
         Map<String, MarketDataClient.KlineOutcome> bySecid = new LinkedHashMap<>();
-        if (cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)) {
+        if (cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)
+                || cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_KLINE)) {
+            String coolingKey = cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)
+                    ? MarketDataClient.PROVIDER_EASTMONEY
+                    : MarketDataClient.PROVIDER_EASTMONEY_KLINE;
             MarketDataClient.KlineOutcome cooling = MarketDataClient.KlineOutcome.throttled(
-                    "东财行情冷却中，价格位置未能更新", MarketDataClient.PROVIDER_EASTMONEY);
+                    "东财行情冷却中，价格位置未能更新", coolingKey);
             for (Map.Entry<String, String> e : pending) {
                 out.put(e.getKey(), cooling);
             }
@@ -595,14 +641,15 @@ public class StockScreenerService {
             }
         }
 
-        // ---- 兜底：东财没给到的那几只指数 ETF 改问腾讯 ----
+        // ---- 兜底：东财没给到的指数 ETF 与短名单个股改问腾讯 ----
         // 东财被限流时更要往这儿走：腾讯是另一家公司、另一份配额，
         // 「换一家」在这里正是全部意义（与 MarketDataClient 那条「失败不跨域名重试」并不矛盾——
         // 那条管的是同一个源内部换域名，换域名救不了按 IP 计的封禁）。
-        Map<String, MarketDataClient.KlineOutcome> fromFallback =
-                fetchKlinesFromTencent(out, pending, secidByCode, degradations);
+        Map<String, MarketDataClient.KlineOutcome> fromFallback = new LinkedHashMap<>(
+                fetchKlinesFromTencent(out, pending, secidByCode, degradations));
+        fromFallback.putAll(fetchStockKlinesFromTencent(out, pending, secidByCode));
         long recovered = fromFallback.values().stream()
-                .filter(MarketDataClient.KlineOutcome::ok).count();
+                .filter(o -> o != null && o.ok()).count();
         if (recovered > 0) {
             notes.add("其中 " + recovered + " 只的日线来自腾讯兜底源（同为前复权口径）");
         }
@@ -817,6 +864,21 @@ public class StockScreenerService {
         }
     }
 
+    private Map<String, EtfResearch.StockWarehouseData> safeBackfillStockData(
+            List<StockRow> pickedRows,
+            Map<String, EtfResearch.StockWarehouseData> existing,
+            List<String> allShortCodes,
+            LocalDate asOf) {
+        try {
+            Map<String, EtfResearch.StockWarehouseData> data = etfResearch.backfillMissingStockData(
+                    pickedRows, existing, allShortCodes, asOf, stockFundamentalsMaxLiveFetches);
+            return data == null ? existing : data;
+        } catch (RuntimeException e) {
+            log.warn("按需补齐入选个股多期财报/估值历史失败，保留已有仓库结果：{}", e.toString());
+            return existing;
+        }
+    }
+
     /** 在两路均已选好单源的本地序列里挑更合适的一路（绝不拼接两条序列）。 */
     private static List<PricePositionCalculator.Bar> chooseBetterSeries(
             List<PricePositionCalculator.Bar> primary,
@@ -888,7 +950,10 @@ public class StockScreenerService {
 
         Map<String, MarketDataClient.KlineOutcome> fetched = new LinkedHashMap<>();
         for (String code : candidates.subList(0, allowed)) {
-            fetched.put(code, altQuoteSource.fetchTencentKline(code, marketDataClient.klineLimit()));
+            MarketDataClient.KlineOutcome outcome = altQuoteSource.fetchTencentKline(code, marketDataClient.klineLimit());
+            if (outcome != null) {
+                fetched.put(code, outcome);
+            }
         }
         Map<String, MarketDataClient.KlineOutcome> toCache = new LinkedHashMap<>();
         for (Map.Entry<String, MarketDataClient.KlineOutcome> e : fetched.entrySet()) {
@@ -899,6 +964,133 @@ public class StockScreenerService {
         }
         if (!toCache.isEmpty()) cache.putKlines(toCache);
         return fetched;
+    }
+
+    /**
+     * 短名单个股日线兜底：当东财 {@code push2his} 断连或限流时，为短名单个股并发拉取腾讯前复权日线。
+     *
+     * <p>单只按需翻页（最多 2 页 × 800 根），以覆盖 1 年价格分位、MA250、3/5 年年化与 3 年回撤修复。
+     * 若兜底未返回或失败，保留主源原有结果不变。
+     */
+    private Map<String, MarketDataClient.KlineOutcome> fetchStockKlinesFromTencent(
+            Map<String, MarketDataClient.KlineOutcome> out,
+            List<Map.Entry<String, String>> pending,
+            Map<String, String> secidByCode) {
+        if (stockKlineMaxLiveFetches <= 0 || cache.inCooldown(AltQuoteSource.PROVIDER_TENCENT)) {
+            return Map.of();
+        }
+        Set<String> indexCodes = new LinkedHashSet<>();
+        for (IndexFundPool.Fund f : indexPool.withEtf()) indexCodes.add(f.etfCode());
+
+        List<Map.Entry<String, String>> candidates = new ArrayList<>();
+        for (Map.Entry<String, String> e : pending) {
+            if (indexCodes.contains(e.getKey())) continue;
+            MarketDataClient.KlineOutcome o = out.get(e.getKey());
+            if (o != null && o.ok()) continue;
+            String symbol = tencentStockSymbol(e.getKey(), e.getValue());
+            if (symbol != null) {
+                candidates.add(Map.entry(e.getKey(), symbol));
+            }
+        }
+        if (candidates.isEmpty()) return Map.of();
+
+        int allowed = Math.min(stockKlineMaxLiveFetches, candidates.size());
+        int targetBars = Math.max(250, marketDataClient.klineLimit());
+        List<Callable<Map.Entry<String, MarketDataClient.KlineOutcome>>> tasks = new ArrayList<>(allowed);
+        for (Map.Entry<String, String> item : candidates.subList(0, allowed)) {
+            tasks.add(() -> new java.util.AbstractMap.SimpleImmutableEntry<>(
+                    item.getKey(), fetchPagedTencentStockKline(item.getValue(), targetBars)));
+        }
+
+        Map<String, MarketDataClient.KlineOutcome> fetched = new LinkedHashMap<>();
+        try {
+            List<Future<Map.Entry<String, MarketDataClient.KlineOutcome>>> futures = fetchPool.invokeAll(tasks);
+            for (Future<Map.Entry<String, MarketDataClient.KlineOutcome>> f : futures) {
+                try {
+                    Map.Entry<String, MarketDataClient.KlineOutcome> r = f.get();
+                    if (r != null && r.getValue() != null) {
+                        fetched.put(r.getKey(), r.getValue());
+                    }
+                } catch (Exception e) {
+                    log.debug("腾讯个股日线兜底任务异常：{}", e.toString());
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Map.of();
+        }
+
+        Map<String, MarketDataClient.KlineOutcome> toCache = new LinkedHashMap<>();
+        for (Map.Entry<String, MarketDataClient.KlineOutcome> e : fetched.entrySet()) {
+            MarketDataClient.KlineOutcome outcome = e.getValue();
+            if (outcome == null || !outcome.ok()) continue;
+            out.put(e.getKey(), outcome);
+            String secid = secidByCode.get(e.getKey());
+            if (secid != null) {
+                toCache.put(secid, outcome);
+            }
+        }
+        if (!toCache.isEmpty()) cache.putKlines(toCache);
+        return fetched;
+    }
+
+    private MarketDataClient.KlineOutcome fetchPagedTencentStockKline(String symbol, int targetBars) {
+        int pageSize = 800;
+        int maxPages = Math.min(3, Math.max(1, (targetBars + pageSize - 1) / pageSize));
+        java.util.TreeMap<LocalDate, PricePositionCalculator.Bar> byDate = new java.util.TreeMap<>();
+        LocalDate end = null;
+        MarketDataClient.KlineOutcome firstFailure = null;
+        for (int page = 0; page < maxPages; page++) {
+            int ask = page == 0 && targetBars < pageSize ? targetBars : pageSize;
+            MarketDataClient.KlineOutcome outcome = altQuoteSource.fetchTencentKlineBySymbol(symbol, end, ask);
+            if (outcome == null) {
+                break;
+            }
+            if (!outcome.ok()) {
+                if (firstFailure == null) firstFailure = outcome;
+                break;
+            }
+            int before = byDate.size();
+            LocalDate earliest = null;
+            for (PricePositionCalculator.Bar bar : outcome.bars()) {
+                if (bar == null || bar.date() == null || bar.close() == null || bar.close().signum() <= 0) {
+                    continue;
+                }
+                byDate.put(bar.date(), bar);
+                if (earliest == null || bar.date().isBefore(earliest)) {
+                    earliest = bar.date();
+                }
+            }
+            if (earliest == null || byDate.size() == before || byDate.size() >= targetBars
+                    || outcome.bars().size() < pageSize) {
+                break;
+            }
+            end = earliest.minusDays(1);
+        }
+        if (byDate.isEmpty()) {
+            return firstFailure;
+        }
+        List<PricePositionCalculator.Bar> ordered = new ArrayList<>(byDate.values());
+        if (ordered.size() > targetBars) {
+            ordered = List.copyOf(ordered.subList(ordered.size() - targetBars, ordered.size()));
+        }
+        return MarketDataClient.KlineOutcome.ok(ordered, AltQuoteSource.PROVIDER_TENCENT);
+    }
+
+    static String tencentStockSymbol(String code, String secid) {
+        if (code == null || !code.matches("\\d{6}")) return null;
+        if (secid != null && secid.startsWith("1.")) {
+            return "sh" + code;
+        }
+        if (code.startsWith("4") || code.startsWith("8") || code.startsWith("92")) {
+            return "bj" + code;
+        }
+        if (secid != null && secid.startsWith("0.")) {
+            return "sz" + code;
+        }
+        if (code.startsWith("6")) return "sh" + code;
+        if (code.startsWith("0") || code.startsWith("3")) return "sz" + code;
+        return null;
     }
 
     /**
@@ -1309,7 +1501,9 @@ public class StockScreenerService {
     private static String sourceLabel(String provider) {
         if (provider == null) return "未知来源";
         return switch (provider) {
-            case MarketDataClient.PROVIDER_EASTMONEY -> "东财";
+            case MarketDataClient.PROVIDER_EASTMONEY,
+                 MarketDataClient.PROVIDER_EASTMONEY_KLINE,
+                 MarketDataClient.PROVIDER_EASTMONEY_DATACENTER -> "东财";
             case MarketDataClient.PROVIDER_LOCAL -> "本地预取库";
             case AltQuoteSource.PROVIDER_TENCENT -> "腾讯（兜底）";
             case AltQuoteSource.PROVIDER_SINA -> "新浪（兜底）";

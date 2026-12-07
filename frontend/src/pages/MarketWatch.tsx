@@ -1,8 +1,36 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
 import { useAuth } from '../context/AuthContext'
+import {
+  archiveDailyMarketPulse,
+  fetchMarketPulse,
+  refreshMarketPulse,
+  searchEtfCandidates,
+  type EtfPulseCard,
+  type EtfSearchCandidate,
+  type PulseNewsItem,
+  type PulseSignal,
+  type PulseSnapshot,
+  type SignalBucketStats,
+} from '../api/marketPulse'
+import {
+  GROUPS,
+  groupAmounts,
+  readPortfolio,
+  type AssetGroup,
+  type Holding,
+  type Portfolio,
+} from './codeLookup/portfolio'
 import { reportIsOnDate } from '../utils/reportEdition'
+import {
+  INVESTMENT_SYNC_EVENT,
+  isInCompareBasket,
+  readWatchlistEtfs,
+  toggleCompareEntry,
+} from '../utils/investmentStore'
+import { safeGetJson, safeSetItem } from '../utils/safeStorage'
+import { safeHttpUrl } from '../utils/safeUrl'
 import dayjs from '../utils/dayjs'
 import api from '../utils/api'
 import './MarketWatch.css'
@@ -19,38 +47,245 @@ interface Report {
 }
 
 interface WatchCardConfig {
-  edition: 'market_watch_evening'
+  edition: 'market_watch_pulse' | 'market_watch_evening'
   title: string
   subtitle: string
   icon: string
 }
 
-const watchCards: WatchCardConfig[] = [
-  { edition: 'market_watch_evening', title: 'ETF 行情日报', subtitle: '工作日 18:00 更新沪深300、纳指100、标普500 ETF 行情、估值变化、仓位备忘、数据风险和两只 A 股观察候选', icon: '报' },
+const ARCHIVE_CARDS: WatchCardConfig[] = [
+  {
+    edition: 'market_watch_pulse',
+    title: '大盘与 ETF 消息面日报',
+    subtitle: '工作日 15:35 收盘后自动归档大盘点位、量能、全球风向及主流 ETF 消息面×估值四象限汇总',
+    icon: '📡',
+  },
+  {
+    edition: 'market_watch_evening',
+    title: 'ETF 估值与仓位备忘日报',
+    subtitle: '工作日 18:00 更新沪深300、纳指100、标普500 ETF 估值分位、仓位备忘、数据风险和两只 A 股观察候选',
+    icon: '📊',
+  },
 ]
 
-const featureCards = [
-  { title: '我的自选 ETF', desc: '跟踪自选 ETF 的价格、涨跌幅和估值位置。', icon: 'ETF' },
-  { title: '我的自选股票', desc: '展示公开行情指标下的观察候选和主要风险。', icon: '股' },
-  { title: '估值提醒', desc: '关注 PE 分位、估值偏高或偏低等变化。', icon: '估' },
-  { title: '波动提醒', desc: '提示短期涨跌幅、成交额和量比异常变化。', icon: '波' },
-  { title: '行业热度分析', desc: '基于候选和公开指标观察行业热度，不做配置建议。', icon: '热' },
-  { title: '风险提示', desc: '明确数据限制、波动风险和非投资建议边界。', icon: '险' },
-]
+const CATEGORY_TABS = [
+  { key: 'ALL', label: '全部板块' },
+  { key: 'PORTFOLIO', label: '🎯 我的持仓/组合' },
+  { key: 'BROAD', label: '核心宽基' },
+  { key: 'TECH', label: '科技成长' },
+  { key: 'SECTOR', label: '行业主题' },
+  { key: 'DIVIDEND', label: '红利防御' },
+  { key: 'OVERSEAS_GOLD', label: '海外与黄金' },
+  { key: 'CUSTOM', label: '我的自选' },
+] as const
 
-function LatestWatchCard({ config }: { config: WatchCardConfig }) {
+type CategoryFilter = (typeof CATEGORY_TABS)[number]['key']
+type SignalFilter = 'ALL' | PulseSignal | 'LOW_RESONANCE'
+
+const GROUP_LABEL_MAP: Record<AssetGroup, string> = Object.fromEntries(
+  GROUPS.map(g => [g.key, g.label]),
+) as Record<AssetGroup, string>
+
+function signedNum(v: number | null | undefined, digits = 2, suffix = '') {
+  if (v === null || v === undefined || Number.isNaN(v)) return '--'
+  const fixed = v.toFixed(digits)
+  return `${v > 0 ? '+' : ''}${fixed}${suffix}`
+}
+
+function plainNum(v: number | null | undefined, digits = 2, suffix = '') {
+  if (v === null || v === undefined || Number.isNaN(v)) return '--'
+  return `${v.toFixed(digits)}${suffix}`
+}
+
+function trendClass(v: number | null | undefined) {
+  if (v === null || v === undefined || v === 0) return 'is-flat'
+  return v > 0 ? 'is-up' : 'is-down'
+}
+
+function signalMeta(signal: PulseSignal) {
+  if (signal === 'BULLISH') {
+    return { cls: 'sig-bullish', icon: '▲', badge: '利好' }
+  }
+  if (signal === 'BEARISH') {
+    return { cls: 'sig-bearish', icon: '▼', badge: '利空' }
+  }
+  return { cls: 'sig-wait', icon: '◆', badge: '震荡等待' }
+}
+
+function polarityClass(polarity: PulseNewsItem['polarity']) {
+  if (polarity === 'BULLISH') return 'pol-bullish'
+  if (polarity === 'BEARISH') return 'pol-bearish'
+  return 'pol-neutral'
+}
+
+function tierClass(tier?: string) {
+  if (tier === 'L1') return 'tier-l1'
+  if (tier === 'L2') return 'tier-l2'
+  return 'tier-l3'
+}
+
+function quadrantClass(code?: string) {
+  switch (code) {
+    case 'LOW_BULLISH':
+      return 'quad-low-bull'
+    case 'LOW_ACCUMULATE':
+      return 'quad-low-acc'
+    case 'HIGH_HARVEST':
+      return 'quad-high-harv'
+    case 'HIGH_DEFEND':
+      return 'quad-high-def'
+    case 'MID_OBSERVE':
+      return 'quad-mid'
+    default:
+      return 'quad-na'
+  }
+}
+
+function tapeClass(code?: string) {
+  switch (code) {
+    case 'CONFIRMED_STRONG':
+      return 'tape-strong'
+    case 'FADE_WARNING':
+      return 'tape-fade'
+    case 'PANIC_SELLING':
+      return 'tape-panic'
+    case 'LOW_VOLUME_HOLD':
+      return 'tape-hold'
+    default:
+      return 'tape-normal'
+  }
+}
+
+interface PortfolioCardHint {
+  inPortfolio: boolean
+  holding: Holding | null
+  groupLabel: string | null
+  tranchesUsedText: string | null
+  floorTarget: number | null
+  pnlPct: number | null
+  positionNote: string
+}
+
+function computePortfolioHint(card: EtfPulseCard, portfolio: Portfolio): PortfolioCardHint {
+  const holding = portfolio.holdings.find(h => h.code === card.code) || null
+  const group: AssetGroup | null = holding?.group ?? card.assetGroup ?? null
+  if (!group) {
+    return {
+      inPortfolio: Boolean(holding),
+      holding,
+      groupLabel: null,
+      tranchesUsedText: null,
+      floorTarget: null,
+      pnlPct: null,
+      positionNote: '',
+    }
+  }
+
+  const plan = portfolio.allocations[group]
+  const amounts = groupAmounts(portfolio, group)
+  const isPlannedGroup = portfolio.capital > 0 && plan.weight > 0
+  const isBenchmark = plan.benchmark === card.code
+  const inPortfolio = Boolean(holding || isBenchmark || (isPlannedGroup && card.assetGroup === group))
+
+  if (!inPortfolio) {
+    return {
+      inPortfolio: false,
+      holding: null,
+      groupLabel: GROUP_LABEL_MAP[group],
+      tranchesUsedText: null,
+      floorTarget: null,
+      pnlPct: null,
+      positionNote: '',
+    }
+  }
+
+  const usedTranches = amounts.budget > 0 ? amounts.used / amounts.budget * 10 : null
+  const tranchesUsedText = usedTranches !== null ? `${usedTranches.toFixed(1)} 成` : null
+
+  let pnlPct: number | null = null
+  if (holding && holding.shares > 0 && holding.cost > 0 && card.price !== null) {
+    const avgCost = holding.cost / holding.shares
+    if (avgCost > 0) {
+      pnlPct = ((card.price - avgCost) / avgCost) * 100
+    }
+  }
+
+  let positionNote = ''
+  if (usedTranches !== null) {
+    const floor = plan.floor
+    const quadCode = card.quadrant?.quadrantCode
+    if (usedTranches < floor - 0.05) {
+      positionNote =
+        quadCode === 'LOW_BULLISH' || quadCode === 'LOW_ACCUMULATE'
+          ? `${GROUP_LABEL_MAP[group]}类当前 ${usedTranches.toFixed(1)}/${floor} 成（底仓未满），叠加低位区间可按计划关注`
+          : `${GROUP_LABEL_MAP[group]}类当前 ${usedTranches.toFixed(1)}/${floor} 成（底仓未满）`
+    } else if (usedTranches > floor + 0.5) {
+      positionNote =
+        quadCode === 'HIGH_HARVEST' || quadCode === 'HIGH_DEFEND'
+          ? `${GROUP_LABEL_MAP[group]}类已持 ${usedTranches.toFixed(1)} 成（含波段仓位），高位区注意波段保护`
+          : `${GROUP_LABEL_MAP[group]}类已持 ${usedTranches.toFixed(1)} 成（底仓 ${floor} 成已满，余下属波段额度）`
+    } else {
+      positionNote = `${GROUP_LABEL_MAP[group]}类底仓已达标（${usedTranches.toFixed(1)}/${floor} 成）`
+    }
+  } else if (holding) {
+    positionNote = `持有 ${holding.shares.toLocaleString('zh-CN')} 份（投入 ${holding.cost.toLocaleString('zh-CN')} 元）`
+  }
+
+  return {
+    inPortfolio: true,
+    holding,
+    groupLabel: GROUP_LABEL_MAP[group],
+    tranchesUsedText,
+    floorTarget: plan.floor,
+    pnlPct,
+    positionNote,
+  }
+}
+
+function TrackBucketRow({ title, stats }: { title: string; stats: SignalBucketStats }) {
+  return (
+    <div className="mp-track-row">
+      <span className="mp-track-kind">{title}</span>
+      <span>触发 {stats.triggerCount} 次</span>
+      <span>
+        T+1 收涨：{stats.settledT1Count > 0 && stats.t1PositiveRatePct !== null ? `${stats.t1PositiveRatePct}%` : '待结算'}
+      </span>
+      <span className={trendClass(stats.t1MedianReturnPct)}>
+        T+1 中位：{stats.settledT1Count > 0 ? signedNum(stats.t1MedianReturnPct, 2, '%') : '--'}
+      </span>
+      <span className={trendClass(stats.t3MedianReturnPct)}>
+        T+3 中位：{stats.settledT3Count > 0 ? signedNum(stats.t3MedianReturnPct, 2, '%') : '--'}
+      </span>
+      <span className={trendClass(stats.t5MedianReturnPct)}>
+        T+5 中位：{stats.settledT5Count > 0 ? signedNum(stats.t5MedianReturnPct, 2, '%') : '--'}
+      </span>
+    </div>
+  )
+}
+
+function LatestWatchCard({ config, refreshTrigger }: { config: WatchCardConfig; refreshTrigger: number }) {
   const [report, setReport] = useState<Report | null>(null)
   const [loading, setLoading] = useState(true)
   const [expanded, setExpanded] = useState(false)
 
   useEffect(() => {
-    api.get('/reports/latest', { params: { edition: config.edition } })
+    let active = true
+    setLoading(true)
+    api
+      .get('/reports/latest', { params: { edition: config.edition } })
       .then(res => {
-        if (res.data?.code === 200 && res.data.data) setReport(res.data.data)
+        if (active && res.data?.code === 200 && res.data.data) setReport(res.data.data)
       })
-      .catch(() => {/* empty state */})
-      .finally(() => setLoading(false))
-  }, [config.edition])
+      .catch(() => {
+        /* empty state */
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [config.edition, refreshTrigger])
 
   const reportDate = report?.reportDate || (report ? dayjs(report.createdAt).format('YYYY-MM-DD') : '')
   const isToday = reportIsOnDate(report)
@@ -65,24 +300,26 @@ function LatestWatchCard({ config }: { config: WatchCardConfig }) {
           </div>
           <p>{config.subtitle}</p>
         </div>
-        {report && <Link to={`/report/${report.id}`} className="market-watch-detail-link">详情 →</Link>}
+        {report && (
+          <Link to={`/report/${report.id}`} className="market-watch-detail-link">
+            详情 →
+          </Link>
+        )}
       </div>
 
       {loading ? (
         <div className="market-watch-empty">加载中…</div>
       ) : !report ? (
-        <div className="market-watch-empty">暂无{config.title}报告</div>
+        <div className="market-watch-empty">暂无{config.title}归档（收盘后将自动生成，管理员也可在顶部一键归档）</div>
       ) : (
         <>
           <h3>{report.title}</h3>
-          {!isToday && (
-            <div className="market-watch-stale">当前展示最近一期：{reportDate}</div>
-          )}
+          {!isToday && <div className="market-watch-stale">当前展示最近一期归档：{reportDate}</div>}
           <div className={`market-watch-markdown ${expanded ? 'expanded' : ''}`}>
-            <MarketMarkdown>{expanded ? (report.content || report.summary) : report.summary}</MarketMarkdown>
+            <MarketMarkdown>{expanded ? report.content || report.summary : report.summary}</MarketMarkdown>
           </div>
-          <button className="market-watch-toggle" onClick={() => setExpanded(v => !v)}>
-            {expanded ? '收起' : '展开阅读'}
+          <button type="button" className="market-watch-toggle" onClick={() => setExpanded(v => !v)}>
+            {expanded ? '收起正文' : '展开阅读全文'}
           </button>
         </>
       )}
@@ -90,53 +327,1189 @@ function LatestWatchCard({ config }: { config: WatchCardConfig }) {
   )
 }
 
+interface SelectedNewsModalState {
+  item: PulseNewsItem
+  etfContext?: EtfPulseCard
+}
+
 export default function MarketWatch() {
   const { user } = useAuth()
-  const canSeePublicDigest = user?.accountType === 'DEMO' || user?.role === 'ADMIN'
+  const isAdmin = user?.role === 'ADMIN'
+  const isDemo = user?.accountType === 'DEMO'
+  const canSeePublicDigest = isDemo || isAdmin
+
+  const storageKey = `briefmind_pulse_custom_etfs_${user?.id ?? 'guest'}`
+  const portfolioStorageKey = `briefmind_etf_portfolio_v1_${user?.id ?? 0}`
+
+  const [portfolio, setPortfolio] = useState<Portfolio>(() => readPortfolio(portfolioStorageKey))
+  const [customCodes, setCustomCodes] = useState<string[]>(() => {
+    const saved = safeGetJson<unknown>(storageKey)
+    if (!Array.isArray(saved)) return []
+    return saved.filter((c): c is string => typeof c === 'string' && /^(5|1)\d{5}$/.test(c)).slice(0, 15)
+  })
+
+  // 监听跨标签页及站内跨模块的组合仓位与自选变更，实时同步
+  const [, setCompareSyncTick] = useState(0)
+  useEffect(() => {
+    setPortfolio(readPortfolio(portfolioStorageKey))
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === portfolioStorageKey || e.key === null) {
+        setPortfolio(readPortfolio(portfolioStorageKey))
+      }
+      if (e.key === storageKey || e.key === null) {
+        setCustomCodes(readWatchlistEtfs(user?.id))
+      }
+      setCompareSyncTick(v => v + 1)
+    }
+    const onSync = () => {
+      setPortfolio(readPortfolio(portfolioStorageKey))
+      setCustomCodes(readWatchlistEtfs(user?.id))
+      setCompareSyncTick(v => v + 1)
+    }
+    window.addEventListener('storage', onStorage)
+    window.addEventListener(INVESTMENT_SYNC_EVENT, onSync)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener(INVESTMENT_SYNC_EVENT, onSync)
+    }
+  }, [portfolioStorageKey, storageKey, user?.id])
+
+  // 将用户在组合持仓里录入的非默认池 ETF 代码一并带入请求，确保用户的每只持仓 ETF 都有消息面研判
+  const effectiveRequestCodes = useMemo(() => {
+    const merged = new Set<string>(customCodes)
+    for (const h of portfolio.holdings) {
+      if (/^(5|1)\d{5}$/.test(h.code)) merged.add(h.code)
+    }
+    for (const g of GROUPS) {
+      const bm = portfolio.allocations[g.key]?.benchmark
+      if (bm && /^(5|1)\d{5}$/.test(bm)) merged.add(bm)
+    }
+    return Array.from(merged).slice(0, 15)
+  }, [customCodes, portfolio])
+
+  const [snapshot, setSnapshot] = useState<PulseSnapshot | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [archiving, setArchiving] = useState(false)
+  const [archiveTick, setArchiveTick] = useState(0)
+  const [autoRefresh, setAutoRefresh] = useState(true)
+  const [errorMsg, setErrorMsg] = useState('')
+  const [toastMsg, setToastMsg] = useState('')
+
+  const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL')
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('ALL')
+  const [spotlightIndex, setSpotlightIndex] = useState(0)
+  const [activeBottomTab, setActiveBottomTab] = useState<'LIVE_FEED' | 'DAILY_REPORTS'>('LIVE_FEED')
+  const [selectedNews, setSelectedNews] = useState<SelectedNewsModalState | null>(null)
+  const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({})
+
+  const [searchInput, setSearchInput] = useState('')
+  const [searchHits, setSearchHits] = useState<EtfSearchCandidate[]>([])
+  const [searchingEtf, setSearchingEtf] = useState(false)
+  const [dropdownOpen, setDropdownOpen] = useState(false)
+
+  const reqSeqRef = useRef(0)
+
+  const persistCustomCodes = useCallback(
+    (next: string[]) => {
+      const unique = Array.from(new Set(next.filter(c => /^(5|1)\d{5}$/.test(c)))).slice(0, 15)
+      setCustomCodes(unique)
+      safeSetItem(storageKey, JSON.stringify(unique))
+      return unique
+    },
+    [storageKey],
+  )
+
+  const loadPulse = useCallback(
+    async (codes: string[], force: boolean) => {
+      const seq = ++reqSeqRef.current
+      if (force) {
+        setRefreshing(true)
+      } else if (!snapshot) {
+        setLoading(true)
+      }
+      setErrorMsg('')
+
+      try {
+        const res = force && isAdmin ? await refreshMarketPulse(codes) : await fetchMarketPulse(codes)
+        if (seq !== reqSeqRef.current) return
+        if (res.code === 200 && res.data) {
+          setSnapshot(res.data)
+          setSpotlightIndex(0)
+          if (force) {
+            setToastMsg('已实时抓取最新大盘行情、全球风向与 7×24 消息面并完成研判')
+          }
+        } else {
+          if (res.code === 429) {
+            setAutoRefresh(false)
+          }
+          setErrorMsg(res.message || '获取市场消息面失败')
+        }
+      } catch (err: any) {
+        if (seq !== reqSeqRef.current) return
+        const status = err?.response?.status
+        const msg = err?.response?.data?.message || err?.message || '网络请求异常'
+        if (status === 429) {
+          setAutoRefresh(false)
+        }
+        setErrorMsg(`拉取消息面数据失败：${msg}`)
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setLoading(false)
+          setRefreshing(false)
+        }
+      }
+    },
+    [isAdmin, snapshot],
+  )
+
+  useEffect(() => {
+    if (!canSeePublicDigest) return
+    loadPulse(effectiveRequestCodes, false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canSeePublicDigest, effectiveRequestCodes])
+
+  useEffect(() => {
+    if (!canSeePublicDigest || !autoRefresh) return
+    if (snapshot && snapshot.marketStatus !== 'TRADING') return
+    const timer = window.setInterval(() => {
+      loadPulse(effectiveRequestCodes, false)
+    }, 180_000)
+    return () => window.clearInterval(timer)
+  }, [canSeePublicDigest, autoRefresh, snapshot, effectiveRequestCodes, loadPulse])
+
+  useEffect(() => {
+    if (!toastMsg) return
+    const t = window.setTimeout(() => setToastMsg(''), 4000)
+    return () => window.clearTimeout(t)
+  }, [toastMsg])
+
+  useEffect(() => {
+    const q = searchInput.trim()
+    if (!q) {
+      setSearchHits([])
+      setSearchingEtf(false)
+      return
+    }
+    let cancelled = false
+    setSearchingEtf(true)
+    const timer = window.setTimeout(async () => {
+      try {
+        const hits = await searchEtfCandidates(q)
+        if (!cancelled) {
+          setSearchHits(hits.slice(0, 8))
+          setDropdownOpen(true)
+        }
+      } catch {
+        if (!cancelled) setSearchHits([])
+      } finally {
+        if (!cancelled) setSearchingEtf(false)
+      }
+    }, 260)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [searchInput])
+
+  useEffect(() => {
+    if (!selectedNews) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedNews(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [selectedNews])
+
+  const handleAddCustomEtf = (rawCode: string, label?: string | null) => {
+    const code = rawCode.trim()
+    if (!/^(5|1)\d{5}$/.test(code)) {
+      setErrorMsg('请输入合法的 6 位沪深 ETF 代码（沪市 5 开头、深市 1 开头）')
+      return
+    }
+    const existsInSnapshot = snapshot?.etfs.some(item => item.code === code)
+    if (existsInSnapshot || customCodes.includes(code)) {
+      setToastMsg(`${label || code} 已在当前看板中`)
+      setSearchInput('')
+      setDropdownOpen(false)
+      return
+    }
+    persistCustomCodes([...customCodes, code])
+    setSearchInput('')
+    setSearchHits([])
+    setDropdownOpen(false)
+    setCategoryFilter('ALL')
+    setToastMsg(`已添加自选 ${label ? `${label} (${code})` : code}，正在抓取消息面…`)
+  }
+
+  const handleRemoveCustomEtf = (code: string, name: string) => {
+    persistCustomCodes(customCodes.filter(c => c !== code))
+    setToastMsg(`已移除自选 ${name} (${code})`)
+  }
+
+  const handleArchiveReport = async () => {
+    if (!isAdmin || archiving) return
+    setArchiving(true)
+    setErrorMsg('')
+    try {
+      const res = await archiveDailyMarketPulse()
+      if (res.code === 200) {
+        setToastMsg('今日大盘与 ETF 消息面日报已生成并归档，同时已写入历史回测账本')
+        setArchiveTick(v => v + 1)
+        setActiveBottomTab('DAILY_REPORTS')
+      } else {
+        setErrorMsg(res.message || '归档失败')
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.message || err?.message || '归档请求失败')
+    } finally {
+      setArchiving(false)
+    }
+  }
+
+  const portfolioHintsByCode = useMemo(() => {
+    const map: Record<string, PortfolioCardHint> = {}
+    if (!snapshot) return map
+    for (const c of snapshot.etfs) {
+      map[c.code] = computePortfolioHint(c, portfolio)
+    }
+    return map
+  }, [snapshot, portfolio])
+
+  const portfolioMatchedCount = useMemo(() => {
+    if (!snapshot) return 0
+    return snapshot.etfs.filter(c => portfolioHintsByCode[c.code]?.inPortfolio).length
+  }, [snapshot, portfolioHintsByCode])
+
+  const lowResonanceCount = useMemo(() => {
+    if (!snapshot) return 0
+    return snapshot.etfs.filter(
+      c => c.quadrant?.quadrantCode === 'LOW_BULLISH' || c.quadrant?.quadrantCode === 'LOW_ACCUMULATE',
+    ).length
+  }, [snapshot])
+
+  const filteredEtfs = useMemo(() => {
+    if (!snapshot) return []
+    return snapshot.etfs.filter(card => {
+      if (signalFilter === 'LOW_RESONANCE') {
+        const qc = card.quadrant?.quadrantCode
+        if (qc !== 'LOW_BULLISH' && qc !== 'LOW_ACCUMULATE') return false
+      } else if (signalFilter !== 'ALL' && card.signal !== signalFilter) {
+        return false
+      }
+      if (categoryFilter === 'PORTFOLIO') return Boolean(portfolioHintsByCode[card.code]?.inPortfolio)
+      if (categoryFilter === 'CUSTOM') return card.custom
+      if (categoryFilter !== 'ALL' && card.category !== categoryFilter) return false
+      return true
+    })
+  }, [snapshot, signalFilter, categoryFilter, portfolioHintsByCode])
+
   if (!canSeePublicDigest) {
     return (
       <div className="market-watch-page">
         <header className="market-watch-hero">
           <div>
-            <div className="market-watch-kicker">Market Intelligence</div>
+            <div className="market-watch-kicker">Market Pulse</div>
             <h2>市场观察</h2>
-            <p>ETF / A股观察仅管理员和 Demo 可见。普通用户只看自己订阅的简报。</p>
+            <p>大盘与 ETF 消息面观察仅管理员和公开 Demo 可见。普通用户可在「首页概览」和「历史简报」查看自己订阅的主题简报。</p>
           </div>
         </header>
       </div>
     )
   }
 
+  const ov = snapshot?.overview
+  const spotlights = ov?.spotlightNews || []
+  const currentSpotlight = spotlights[spotlightIndex] || spotlights[0] || null
+  const hasUserPortfolio = portfolio.capital > 0 || portfolio.holdings.length > 0
+
   return (
     <div className="market-watch-page">
-      <header className="market-watch-hero">
-        <div>
-          <div className="market-watch-kicker">Market Intelligence</div>
-          <h2>市场观察</h2>
-          <p>基于公开行情数据生成观察、分析、提醒和风险提示，不构成投资建议、证券推荐或买卖依据。</p>
+      {/* 顶部控制条 */}
+      <header className="mp-topbar">
+        <div className="mp-topbar-left">
+          <div className="mp-title-row">
+            <h2>大盘与 ETF 消息面看板</h2>
+            {snapshot && (
+              <span className={`mp-mode-pill ${snapshot.analysisMode === 'AI_ENHANCED' ? 'is-ai' : 'is-rule'}`}>
+                {snapshot.analysisMode === 'AI_ENHANCED' ? '✨ DeepSeek + 规则双层研判' : '📐 确定性规则研判'}
+              </span>
+            )}
+            {snapshot?.sentinelStatus && (
+              <span
+                className={`mp-sentinel-pill ${snapshot.sentinelStatus.enabled ? 'is-on' : 'is-off'}`}
+                title={
+                  snapshot.sentinelStatus.lastAlertTitle
+                    ? `最近突发推送 (${snapshot.sentinelStatus.lastAlertTime})：${snapshot.sentinelStatus.lastAlertTitle}`
+                    : '盘中遇 L1 国家级重磅政策或核心 ETF ±2.5% 异动伴随焦点快讯时，自动向已订阅渠道即时推送'
+                }
+              >
+                🛡️ 盘中突发哨兵{' '}
+                {snapshot.sentinelStatus.enabled
+                  ? `守护中 (${snapshot.sentinelStatus.todayTriggeredCount}/${snapshot.sentinelStatus.dailyLimit})`
+                  : '已关闭'}
+              </span>
+            )}
+          </div>
+          <p className="mp-subtitle">
+            融合实时大盘点位、全球隔夜风向、7×24 快讯分级、估值四象限共振、QDII 实时溢价风控灯与 T+N 历史回测账本。
+          </p>
         </div>
-        <div className="market-watch-risk-badge">风险提示优先</div>
+
+        <div className="mp-topbar-actions">
+          <label className="mp-auto-toggle" title="交易时段内每 3 分钟自动同步最新数据">
+            <input
+              type="checkbox"
+              checked={autoRefresh}
+              onChange={e => setAutoRefresh(e.target.checked)}
+            />
+            <span>盘中自动刷新</span>
+          </label>
+
+          <button
+            type="button"
+            className="mp-btn mp-btn-primary"
+            disabled={refreshing || loading}
+            onClick={() => loadPulse(effectiveRequestCodes, true)}
+            title={isAdmin ? '穿透缓存实时重新抓取最新行情与快讯并重新研判' : '刷新最新消息面看板'}
+          >
+            {refreshing ? '正在抓取研判…' : '🔄 实时抓取刷新'}
+          </button>
+
+          {isAdmin && (
+            <button
+              type="button"
+              className="mp-btn mp-btn-secondary"
+              disabled={archiving || loading}
+              onClick={handleArchiveReport}
+              title="立即将当前大盘与主流 ETF 消息面固化归档并记入历史回测账本"
+            >
+              {archiving ? '归档中…' : '📥 归档今日日报'}
+            </button>
+          )}
+        </div>
       </header>
 
-      <div className="market-watch-grid">
-        {watchCards.map(card => <LatestWatchCard key={card.edition} config={card} />)}
-      </div>
+      {toastMsg && (
+        <div className="mp-banner mp-banner-ok" role="status">
+          <span>✅ {toastMsg}</span>
+        </div>
+      )}
 
-      <section className="market-watch-section">
-        <div className="market-watch-section-header">
-          <h3>观察能力</h3>
-          <span>一期为报告展示，二期可扩展为用户级配置</span>
+      {errorMsg && (
+        <div className="mp-banner mp-banner-err" role="alert">
+          <span>⚠️ {errorMsg}</span>
+          <button type="button" className="mp-inline-retry" onClick={() => loadPulse(effectiveRequestCodes, false)}>
+            重试
+          </button>
         </div>
-        <div className="market-watch-feature-grid">
-          {featureCards.map(card => (
-            <div key={card.title} className="market-watch-feature-card">
-              <div className="market-watch-feature-icon">{card.icon}</div>
-              <h4>{card.title}</h4>
-              <p>{card.desc}</p>
+      )}
+
+      {loading && !snapshot ? (
+        <div className="mp-skeleton-box">
+          <div className="mp-spinner" />
+          <p>正在实时抓取大盘点位、全球风向、7×24 财经快讯并计算各 ETF 消息面与估值四象限…</p>
+        </div>
+      ) : snapshot && ov ? (
+        <>
+          {/* ================= 上半部分：同花顺风格大盘全景 + 全球隔夜风向面板 ================= */}
+          <section className="mp-board" aria-label="大盘点位与市场情绪">
+            <div className="mp-board-status-row">
+              <div className="mp-status-left">
+                <span className={`mp-status-badge status-${snapshot.marketStatus.toLowerCase()}`}>
+                  <span className="mp-status-dot" />
+                  {snapshot.marketStatusLabel}
+                </span>
+                <span className="mp-market-date">
+                  {snapshot.marketDate} {snapshot.weekdayLabel}
+                </span>
+                <span className="mp-update-clock">
+                  抓取于 {snapshot.generatedAt.slice(11, 19)}
+                  {snapshot.fromCache ? '（短时缓存）' : '（实时抓取）'}
+                </span>
+              </div>
+
+              <div className="mp-status-right">
+                {ov.netInflowYi !== null ? (
+                  <div className="mp-netflow-box">
+                    <span className={`mp-netflow-val ${trendClass(ov.netInflowYi)}`}>
+                      {signedNum(ov.netInflowYi, 2, '亿')}
+                    </span>
+                    <span className="mp-netflow-label">大盘主力资金净流入</span>
+                  </div>
+                ) : (
+                  <div className="mp-netflow-box">
+                    <span className="mp-netflow-label">主力资金流待收盘/冷却后更新</span>
+                  </div>
+                )}
+              </div>
             </div>
-          ))}
+
+            {/* 核心大盘指数点位横排卡片 */}
+            <div className="mp-index-grid">
+              {ov.indices.map(idx => {
+                const cls = trendClass(idx.pctChange)
+                return (
+                  <Link
+                    key={idx.symbol}
+                    to={`/code-lookup?code=${idx.symbol.toUpperCase()}`}
+                    className={`mp-index-card ${cls}`}
+                    title={`点击查看 ${idx.name} 深度估值与长周期位置`}
+                  >
+                    <div className="mp-index-name">{idx.name}</div>
+                    <div className="mp-index-price">{plainNum(idx.price, 2)}</div>
+                    <div className="mp-index-delta">
+                      <span>{signedNum(idx.changeAmount, 2)}</span>
+                      <span>{signedNum(idx.pctChange, 2, '%')}</span>
+                    </div>
+                    {idx.amountYi !== null && (
+                      <div className="mp-index-amt">成交 {plainNum(idx.amountYi, 0, '亿')}</div>
+                    )}
+                  </Link>
+                )
+              })}
+            </div>
+
+            {/* 全球隔夜与跨市场风向条 */}
+            {ov.globalBenchmarks && ov.globalBenchmarks.length > 0 && (
+              <div className="mp-global-strip" aria-label="全球隔夜与跨市场风向">
+                <span className="mp-global-label">🌍 全球与跨市场风向</span>
+                <div className="mp-global-items">
+                  {ov.globalBenchmarks.map(g => (
+                    <div key={g.symbol} className="mp-global-chip">
+                      <span className="mp-global-region">{g.regionTag}</span>
+                      <span className="mp-global-name">{g.name}</span>
+                      <span className="mp-global-price">
+                        {plainNum(g.price, g.symbol === 'fx_susdcnh' ? 4 : 2)}
+                      </span>
+                      <span className={`mp-global-pct ${trendClass(g.pctChange)}`}>
+                        {signedNum(g.pctChange, 2, '%')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 涨跌家数红绿进度条 + 今日成交额总计 & 较上一日放缩量 */}
+            <div className="mp-breadth-turnover-wrap">
+              {ov.breadth && ov.breadth.upCount !== null && ov.breadth.downCount !== null ? (
+                <div className="mp-breadth-block">
+                  <div className="mp-breadth-labels">
+                    <span className="is-down">跌 {ov.breadth.downCount}</span>
+                    {ov.breadth.flatCount !== null && (
+                      <span className="mp-breadth-flat">平 {ov.breadth.flatCount}</span>
+                    )}
+                    <span className="is-up">涨 {ov.breadth.upCount}</span>
+                  </div>
+                  <div className="mp-breadth-bar" role="img" aria-label="全市场涨跌分布条">
+                    <div
+                      className="mp-breadth-seg-down"
+                      style={{ width: `${ov.breadth.downRatioPct ?? 50}%` }}
+                    />
+                    <div className="mp-breadth-seg-flat" />
+                    <div
+                      className="mp-breadth-seg-up"
+                      style={{ width: `${ov.breadth.upRatioPct ?? 50}%` }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="mp-breadth-note">{ov.breadth?.note || '涨跌家数暂不可用'}</div>
+              )}
+
+              <div className="mp-turnover-row">
+                <span className="mp-turnover-total">
+                  今日成交额总计{' '}
+                  <strong>{ov.turnover?.totalAmountYi !== null ? `${ov.turnover.totalAmountYi}亿` : '--'}</strong>
+                </span>
+                {ov.turnover?.changeLabel && (
+                  <span
+                    className={`mp-turnover-diff ${
+                      ov.turnover.changeDirection === 'EXPAND'
+                        ? 'is-up'
+                        : ov.turnover.changeDirection === 'SHRINK'
+                          ? 'is-down'
+                          : 'is-flat'
+                    }`}
+                  >
+                    {ov.turnover.changeLabel}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* 同花顺式「收盘点评 / 核心要闻」轮播 + 右侧对比微卡 */}
+            <div className="mp-overview-bottom">
+              <div className="mp-spotlight-card">
+                <div className="mp-spotlight-head">
+                  <div className="mp-spotlight-tag-group">
+                    <span className="mp-spotlight-badge">大盘点评 · 核心要闻</span>
+                    {currentSpotlight && (
+                      <>
+                        <span className={`mp-tier-badge ${tierClass(currentSpotlight.tier)}`}>
+                          {currentSpotlight.tierLabel}
+                        </span>
+                        <span className="mp-spotlight-time">
+                          {currentSpotlight.source} · {currentSpotlight.publishedAt}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {spotlights.length > 1 && (
+                    <div className="mp-spotlight-dots" role="tablist" aria-label="切换核心要闻">
+                      {spotlights.map((s, idx) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className={`mp-dot ${idx === spotlightIndex ? 'active' : ''}`}
+                          onClick={() => setSpotlightIndex(idx)}
+                          aria-label={`第 ${idx + 1} 条要闻`}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {currentSpotlight ? (
+                  <div
+                    className="mp-spotlight-body"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setSelectedNews({ item: currentSpotlight })}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setSelectedNews({ item: currentSpotlight })
+                      }
+                    }}
+                  >
+                    <h3 className="mp-spotlight-title">{currentSpotlight.title}</h3>
+                    <p className="mp-spotlight-excerpt">{currentSpotlight.content}</p>
+                    <span className="mp-spotlight-more">点击查看完整新闻详情 →</span>
+                  </div>
+                ) : (
+                  <p className="mp-spotlight-excerpt">{ov.marketHeadline}</p>
+                )}
+              </div>
+
+              <div className="mp-mini-metrics">
+                <div className="mp-mini-card">
+                  <div className="mp-mini-title">ETF 消息面分布</div>
+                  <div className="mp-mini-ratio">
+                    <span className="is-up">{snapshot.signalSummary.bullishCount} 利好</span>
+                    <span className="mp-mini-sep">:</span>
+                    <span className="is-wait">{snapshot.signalSummary.waitCount} 等待</span>
+                    <span className="mp-mini-sep">:</span>
+                    <span className="is-down">{snapshot.signalSummary.bearishCount} 利空</span>
+                  </div>
+                  <div className="mp-mini-sub">其中估值低位观察区 {lowResonanceCount} 只</div>
+                </div>
+
+                <div className="mp-mini-card">
+                  <div className="mp-mini-title">大小盘对比</div>
+                  <div className="mp-mini-ratio">
+                    <span className={trendClass(ov.styleCompare?.largePctChange)}>
+                      {signedNum(ov.styleCompare?.largePctChange, 2, '%')}
+                    </span>
+                    <span className="mp-mini-sep">:</span>
+                    <span className={trendClass(ov.styleCompare?.smallPctChange)}>
+                      {signedNum(ov.styleCompare?.smallPctChange, 2, '%')}
+                    </span>
+                  </div>
+                  <div className="mp-mini-sub">
+                    {ov.styleCompare?.largeLabel} vs {ov.styleCompare?.smallLabel} ·{' '}
+                    <strong>{ov.styleCompare?.verdictLabel}</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mp-headline-strip">
+              <span className="mp-headline-kicker">今日主线</span>
+              <span className="mp-headline-text">{ov.marketHeadline}</span>
+            </div>
+          </section>
+
+          {/* ================= 我的组合与持仓联动条（功能 4） ================= */}
+          <section className="mp-portfolio-bar" aria-label="我的组合与持仓联动">
+            <div className="mp-portfolio-bar-left">
+              <span className="mp-portfolio-badge">🎯 我的组合联动</span>
+              {hasUserPortfolio ? (
+                <span className="mp-portfolio-desc">
+                  已同步本地 ETF 组合计划（总资金{' '}
+                  <strong>{portfolio.capital.toLocaleString('zh-CN')} 元</strong>，已录入持仓{' '}
+                  <strong>{portfolio.holdings.length} 只</strong>，当前看板命中{' '}
+                  <strong>{portfolioMatchedCount} 只</strong> 持仓/计划方向标的）
+                </span>
+              ) : (
+                <span className="mp-portfolio-desc">
+                  尚未配置 ETF 组合计划；前往「代码查询」录入计划资金与持仓后，本看板将自动联动提示底仓/波段成数。
+                </span>
+              )}
+            </div>
+            <div className="mp-portfolio-bar-right">
+              {hasUserPortfolio && (
+                <button
+                  type="button"
+                  className={`mp-sig-chip ${categoryFilter === 'PORTFOLIO' ? 'active' : ''}`}
+                  onClick={() => setCategoryFilter(prev => (prev === 'PORTFOLIO' ? 'ALL' : 'PORTFOLIO'))}
+                >
+                  {categoryFilter === 'PORTFOLIO' ? '显示全部 ETF' : `只看我的持仓/组合 (${portfolioMatchedCount})`}
+                </button>
+              )}
+              <Link to="/code-lookup?code=510300" className="mp-deep-link">
+                管理组合仓位 →
+              </Link>
+            </div>
+          </section>
+
+          {/* ================= 下半部分：各个 ETF 消息面研判看板 ================= */}
+          <section className="mp-etf-section" aria-label="各 ETF 消息面利好利空与新闻详情">
+            <div className="mp-etf-header">
+              <div>
+                <h3>各 ETF 消息面倾向、估值四象限与对应新闻详情</h3>
+                <p>自动结合消息含金量（L1~L3）、实时 IOPV 溢价率、当日量价真伪与估值位置综合研判；点击消息可看完整正文详情。</p>
+              </div>
+
+              <div className="mp-add-etf-box">
+                <form
+                  onSubmit={e => {
+                    e.preventDefault()
+                    if (searchHits.length > 0) {
+                      handleAddCustomEtf(searchHits[0].code, searchHits[0].name)
+                    } else if (searchInput.trim()) {
+                      handleAddCustomEtf(searchInput.trim())
+                    }
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={searchInput}
+                    onChange={e => setSearchInput(e.target.value)}
+                    onFocus={() => {
+                      if (searchHits.length > 0) setDropdownOpen(true)
+                    }}
+                    onBlur={() => window.setTimeout(() => setDropdownOpen(false), 180)}
+                    placeholder="添加自选 ETF（输代码如 512660 或 军工/游戏）"
+                    className="mp-add-etf-input"
+                    aria-label="搜索并添加自选 ETF"
+                  />
+                  <button type="submit" className="mp-add-etf-btn">
+                    + 加自选
+                  </button>
+                </form>
+
+                {dropdownOpen && (searchingEtf || searchHits.length > 0) && (
+                  <div className="mp-search-dropdown" role="listbox">
+                    {searchingEtf && searchHits.length === 0 ? (
+                      <div className="mp-search-empty">正在检索挂牌 ETF…</div>
+                    ) : (
+                      searchHits.map(hit => (
+                        <button
+                          key={hit.instrumentCode}
+                          type="button"
+                          className="mp-search-option"
+                          onMouseDown={e => {
+                            e.preventDefault()
+                            handleAddCustomEtf(hit.code, hit.name)
+                          }}
+                        >
+                          <span className="mp-opt-code">{hit.code}</span>
+                          <span className="mp-opt-name">{hit.name || 'ETF'}</span>
+                          <span className="mp-opt-add">加入看板</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 倾向筛选胶囊 + 板块分类标签 */}
+            <div className="mp-filter-bar">
+              <div className="mp-signal-filters" role="group" aria-label="按消息面倾向筛选">
+                <button
+                  type="button"
+                  className={`mp-sig-chip ${signalFilter === 'ALL' ? 'active' : ''}`}
+                  onClick={() => setSignalFilter('ALL')}
+                >
+                  全部 ({snapshot.signalSummary.totalCount})
+                </button>
+                <button
+                  type="button"
+                  className={`mp-sig-chip chip-bullish ${signalFilter === 'BULLISH' ? 'active' : ''}`}
+                  onClick={() => setSignalFilter('BULLISH')}
+                >
+                  ▲ 利好 ({snapshot.signalSummary.bullishCount})
+                </button>
+                <button
+                  type="button"
+                  className={`mp-sig-chip chip-wait ${signalFilter === 'WAIT' ? 'active' : ''}`}
+                  onClick={() => setSignalFilter('WAIT')}
+                >
+                  ◆ 震荡等待 ({snapshot.signalSummary.waitCount})
+                </button>
+                <button
+                  type="button"
+                  className={`mp-sig-chip chip-bearish ${signalFilter === 'BEARISH' ? 'active' : ''}`}
+                  onClick={() => setSignalFilter('BEARISH')}
+                >
+                  ▼ 利空 ({snapshot.signalSummary.bearishCount})
+                </button>
+                <button
+                  type="button"
+                  className={`mp-sig-chip chip-resonance ${signalFilter === 'LOW_RESONANCE' ? 'active' : ''}`}
+                  onClick={() => setSignalFilter('LOW_RESONANCE')}
+                >
+                  💎 低估区观察 ({lowResonanceCount})
+                </button>
+              </div>
+
+              <div className="mp-category-tabs" role="tablist" aria-label="按板块筛选 ETF">
+                {CATEGORY_TABS.map(tab => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={categoryFilter === tab.key}
+                    className={`mp-cat-tab ${categoryFilter === tab.key ? 'active' : ''}`}
+                    onClick={() => setCategoryFilter(tab.key)}
+                  >
+                    {tab.label}
+                    {tab.key === 'PORTFOLIO' && portfolioMatchedCount > 0 ? ` (${portfolioMatchedCount})` : ''}
+                    {tab.key === 'CUSTOM' && customCodes.length > 0 ? ` (${customCodes.length})` : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* ETF 卡片网格 */}
+            {filteredEtfs.length === 0 ? (
+              <div className="market-watch-empty">
+                {categoryFilter === 'PORTFOLIO'
+                  ? '尚未在「代码查询」配置组合计划或录入持仓，点击上方「管理组合仓位 →」即可设置。'
+                  : categoryFilter === 'CUSTOM' && customCodes.length === 0
+                    ? '尚未添加自选 ETF，可在右上方输入框搜索代码或名称（如 512660 / 军工 / 游戏）一键添加。'
+                    : '当前筛选条件下暂无匹配的 ETF 标的。'}
+              </div>
+            ) : (
+              <div className="mp-etf-grid">
+                {filteredEtfs.map((card: EtfPulseCard) => {
+                  const sig = signalMeta(card.signal)
+                  const pCls = trendClass(card.pctChange)
+                  const pHint = portfolioHintsByCode[card.code]
+                  const pr = card.premiumRisk
+                  const showPremiumPill =
+                    pr &&
+                    (card.qdii ||
+                      pr.level === 'DANGER' ||
+                      pr.level === 'WARN' ||
+                      pr.level === 'DISCOUNT' ||
+                      (pr.premiumRatePct !== null && Math.abs(pr.premiumRatePct) >= 0.8))
+                  const trackOpen = Boolean(expandedTracks[card.code])
+
+                  return (
+                    <article key={card.code} className={`mp-etf-card ${sig.cls}`}>
+                      <header className="mp-etf-card-top">
+                        <div className="mp-etf-identity">
+                          <div className="mp-etf-title-line">
+                            <h4>{card.name}</h4>
+                            <span className="mp-etf-code">{card.code}</span>
+                            <span className="mp-etf-cat">{card.categoryLabel}</span>
+                            {card.qdii && <span className="mp-etf-qdii">跨境QDII</span>}
+                            {pHint?.holding && <span className="mp-etf-held-tag">我的持仓</span>}
+                          </div>
+                          <div className="mp-etf-quote-line">
+                            <span className={`mp-etf-price ${pCls}`}>{plainNum(card.price, 3)}</span>
+                            <span className={`mp-etf-pct ${pCls}`}>{signedNum(card.pctChange, 2, '%')}</span>
+                            {card.amountYi !== null && (
+                              <span className="mp-etf-meta">成交 {plainNum(card.amountYi, 2, '亿')}</span>
+                            )}
+                            {card.scaleYi !== null && card.scaleYi > 0 && (
+                              <span className="mp-etf-meta">规模 {plainNum(card.scaleYi, 1, '亿')}</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="mp-etf-top-right">
+                          <div className={`mp-signal-badge ${sig.cls}`}>
+                            <span>{sig.icon}</span>
+                            <span>{card.signalLabel}</span>
+                          </div>
+                          {card.custom && (
+                            <button
+                              type="button"
+                              className="mp-remove-custom"
+                              onClick={() => handleRemoveCustomEtf(card.code, card.name)}
+                              title="从我的自选移除"
+                            >
+                              移除
+                            </button>
+                          )}
+                        </div>
+                      </header>
+
+                      {/* 四象限估值共振 + 实时 IOPV 溢价率风控灯 + 当日量价成色校验 */}
+                      <div className="mp-factor-ribbon">
+                        {card.quadrant && (
+                          <span
+                            className={`mp-quad-pill ${quadrantClass(card.quadrant.quadrantCode)}`}
+                            title={card.quadrant.actionHint}
+                          >
+                            ❖ {card.quadrant.quadrantLabel}
+                            {card.quadrant.pePercentile !== null
+                              ? ` (PE分位 ${plainNum(card.quadrant.pePercentile, 0)}%)`
+                              : card.quadrant.pricePercentile1Y !== null
+                                ? ` (1年位置 ${plainNum(card.quadrant.pricePercentile1Y, 0)}%)`
+                                : ''}
+                          </span>
+                        )}
+
+                        {showPremiumPill && pr && (
+                          <span
+                            className={`mp-prem-pill prem-${pr.level.toLowerCase()}`}
+                            title={`${pr.advice}${pr.iopv !== null ? `（参考净值 IOPV: ${pr.iopv}）` : ''}`}
+                          >
+                            {pr.level === 'DANGER' ? '🚨 ' : pr.level === 'WARN' ? '⚠️ ' : '⚖️ '}
+                            {pr.label}
+                          </span>
+                        )}
+
+                        {card.tapeVerify && card.tapeVerify.verifyCode !== 'UNAVAILABLE' && (
+                          <span
+                            className={`mp-tape-pill ${tapeClass(card.tapeVerify.verifyCode)}`}
+                            title={card.tapeVerify.detail}
+                          >
+                            {card.tapeVerify.verifyLabel}
+                            {card.tapeVerify.volumeRatio !== null
+                              ? ` · 量比 ${plainNum(card.tapeVerify.volumeRatio, 2)}`
+                              : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* 我的组合持仓联动提示条 */}
+                      {pHint?.inPortfolio && pHint.positionNote && (
+                        <div className="mp-card-portfolio-tip">
+                          <span className="mp-tip-main">🎯 {pHint.positionNote}</span>
+                          {pHint.pnlPct !== null && (
+                            <span className={`mp-tip-pnl ${trendClass(pHint.pnlPct)}`}>
+                              持仓浮盈亏 {signedNum(pHint.pnlPct, 2, '%')}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* 核心研判结论与依据 */}
+                      <div className="mp-etf-verdict-box">
+                        <div className="mp-etf-headline">{card.headline}</div>
+                        {card.catalysts.length > 0 && (
+                          <div className="mp-catalyst-row">
+                            {card.catalysts.map(cat => (
+                              <span key={cat} className="mp-catalyst-pill">
+                                #{cat}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <p className="mp-etf-rationale">{card.rationale}</p>
+                        {card.quadrant && card.quadrant.quadrantCode !== 'UNAVAILABLE' && (
+                          <div className="mp-quad-hint-line">💡 估值共振参考：{card.quadrant.actionHint}</div>
+                        )}
+                      </div>
+
+                      {/* 关联重要消息面列表（带 L1/L2/L3 硬核等级，点击打开新闻详情） */}
+                      <div className="mp-etf-news-box">
+                        <div className="mp-etf-news-header">
+                          <span>重要关联消息面 ({card.news.length})</span>
+                          <div className="mp-etf-card-links">
+                            {card.trackRecord && (
+                              <button
+                                type="button"
+                                className="mp-track-toggle-btn"
+                                onClick={() =>
+                                  setExpandedTracks(prev => ({ ...prev, [card.code]: !prev[card.code] }))
+                                }
+                              >
+                                📊 历史T+N账本 {trackOpen ? '▴' : '▾'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="mp-track-toggle-btn"
+                              onClick={() => {
+                                const res = toggleCompareEntry(user?.id, {
+                                  code: card.code,
+                                  name: card.name,
+                                  assetType: 'ETF',
+                                })
+                                if (res.limitReached) {
+                                  setToastMsg('PK 对比篮最多支持 4 只标的，可前往代码查询页对比或清空')
+                                } else {
+                                  setToastMsg(
+                                    res.added
+                                      ? `已将 ${card.name} 加入 PK 对比篮（${res.list.length}/4），可在代码查询页横向对比`
+                                      : `已将 ${card.name} 移出 PK 对比篮`,
+                                  )
+                                }
+                              }}
+                            >
+                              {isInCompareBasket(user?.id, card.code) ? '✓ 已在PK篮' : '+ PK对比'}
+                            </button>
+                            <Link to={`/code-lookup?code=${card.code}`} className="mp-deep-link">
+                              六维诊断 →
+                            </Link>
+                          </div>
+                        </div>
+
+                        {trackOpen && card.trackRecord && (
+                          <div className="mp-track-panel">
+                            <div className="mp-track-note">{card.trackRecord.summaryNote}</div>
+                            <TrackBucketRow title="历史判【利好】" stats={card.trackRecord.bullishStats} />
+                            <TrackBucketRow title="历史判【利空】" stats={card.trackRecord.bearishStats} />
+                          </div>
+                        )}
+
+                        {card.news.length === 0 ? (
+                          <div className="mp-etf-no-news">
+                            今日暂无该细分方向突发快讯，走势主要由市场整体流动性与估值位置主导。
+                          </div>
+                        ) : (
+                          <ul className="mp-etf-news-list">
+                            {card.news.map(item => (
+                              <li key={item.id}>
+                                <button
+                                  type="button"
+                                  className="mp-news-row-btn"
+                                  onClick={() =>
+                                    setSelectedNews({
+                                      item,
+                                      etfContext: card,
+                                    })
+                                  }
+                                >
+                                  <div className="mp-news-row-main">
+                                    <span className={`mp-tier-badge ${tierClass(item.tier)}`}>
+                                      {item.tier || 'L3'}
+                                    </span>
+                                    <span className={`mp-pol-tag ${polarityClass(item.polarity)}`}>
+                                      {item.polarityLabel}
+                                    </span>
+                                    <span className="mp-news-row-title">{item.title}</span>
+                                  </div>
+                                  <div className="mp-news-row-meta">
+                                    <span>
+                                      {item.source}
+                                      {item.publishedAt ? ` · ${item.publishedAt.slice(5)}` : ''}
+                                    </span>
+                                    <span className="mp-news-detail-cue">详情 ›</span>
+                                  </div>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* ================= 底部切换区：7x24 实时重要快讯流 & 每日归档日报 ================= */}
+          <section className="mp-bottom-panel">
+            <div className="mp-bottom-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeBottomTab === 'LIVE_FEED'}
+                className={`mp-bottom-tab ${activeBottomTab === 'LIVE_FEED' ? 'active' : ''}`}
+                onClick={() => setActiveBottomTab('LIVE_FEED')}
+              >
+                ⚡ 7×24 实时重要财经快讯 ({snapshot.liveFeed.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeBottomTab === 'DAILY_REPORTS'}
+                className={`mp-bottom-tab ${activeBottomTab === 'DAILY_REPORTS' ? 'active' : ''}`}
+                onClick={() => setActiveBottomTab('DAILY_REPORTS')}
+              >
+                📑 每日归档日报（消息面日报 & ETF 估值日报）
+              </button>
+            </div>
+
+            {activeBottomTab === 'LIVE_FEED' ? (
+              <div className="mp-livefeed-list">
+                {snapshot.liveFeed.length === 0 ? (
+                  <div className="market-watch-empty">暂未抓取到最新实时快讯</div>
+                ) : (
+                  snapshot.liveFeed.map(item => (
+                    <div
+                      key={item.id}
+                      className="mp-feed-item"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedNews({ item })}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setSelectedNews({ item })
+                        }
+                      }}
+                    >
+                      <div className="mp-feed-time-col">
+                        <span className="mp-feed-clock">
+                          {item.publishedAt ? item.publishedAt.slice(11, 16) : '--:--'}
+                        </span>
+                        <span className="mp-feed-day">
+                          {item.publishedAt ? item.publishedAt.slice(5, 10) : ''}
+                        </span>
+                      </div>
+                      <div className="mp-feed-body-col">
+                        <div className="mp-feed-head">
+                          <span className={`mp-tier-badge ${tierClass(item.tier)}`}>{item.tierLabel}</span>
+                          <span className={`mp-pol-tag ${polarityClass(item.polarity)}`}>{item.polarityLabel}</span>
+                          {item.tags.slice(0, 3).map(t => (
+                            <span key={t} className="mp-feed-tag">
+                              {t}
+                            </span>
+                          ))}
+                          <span className="mp-feed-source">{item.source}</span>
+                        </div>
+                        <h4 className="mp-feed-title">{item.title}</h4>
+                        <p className="mp-feed-snippet">{item.content}</p>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            ) : (
+              <div className="market-watch-grid">
+                {ARCHIVE_CARDS.map(card => (
+                  <LatestWatchCard key={card.edition} config={card} refreshTrigger={archiveTick} />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {snapshot.degradations.length > 0 && (
+            <div className="mp-degradation-box">
+              <strong>数据源状态提示：</strong>
+              <span>{snapshot.degradations.join('；')}</span>
+            </div>
+          )}
+
+          <footer className="mp-disclaimer">{snapshot.disclaimer}</footer>
+        </>
+      ) : null}
+
+      {/* ================= 新闻详情阅读弹窗 ================= */}
+      {selectedNews && (
+        <div
+          className="mp-modal-scrim"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mp-news-modal-title"
+          onClick={() => setSelectedNews(null)}
+        >
+          <div className="mp-modal-card" onClick={e => e.stopPropagation()}>
+            <header className="mp-modal-header">
+              <div className="mp-modal-badges">
+                <span className={`mp-tier-badge ${tierClass(selectedNews.item.tier)}`}>
+                  {selectedNews.item.tierLabel}
+                </span>
+                <span className={`mp-pol-tag ${polarityClass(selectedNews.item.polarity)}`}>
+                  {selectedNews.item.polarityLabel}
+                </span>
+                {selectedNews.item.tags.map(tag => (
+                  <span key={tag} className="mp-feed-tag">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="mp-modal-close"
+                onClick={() => setSelectedNews(null)}
+                aria-label="关闭新闻详情"
+              >
+                ✕
+              </button>
+            </header>
+
+            <h3 id="mp-news-modal-title" className="mp-modal-title">
+              {selectedNews.item.title}
+            </h3>
+
+            <div className="mp-modal-meta">
+              <span>来源：{selectedNews.item.source}</span>
+              {selectedNews.item.publishedAt && <span>发布时间：{selectedNews.item.publishedAt}</span>}
+            </div>
+
+            {selectedNews.etfContext && (
+              <div className={`mp-modal-etf-context ${signalMeta(selectedNews.etfContext.signal).cls}`}>
+                <div className="mp-modal-etf-head">
+                  <strong>
+                    关联标的：{selectedNews.etfContext.name}（{selectedNews.etfContext.code}）
+                  </strong>
+                  <div className="mp-modal-etf-badges">
+                    {selectedNews.etfContext.quadrant && (
+                      <span className={`mp-quad-pill ${quadrantClass(selectedNews.etfContext.quadrant.quadrantCode)}`}>
+                        {selectedNews.etfContext.quadrant.quadrantLabel}
+                      </span>
+                    )}
+                    <span className={`mp-signal-badge ${signalMeta(selectedNews.etfContext.signal).cls}`}>
+                      {selectedNews.etfContext.signalLabel}
+                    </span>
+                  </div>
+                </div>
+                <p>{selectedNews.etfContext.rationale}</p>
+              </div>
+            )}
+
+            <div className="mp-modal-impact">
+              <strong>消息面线索：</strong>
+              <span>{selectedNews.item.impactNote}</span>
+            </div>
+
+            <div className="mp-modal-content">
+              {selectedNews.item.content.split('\n').map((para, idx) =>
+                para.trim() ? <p key={idx}>{para.trim()}</p> : null,
+              )}
+            </div>
+
+            <footer className="mp-modal-footer">
+              <span className="mp-modal-disclaimer">以上内容抓取自公开财经资讯，仅供核实参考，不构成投资建议。</span>
+              <div className="mp-modal-actions">
+                {(() => {
+                  const safeUrl = safeHttpUrl(selectedNews.item.url)
+                  return safeUrl ? (
+                    <a
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mp-btn mp-btn-primary"
+                    >
+                      查看媒体原文 ↗
+                    </a>
+                  ) : null
+                })()}
+                <button type="button" className="mp-btn mp-btn-secondary" onClick={() => setSelectedNews(null)}>
+                  关闭
+                </button>
+              </div>
+            </footer>
+          </div>
         </div>
-      </section>
+      )}
     </div>
   )
 }

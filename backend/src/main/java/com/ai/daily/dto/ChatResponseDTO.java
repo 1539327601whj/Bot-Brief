@@ -20,5 +20,7 @@ public class ChatResponseDTO {
         private String title;
         private String edition;
         private String createdAt;
+        /** 可选：命中本地投研数仓事实快照时携带标的代码，前端点击可直达 /code-lookup?code=... */
+        private String lookupCode;
     }
 }

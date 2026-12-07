@@ -153,7 +153,11 @@ class TencentClient:
         limit: int | None = None,
         adj_type: str = "QFQ",
     ) -> list[dict[str, Any]]:
+        if (market or "").strip().upper() in ("CSI", "OFFSHORE"):
+            return []
         symbol = tencent_symbol(raw_code, market)
+        if not (len(symbol) == 8 and symbol[:2] in ("sh", "sz", "bj") and symbol[2:].isdigit()):
+            return []
         wanted = limit or self.config.kline_limit
         mode = "qfq" if adj_type == "QFQ" else "day"
         payload_key = "qfqday" if adj_type == "QFQ" else "day"
@@ -166,7 +170,7 @@ class TencentClient:
             if not isinstance(data, dict):
                 # 超出可选范围时腾讯回 data:[] 且 msg=param error；此时已经没有更早的数据。
                 break
-            rows = data.get(payload_key) or []
+            rows = data.get(payload_key) or data.get("day") or []
             page = parse_kline_rows(rows, adj_type)
             if not page:
                 break

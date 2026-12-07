@@ -215,9 +215,20 @@ jobs:
           mv -f "$DEPLOY_DIR/.env.deploy.new" "$DEPLOY_DIR/.env.deploy"
           install -m 644 docker-compose.yml "$DEPLOY_DIR/docker-compose.yml.new"
           mv -f "$DEPLOY_DIR/docker-compose.yml.new" "$DEPLOY_DIR/docker-compose.yml"
+          warehouse_schema_ready=$(MYSQL_PWD="$(awk -F= '$1 == "DB_PASSWORD" {sub(/^[^=]*=/, ""); print; exit}' backend.env)" mysql \
+            --protocol=TCP --connect-timeout=10 -N -s \
+            -h "$db_host" \
+            -P "$(awk -F= '$1 == "DB_PORT" {print $2; exit}' backend.env)" \
+            -u "$(awk -F= '$1 == "DB_USER" {print $2; exit}' backend.env)" \
+            "$(awk -F= '$1 == "DB_NAME" {print $2; exit}' backend.env)" \
+            -e "SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'md_sync_job';" 2>/dev/null || echo "0")
+          compose_services="backend poller"
+          if [ "$(printf '%s' "$warehouse_schema_ready" | tr -d '\r\n')" = "1" ]; then
+            compose_services="backend poller warehouse"
+          fi
           cd "$DEPLOY_DIR"
 
-          BACKEND_IMAGE="$IMAGE_TAG" POLLER_IMAGE="$POLLER_TAG" docker compose --env-file .env.deploy up -d --no-build --force-recreate backend poller
+          BACKEND_IMAGE="$IMAGE_TAG" POLLER_IMAGE="$POLLER_TAG" docker compose --env-file .env.deploy up -d --no-build --force-recreate $compose_services
           healthy=false
           for attempt in $(seq 1 30); do
             if curl -fsS --max-time 5 http://127.0.0.1:8081/api/health >/dev/null; then
@@ -241,7 +252,7 @@ jobs:
             if [ -n "$previous_image" ] && docker image inspect "$previous_image" >/dev/null 2>&1; then
               echo "Rolling back to $previous_image"
               if [ -n "$previous_poller" ] && docker image inspect "$previous_poller" >/dev/null 2>&1; then
-                BACKEND_IMAGE="$previous_image" POLLER_IMAGE="$previous_poller" docker compose --env-file .env.deploy up -d --no-build --force-recreate backend poller
+                BACKEND_IMAGE="$previous_image" POLLER_IMAGE="$previous_poller" docker compose --env-file .env.deploy up -d --no-build --force-recreate $compose_services
               else
                 BACKEND_IMAGE="$previous_image" docker compose --env-file .env.deploy up -d --no-build --force-recreate backend
               fi

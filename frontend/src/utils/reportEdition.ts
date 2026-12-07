@@ -3,6 +3,7 @@ import dayjs from './dayjs'
 const PUBLIC_SLOT: Record<string, string> = {
   morning: '08:00',
   evening: '20:00',
+  market_watch_pulse: '15:35',
   market_watch_evening: '18:00',
   market_watch_morning: '08:00',
   etf_evening: '18:00',
@@ -76,6 +77,9 @@ export function getReportEditionInfo(edition: string, displayTime?: string, repo
   }
   if (edition === 'market_watch_morning') {
     return { icon: '📈', label: '历史市场观察早间版', shortLabel: '历史早报', className: 'tag tag-etf', version: '市场观察', expectedLabel: '--:--' }
+  }
+  if (edition === 'market_watch_pulse') {
+    return { icon: '📡', label: '大盘与 ETF 消息面日报', shortLabel: '消息面日报', className: 'tag tag-etf-evening', version: '市场观察', expectedLabel: '15:35' }
   }
   if (edition === 'market_watch_evening') {
     return { icon: '📊', label: 'ETF 行情日报', shortLabel: 'ETF 日报', className: 'tag tag-etf-evening', version: 'ETF/A股观察', expectedLabel: '18:00' }

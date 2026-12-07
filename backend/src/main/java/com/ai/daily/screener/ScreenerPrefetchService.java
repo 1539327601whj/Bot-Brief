@@ -230,6 +230,15 @@ public class ScreenerPrefetchService {
         return snapshotFor(latest);
     }
 
+    public Optional<MarketDataClient.UniverseSnapshot> latestSnapshotUpTo(
+            LocalDate date, LocalDate floor) {
+        if (date == null) return Optional.empty();
+        if (floor == null) return latestSnapshotUpTo(date, 0);
+        if (floor.isAfter(date)) return Optional.empty();
+        int maxStaleDays = (int) Math.max(1L, java.time.temporal.ChronoUnit.DAYS.between(floor, date));
+        return latestSnapshotUpTo(date, maxStaleDays);
+    }
+
     private static StockRow toRow(ScreenerUniverseStock d) {
         StockRow row = new StockRow();
         row.setCode(d.getStockCode());

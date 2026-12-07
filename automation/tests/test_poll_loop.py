@@ -101,5 +101,32 @@ class IndexPoolGateTests(unittest.TestCase):
         self.assertFalse(poll_loop.sync_index_pool_once(index_pool_sync=module, now=MONDAY_AFTERNOON))
 
 
+class MarketPulseGateTests(unittest.TestCase):
+    """大盘与 ETF 消息面日报 15:35 收盘后日更门控。"""
+
+    def test_syncs_after_15_35_on_weekday_when_not_settled(self):
+        due = datetime(2026, 8, 31, 15, 36, tzinfo=BEIJING)
+        self.assertTrue(poll_loop.should_sync_market_pulse(due, None))
+        self.assertTrue(poll_loop.should_sync_market_pulse(due, "2026-08-28"))
+
+    def test_does_not_sync_before_15_35_or_twice_or_on_weekend(self):
+        before = datetime(2026, 8, 31, 15, 34, tzinfo=BEIJING)
+        due = datetime(2026, 8, 31, 15, 40, tzinfo=BEIJING)
+        self.assertFalse(poll_loop.should_sync_market_pulse(before, None))
+        self.assertFalse(poll_loop.should_sync_market_pulse(due, "2026-08-31"))
+        self.assertFalse(poll_loop.should_sync_market_pulse(SATURDAY, None))
+
+    def test_sync_market_pulse_once_isolates_exceptions(self):
+        due = datetime(2026, 8, 31, 15, 40, tzinfo=BEIJING)
+        module = Mock()
+        module.settled_date.return_value = None
+        module.sync_market_pulse.return_value = True
+        self.assertTrue(poll_loop.sync_market_pulse_once(market_pulse_sync=module, now=due))
+        module.sync_market_pulse.assert_called_once_with()
+
+        module.sync_market_pulse.side_effect = RuntimeError("网络抖动")
+        self.assertFalse(poll_loop.sync_market_pulse_once(market_pulse_sync=module, now=due))
+
+
 if __name__ == "__main__":
     unittest.main()

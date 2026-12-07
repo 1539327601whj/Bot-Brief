@@ -34,6 +34,7 @@ public class InstrumentResolver {
     private static final Set<String> KNOWN_INDEX_CODES = Set.of(
             "000300", "000905", "000852", "000016", "000688", "000906", "000985",
             "399001", "399005", "399006", "399300", "399905", "399852",
+            "899050",
             "930740", "931643", "931079", "931151", "932000", "H30533"
     );
 
@@ -48,7 +49,7 @@ public class InstrumentResolver {
         // 用户显式写了交易所前缀：SH000300 / SZ399006。前缀只保留在 market，
         // rawCode 仍是裸代码，保证同一个标的在不同写法下落到同一个键。
         String explicitMarket = null;
-        if (code.length() > 2 && (code.startsWith("SH") || code.startsWith("SZ"))) {
+        if (code.length() > 2 && (code.startsWith("SH") || code.startsWith("SZ") || code.startsWith("BJ"))) {
             explicitMarket = code.substring(0, 2);
             code = code.substring(2);
         }
@@ -76,10 +77,12 @@ public class InstrumentResolver {
             return InstrumentCode.index(explicitMarket + code, explicitMarket);
         }
         if (KNOWN_INDEX_CODES.contains(code) || code.startsWith("399")) {
-            // 与 Python 的 index_market 对齐：399xxx 是深证，93/H3 是中证，其余按沪市。
+            // 与 Python 的 index_market 对齐：399xxx 是深证，899xxx 是北证，93/H3 是中证，其余按沪市。
             String rawIndex;
             if (code.startsWith("399")) {
                 rawIndex = "SZ" + code;
+            } else if (code.startsWith("899")) {
+                rawIndex = "BJ" + code;
             } else if (code.startsWith("93") || code.startsWith("H3")) {
                 rawIndex = code;
             } else {
@@ -90,7 +93,7 @@ public class InstrumentResolver {
         if (isEtfShaped(code)) {
             return InstrumentCode.etf(code, marketOfEtf(code));
         }
-        return InstrumentCode.stock(code, InstrumentCode.guessMarket(code));
+        return InstrumentCode.stock(code, explicitMarket != null ? explicitMarket : InstrumentCode.guessMarket(code));
     }
 
     /** 只做去空白、大写、去前缀；不校验长度（指数代码可能是 H30533）。 */
@@ -135,6 +138,9 @@ public class InstrumentResolver {
         if ("SZ".equals(market)) {
             return code.startsWith("399");
         }
+        if ("BJ".equals(market)) {
+            return code.length() == 6 && code.startsWith("899");
+        }
         return false;
     }
 
@@ -149,6 +155,9 @@ public class InstrumentResolver {
         String value = code.toUpperCase(Locale.ROOT);
         if (value.startsWith("SZ") || value.startsWith("399")) {
             return "SZ";
+        }
+        if (value.startsWith("BJ") || value.startsWith("899")) {
+            return "BJ";
         }
         if (value.startsWith("CSI") || value.startsWith("93") || value.startsWith("H3")) {
             return "CSI";
@@ -165,7 +174,7 @@ public class InstrumentResolver {
             return null;
         }
         String value = indexCode.strip().toUpperCase(Locale.ROOT);
-        if (value.startsWith("SH") || value.startsWith("SZ")) {
+        if (value.startsWith("SH") || value.startsWith("SZ") || value.startsWith("BJ")) {
             return value.substring(2);
         }
         return value;

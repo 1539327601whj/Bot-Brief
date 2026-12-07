@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+import api from '../../../utils/api'
 import type {
   CoreView,
   DetailView,
@@ -314,6 +316,7 @@ export function PeersTab({ core, detail, industry }: {
       {peers ? <DimensionDetail dimension={peers} /> : (
         <p className="cl-empty">该标的类型没有同行对比维度。</p>
       )}
+      {core.assetType === 'STOCK' && <LocalIndustryMomentumCard currentIndustry={core.industry} />}
       <IndustryDonut items={industry} />
       {detail?.indexProfile.data && <IndexProfileCard profile={detail.indexProfile.data} status={detail.indexProfile.status} note={detail.indexProfile.note} />}
       {!detail?.indexProfile.data && detail && (
@@ -324,6 +327,98 @@ export function PeersTab({ core, detail, industry }: {
         同行对比按<b>同行业市值靠前的样本</b>计算；样本不足 8 只时该维度判为不适用，
         页面不会用更小的样本硬算一个分位。
       </p>
+    </div>
+  )
+}
+
+interface LocalIndustryRow {
+  industry: string
+  stockCount: number
+  totalMarketCapYi: number | null
+  marketCapSharePct: number | null
+  marketCapShareDeltaPct: number | null
+  medianRoe: number | null
+  medianRevenueGrowth: number | null
+  medianProfitGrowth: number | null
+  dualExpandingRatioPct: number | null
+  medianPeTtm: number | null
+  medianChange60d: number | null
+  stage: string
+  stageLabel: string
+  factNote: string
+}
+
+interface LocalIndustryRadar {
+  snapshotTradeDate: string | null
+  industryCount: number
+  industries: LocalIndustryRow[]
+  disclaimer: string
+}
+
+function LocalIndustryMomentumCard({ currentIndustry }: { currentIndustry: string | null }) {
+  const [radar, setRadar] = useState<LocalIndustryRadar | null>(null)
+
+  useEffect(() => {
+    let active = true
+    api
+      .get('/stock-screener/industry-momentum')
+      .then(res => {
+        if (active && res.data?.code === 200 && res.data.data) {
+          setRadar(res.data.data as LocalIndustryRadar)
+        }
+      })
+      .catch(() => {
+        /* 零外呼本地接口，若快照尚未生成则静默不渲染 */
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  if (!radar || radar.industries.length === 0) return null
+
+  const matched = currentIndustry
+    ? radar.industries.find(r => r.industry === currentIndustry) ?? null
+    : null
+
+  return (
+    <div className="cl-subcard" aria-label="所属行业当期经营截面">
+      <header>
+        <h4>
+          {matched ? `所属行业截面 · ${matched.industry}（${matched.stageLabel}）` : '全市场行业经营截面汇总'}
+        </h4>
+        <span>本地快照日 {radar.snapshotTradeDate || '—'} · 零外呼</span>
+      </header>
+
+      {matched ? (
+        <>
+          <div className="cl-numbers">
+            <NumberCell label="行业样本数" value={`${matched.stockCount} 只`} />
+            <NumberCell
+              label="市值份额"
+              value={
+                matched.marketCapSharePct != null
+                  ? `${num(matched.marketCapSharePct, 2)}%${matched.marketCapShareDeltaPct != null ? ` (${signedPct(matched.marketCapShareDeltaPct, 2)})` : ''}`
+                  : '—'
+              }
+            />
+            <NumberCell label="中位 ROE" value={matched.medianRoe != null ? `${num(matched.medianRoe, 1)}%` : '—'} />
+            <NumberCell label="中位营收同比" value={signedPct(matched.medianRevenueGrowth, 1)} />
+            <NumberCell label="中位净利同比" value={signedPct(matched.medianProfitGrowth, 1)} />
+            <NumberCell
+              label="盈利且双正增长占比"
+              value={matched.dualExpandingRatioPct != null ? `${num(matched.dualExpandingRatioPct, 1)}%` : '—'}
+            />
+            <NumberCell label="盈利股中位 PE" value={num(matched.medianPeTtm, 1)} />
+            <NumberCell label="中位 60 日涨跌" value={signedPct(matched.medianChange60d, 1)} />
+          </div>
+          <p className="cl-note" style={{ marginTop: 8 }}>{matched.factNote}</p>
+        </>
+      ) : (
+        <p className="cl-note">
+          当前个股行业（{currentIndustry || '未标明'}）在最新快照池中样本不足 3 只；已汇总其余 {radar.industryCount} 个行业的截面表现，可在「低估精选」页展开查看完整行业列表。
+        </p>
+      )}
     </div>
   )
 }

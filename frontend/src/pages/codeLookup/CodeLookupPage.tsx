@@ -2,12 +2,26 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import api from '../../utils/api'
+import {
+  assignPortfolioBenchmark,
+  inferCorePortfolioGroup,
+  INVESTMENT_SYNC_EVENT,
+  isInCompareBasket,
+  isInWatchlistEtf,
+  isValidEtfCode,
+  readCompareBasket,
+  toggleCompareEntry,
+  toggleWatchlistEtf,
+  type CompareEntry,
+} from '../../utils/investmentStore'
 import type { CoreView, SearchHit } from './types'
 import { useCodeLookup } from './useCodeLookup'
 import { assetTypeLabel, dateTime } from './format'
 import DataQualityBanner from './components/DataQualityBanner'
+import ComparePanel from './components/ComparePanel'
 import DecisionCard from './components/DecisionCard'
 import EtfResearchCard from './components/EtfResearchCard'
+import LivePulseStrip from './components/LivePulseStrip'
 import PortfolioPanel from './components/PortfolioPanel'
 import VerdictHero from './components/VerdictHero'
 import ScoreTiles from './components/ScoreTiles'
@@ -29,7 +43,7 @@ import './CodeLookupV2.css'
 
 // 只有「真的是代码」才跳过搜索直接查询。名称、简称、拼音都要走 /search，
 // 否则 gzmt、茅台这类输入既搜不到、又会被当成代码去查一个不存在的标的。
-const LOOKUP_CODE = /^(?:(?:SH|SZ)?\d{6}|NDX|SP500|GDAXI|HSFML|H3\d{4})$/i
+const LOOKUP_CODE = /^(?:(?:SH|SZ|BJ)?\d{6}|NDX|SP500|GDAXI|HSFML|H3\d{4})$/i
 
 function looksLikeLookupCode(value: string): boolean {
   return LOOKUP_CODE.test(value.trim())
@@ -59,23 +73,42 @@ export default function CodeLookupPage() {
   const [valuationRange, setValuationRange] = useState('5y')
   const [suggestions, setSuggestions] = useState<SearchHit[]>([])
   const [searching, setSearching] = useState(false)
+  const [actionToast, setActionToast] = useState('')
+  const [syncRev, setSyncRev] = useState(0)
   const searchSeq = useRef(0)
 
   const lookup = useCodeLookup()
   const {
     core, coreLoading, coreFailure, detail, detailLoading, detailFailure,
     brief, briefLoading, briefFailure, series, seriesLoading, seriesFailure,
-    notice, recent, load, loadSeries, runBrief, clear,
+    notice, recentItems, load, loadSeries, runBrief, clear,
   } = lookup
 
   const codeReady = looksLikeLookupCode(input)
   const portfolioManaged = user?.accountType === 'NORMAL' && core?.assetType === 'ETF'
 
+  useEffect(() => {
+    const bump = () => setSyncRev(v => v + 1)
+    window.addEventListener('storage', bump)
+    window.addEventListener(INVESTMENT_SYNC_EVENT, bump)
+    return () => {
+      window.removeEventListener('storage', bump)
+      window.removeEventListener(INVESTMENT_SYNC_EVENT, bump)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!actionToast) return
+    const t = window.setTimeout(() => setActionToast(''), 3500)
+    return () => window.clearTimeout(t)
+  }, [actionToast])
+
   // 本地库 + 腾讯 smartbox 搜索（代码 / 名称 / 简称 / 拼音）。
-  // 本地库不触发行情外呼；smartbox 由后端做缓存与限流，前端只做防抖。
+  // 单字中文（如「金」「酒」「煤」「药」「芯」）允许 1 字触发；字母与数字保持 >= 2 字防噪。
   useEffect(() => {
     const q = input.trim()
-    if (q.length < 2 || codeReady) {
+    const minSearchLen = /[\u4e00-\u9fff]/.test(q) ? 1 : 2
+    if (q.length < minSearchLen || codeReady) {
       setSuggestions([])
       setSearching(false)
       return
@@ -194,17 +227,19 @@ export default function CodeLookupPage() {
           </ul>
         )}
         {searching && suggestions.length === 0 && <p className="cl-search-hint">正在搜索标的…</p>}
-        {!searching && input.trim().length >= 2 && !codeReady && suggestions.length === 0 && (
+        {!searching && input.trim().length >= (/[\u4e00-\u9fff]/.test(input) ? 1 : 2) && !codeReady && suggestions.length === 0 && (
           <p className="cl-search-hint">
             没找到匹配的名称。也可以直接输入 6 位代码（如 600519、510300）。
           </p>
         )}
 
-        {recent.length > 0 && !core && (
+        {recentItems.length > 0 && !core && (
           <div className="cl-recent">
             <span>最近查询</span>
-            {recent.map(code => (
-              <button key={code} type="button" className="cl-chip" onClick={() => submit(code)}>{code}</button>
+            {recentItems.map(item => (
+              <button key={item.code} type="button" className="cl-chip" onClick={() => submit(item.code)}>
+                {item.name ? `${item.name} ${item.code}` : item.code}
+              </button>
             ))}
           </div>
         )}
@@ -237,9 +272,29 @@ export default function CodeLookupPage() {
         <PortfolioPanel key={user.id} userId={user.id} core={core} />
       )}
 
+      <ComparePanel
+        userId={user?.id}
+        defaultOpen={searchParams.get('compare') === '1'}
+        onSelectCode={c => submit(c)}
+      />
+
+      {actionToast && (
+        <div className="cl-action-toast" role="status">
+          {actionToast}
+        </div>
+      )}
+
       {core && (
         <>
+          <CrossLinkBar
+            key={`${core.code}-${syncRev}`}
+            userId={user?.id}
+            core={core}
+            isNormalAccount={user?.accountType === 'NORMAL'}
+            onToast={setActionToast}
+          />
           <DataQualityBanner core={core} notice={notice} failure={coreFailure} />
+          <LivePulseStrip core={core} />
 
           {!core.etfResearch?.gold && <DecisionCard core={core} portfolioManaged={portfolioManaged} />}
           <EtfResearchCard core={core} />
@@ -453,4 +508,100 @@ function failureText(failure: import('./useCodeLookup').LookupFailure): { title:
     default:
       return { title: '本次没有取到数据', note: '等一会儿可以再试同一个代码。' }
   }
+}
+
+function CrossLinkBar({
+  userId,
+  core,
+  isNormalAccount,
+  onToast,
+}: {
+  userId?: number
+  core: CoreView
+  isNormalAccount: boolean
+  onToast: (msg: string) => void
+}) {
+  const rawEtfCode = core.assetType === 'ETF' ? core.code.match(/^(5|1)\d{5}$/)?.[0] ?? null : null
+  const inWatchlist = rawEtfCode ? isInWatchlistEtf(userId, rawEtfCode) : false
+  const compareKey = core.assetType === 'INDEX' ? core.inputCode : core.code
+  const inCompare = isInCompareBasket(userId, compareKey)
+  const basket: CompareEntry[] = readCompareBasket(userId)
+  const inferredGroup = inferCorePortfolioGroup(core)
+
+  return (
+    <div className="cl-crosslink-bar" aria-label="跨模块快捷联动">
+      <div className="cl-crosslink-left">
+        <strong>
+          {core.name || core.code}
+          <span className="cl-crosslink-code">{core.code}</span>
+        </strong>
+        <span className="cl-crosslink-meta">
+          {assetTypeLabel(core.assetType)}
+          {core.industry ? ` · ${core.industry}` : ''}
+        </span>
+      </div>
+      <div className="cl-crosslink-actions">
+        {rawEtfCode && isValidEtfCode(rawEtfCode) && (
+          <button
+            type="button"
+            className={`cl-btn ${inWatchlist ? 'cl-btn-active' : ''}`}
+            onClick={() => {
+              const res = toggleWatchlistEtf(userId, rawEtfCode)
+              if (res.limitReached) {
+                onToast('市场观察自选 ETF 最多保存 15 只，请先移除部分旧标的')
+              } else {
+                onToast(
+                  res.added
+                    ? `已将 ${core.name || rawEtfCode} 加入「市场观察」自选看板`
+                    : `已从「市场观察」自选看板移除 ${core.name || rawEtfCode}`,
+                )
+              }
+            }}
+          >
+            {inWatchlist ? '★ 已在市场观察自选' : '☆ 加入市场观察自选'}
+          </button>
+        )}
+
+        {isNormalAccount && rawEtfCode && inferredGroup && (
+          <button
+            type="button"
+            className="cl-btn"
+            onClick={() => {
+              const res = assignPortfolioBenchmark(userId, rawEtfCode, inferredGroup)
+              onToast(res.message)
+            }}
+          >
+            设为组合代表 ETF
+          </button>
+        )}
+
+        <button
+          type="button"
+          className={`cl-btn ${inCompare ? 'cl-btn-active' : ''}`}
+          onClick={() => {
+            const res = toggleCompareEntry(userId, {
+              code: compareKey,
+              name: core.name,
+              assetType: core.assetType,
+            })
+            if (res.limitReached) {
+              onToast('同屏并排 PK 最多支持 4 只标的，请先在对比栏清空或移除一只')
+            } else {
+              onToast(
+                res.added
+                  ? `已加入并排 PK 对比（当前 ${res.list.length}/4 只）`
+                  : `已从并排 PK 对比中移除（剩余 ${res.list.length}/4 只）`,
+              )
+            }
+          }}
+        >
+          {inCompare ? `✓ 已在 PK 对比 (${basket.length}/4)` : `+ 加入 PK 对比 (${basket.length}/4)`}
+        </button>
+
+        <Link to="/stock-pick" className="cl-inline-link">
+          低估精选 →
+        </Link>
+      </div>
+    </div>
+  )
 }

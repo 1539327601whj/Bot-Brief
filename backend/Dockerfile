@@ -22,6 +22,16 @@ FROM eclipse-temurin:17-jre
 
 WORKDIR /app
 
+# 为「策略回测实验室」安装隔离沙箱所需的轻量 Python 3 与 NumPy。
+# 放在 COPY app.jar 之前以命中 Docker 层缓存；优先替换国内镜像源加速腾讯云构建，失败时回退官方源。
+RUN cp -a /etc/apt /tmp/apt-bak \
+    && (sed -i 's@http://archive.ubuntu.com@http://mirrors.cloud.tencent.com@g; s@http://security.ubuntu.com@http://mirrors.cloud.tencent.com@g' \
+          /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true) \
+    && (apt-get update || (rm -rf /etc/apt && mv /tmp/apt-bak /etc/apt && apt-get update)) \
+    && rm -rf /tmp/apt-bak \
+    && apt-get install -y --no-install-recommends python3 python3-numpy \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=builder /app/target/*.jar app.jar
 
 # 固定 UTF-8 与北京时间：避免容器默认 UTC 导致 LocalDate.now()、@PastOrPresent 与 MySQL 时区错位。

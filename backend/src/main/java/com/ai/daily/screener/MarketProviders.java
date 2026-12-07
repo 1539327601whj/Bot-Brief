@@ -52,6 +52,8 @@ final class MarketProviders {
             case "qt.gtimg.cn", "web.ifzq.gtimg.cn", "proxy.finance.qq.com" ->
                     AltQuoteSource.PROVIDER_TENCENT;
             case "hq.sinajs.cn" -> AltQuoteSource.PROVIDER_SINA;
+            case "zhibo.sina.com.cn" -> MarketPulseClient.PROVIDER_SINA_7X24;
+            case "q.stock.sohu.com" -> MarketPulseClient.PROVIDER_SOHU_INDEX;
             case "www.csindex.com.cn", "csindex.com.cn" -> IndexFundPool.SOURCE_CSINDEX;
             case "danjuanfunds.com", "www.danjuanfunds.com" -> IndexFundPool.SOURCE_DANJUAN;
             default -> host;

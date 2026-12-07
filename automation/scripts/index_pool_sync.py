@@ -51,9 +51,10 @@ CSINDEX_CONCURRENCY = 3
 CSINDEX_JITTER_SECONDS = (0.1, 0.3)
 # 一轮最多取多少个中证指数。真到 200+ 条时按 INDEX_POOL_CSINDEX_MAX 往下压。
 INDEX_POOL_CSINDEX_MAX = 250
-# 池子里每只 ETF 推多少根日线。与 etf_report.PRICE_HISTORY_LIMIT（800，约 3.3 年）对齐，
-# 一次拉取零额外外呼，支持在低估精选里算出 3 年年化与 3 年最大回撤修复（ADR-015）。
-POOL_PRICE_BARS = 800
+# 池子里每只 ETF 推多少根日线。1500 根（约 6 年，两页腾讯前复权）满足低估精选近 5 年年化
+# （1250 根窗口 × 80% 覆盖门槛 + 4 年跨度）以及 3 年年化、3 年最大回撤修复的计算要求。
+POOL_PRICE_BARS = 1500
+MIN_FIVE_YEAR_BARS = 1250
 # 与后端 MarketValuationHistoryServiceImpl.MAX_BATCH / 控制器 @Size 一致。
 VALUATION_INGEST_BATCH_SIZE = 250
 # 「本机今天已跑过」的硬哨兵。防的是调试时反复跑把中证官网惹毛，
@@ -376,11 +377,29 @@ def etf_identity(fund: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def _cached_same_source_dates(cached: list[dict[str, Any]], source: str) -> set[str]:
+    dates: set[str] = set()
+    for item in cached or []:
+        if str(item.get("adjustmentType") or "").upper() != report.PRICE_ADJUSTMENT_TYPE:
+            continue
+        if str(item.get("source") or "") != source:
+            continue
+        dt = str(item.get("tradeDate") or item.get("date") or "")[:10]
+        if dt:
+            dates.add(dt)
+    return dates
+
+
+def _fetch_older_tencent_page(etf: dict[str, str], end_date: str) -> list[dict[str, Any]]:
+    return report.fetch_etf_daily_prices_from_tencent(etf, end_date=end_date)
+
+
 def sync_pool_prices(indices: list[dict[str, Any]]) -> list[str]:
     """预取池内每只代表 ETF 的前复权日线，返回失败的 ETF 代码。
 
     只走腾讯、不落东财：东财的 `push2his` 在部署机器上本来就被限流，而池子里几十只一起
-    打过去只会把 IP 封得更深。日线链的兜底留给点击时那一层（Java 侧，且有次数上限）。
+    打过去只会把 IP 封得更深。当本地同源缓存不足 1250 根且首页满页时，自动往前翻第 2 页
+    补齐 5 年长历史；日常增量已满 1250 根时只需单页请求。
     """
     cutoff = {"data_time": report.now_beijing().strftime("%Y-%m-%d %H:%M:%S")}
     failures: list[str] = []
@@ -390,11 +409,34 @@ def sync_pool_prices(indices: list[dict[str, Any]]) -> list[str]:
         etf = etf_identity(fund)
         try:
             bars = report.fetch_etf_daily_prices_from_tencent(etf)
-            # 传库里的缓存行进去，未变动的旧行就不用再写一遍
             cached = report.fetch_cached_etf_prices(etf)
+            source_name = str(bars[-1].get("source") or "腾讯前复权日线") if bars else "腾讯前复权日线"
+            known_dates = _cached_same_source_dates(cached, source_name) | {
+                str(b.get("date") or "")[:10] for b in bars if b.get("date")
+            }
+            if (
+                bars
+                and len(bars) < POOL_PRICE_BARS
+                and len(bars) >= report.PRICE_HISTORY_LIMIT - 20
+                and len(known_dates) < MIN_FIVE_YEAR_BARS
+            ):
+                earliest = report.parse_iso_date(bars[0].get("date"))
+                if earliest is not None:
+                    prev_end = (earliest - timedelta(days=1)).isoformat()
+                    try:
+                        older = _fetch_older_tencent_page(etf, prev_end)
+                        if older:
+                            by_date = {item["date"]: item for item in older if item.get("date")}
+                            for item in bars:
+                                if item.get("date"):
+                                    by_date[item["date"]] = item
+                            bars = [by_date[k] for k in sorted(by_date)]
+                    except Exception as page_err:
+                        logger.info("  ℹ️ %s 翻取第 2 页长历史未成功，保留首页 %s 根: %s",
+                                    etf["name"], len(bars), page_err)
             if not report.push_etf_price_history(etf, bars[-POOL_PRICE_BARS:], cutoff, cached):
                 raise RuntimeError("后端批量写入失败")
-            logger.info("  ✅ %s 日线已回填（%s 根，截至 %s）", etf["name"], len(bars), bars[-1]["date"])
+            logger.info("  ✅ %s 日线已回填（%s 根，截至 %s）", etf["name"], len(bars[-POOL_PRICE_BARS:]), bars[-1]["date"])
         except Exception as e:
             failures.append(etf["code"])
             logger.warning("  ⚠️ %s 日线回填失败: %s", etf["name"], e)

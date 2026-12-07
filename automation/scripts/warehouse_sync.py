@@ -130,6 +130,10 @@ def sync_index(clients: Clients, entry: dict[str, Any], *, with_etf_price: bool 
             index_code=index_code,
             csindex_code=entry.get("csindexCode"),
             danjuan_code=entry.get("danjuanCode"),
+            eastmoney=clients.eastmoney,
+            etf_code=etf_code,
+            category=entry.get("category"),
+            index_name=entry.get("indexName"),
         ),
     )
     parts["prices"] = _run(
@@ -237,6 +241,10 @@ def main(argv: list[str] | None = None) -> int:
                     index_code=str(entry.get("indexCode")),
                     csindex_code=entry.get("csindexCode"),
                     danjuan_code=entry.get("danjuanCode"),
+                    eastmoney=clients.eastmoney,
+                    etf_code=entry.get("etfCode"),
+                    category=entry.get("category"),
+                    index_name=entry.get("indexName"),
                 ),
             )
             for entry in pool

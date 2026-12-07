@@ -60,6 +60,12 @@ public class MarketDataClient {
     /** 这个源在兜底链与冷却表里的名字。冷却按源分开记，所以名字必须唯一且稳定。 */
     public static final String PROVIDER_EASTMONEY = "eastmoney";
 
+    /** 东财日线子域（{@code push2his.eastmoney.com}）独立冷却键：日线掐连接不应连坐锁死实时报价与估值/财报。 */
+    public static final String PROVIDER_EASTMONEY_KLINE = "eastmoney-kline";
+
+    /** 东财数据中心子域（{@code datacenter-web.eastmoney.com}）独立冷却键：估值历史与 F10 财报与行情封禁面隔离。 */
+    public static final String PROVIDER_EASTMONEY_DATACENTER = "eastmoney-datacenter";
+
     /**
      * 日线来自**本地预取库**（{@code etf_price_history}），不是本次外呼。
      *
@@ -407,7 +413,20 @@ public class MarketDataClient {
      */
     public record EtfQuote(String code, String name, BigDecimal price, BigDecimal pctChange,
                            BigDecimal amount, BigDecimal marketCap, BigDecimal peTtm, BigDecimal pb,
-                           String provider) {}
+                           BigDecimal turnoverRate, BigDecimal iopv, BigDecimal premiumRatePct,
+                           String provider) {
+        public EtfQuote(String code, String name, BigDecimal price, BigDecimal pctChange,
+                        BigDecimal amount, BigDecimal marketCap, BigDecimal peTtm, BigDecimal pb,
+                        BigDecimal turnoverRate, String provider) {
+            this(code, name, price, pctChange, amount, marketCap, peTtm, pb, turnoverRate, null, null, provider);
+        }
+
+        public EtfQuote(String code, String name, BigDecimal price, BigDecimal pctChange,
+                        BigDecimal amount, BigDecimal marketCap, BigDecimal peTtm, BigDecimal pb,
+                        String provider) {
+            this(code, name, price, pctChange, amount, marketCap, peTtm, pb, null, null, null, provider);
+        }
+    }
 
     /**
      * 批量取宽基 ETF 的行情。**尽力而为**：失败返回空 Map，
@@ -427,7 +446,7 @@ public class MarketDataClient {
                     if (row == null) continue;
                     out.put(row.getCode(), new EtfQuote(row.getCode(), row.getName(), row.getPrice(),
                             row.getPctChange(), row.getAmount(), row.getTotalMarketCap(),
-                            row.getPeTtm(), row.getPb(), PROVIDER_EASTMONEY));
+                            row.getPeTtm(), row.getPb(), row.getTurnoverRate(), PROVIDER_EASTMONEY));
                 }
             }
         } catch (RuntimeException e) {

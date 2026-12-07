@@ -1831,3 +1831,307 @@ button.cl-chip {
     flex-direction: column;
   }
 }
+
+/* ---------------- 跨模块联动条、实时消息面脉搏、持仓市值与 PK 对比 ---------------- */
+
+.cl-action-toast {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.cl-crosslink-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 14px 0 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-panel);
+}
+
+.cl-crosslink-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.cl-crosslink-code {
+  margin-left: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.cl-crosslink-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.cl-crosslink-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cl-btn.cl-btn-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.cl-inline-link {
+  color: var(--accent);
+  font-size: 12.5px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.cl-inline-link:hover {
+  text-decoration: underline;
+}
+
+.cl-pulse-strip {
+  margin: 10px 0 14px;
+}
+
+.cl-pulse-strip-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.cl-pulse-strip-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.cl-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.cl-pulse-strip-headline {
+  margin: 6px 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.cl-pulse-news-mini {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cl-pulse-news-mini li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.cl-pulse-news-tier {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  font-size: 11px;
+  color: var(--text);
+}
+
+.cl-portfolio-head-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.cl-portfolio-summary-strip {
+  margin: 10px 0 12px;
+}
+
+.cl-portfolio-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.cl-up-text {
+  color: var(--up-red);
+}
+
+.cl-down-text {
+  color: var(--down-green);
+}
+
+.cl-overweight-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--accent-soft);
+  font-size: 11px;
+  color: var(--warning);
+}
+
+.cl-compare-panel {
+  margin: 12px 0;
+}
+
+.cl-compare-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cl-compare-count {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+}
+
+.cl-compare-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cl-compare-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.cl-compare-add-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.cl-compare-add-form input {
+  height: 34px;
+  min-width: 240px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.cl-compare-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.cl-compare-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.cl-compare-chip-main {
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cl-compare-chip-main:hover {
+  color: var(--accent);
+}
+
+.cl-compare-chip-del {
+  padding: 4px 8px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cl-compare-chip-del:hover {
+  color: var(--danger);
+}
+
+.cl-compare-col-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.cl-compare-col-head code {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.cl-inline-link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.cl-inline-link-btn:hover {
+  text-decoration: underline;
+}
+
+.cl-compare-corr {
+  margin-top: 14px;
+}
+
+.cl-compare-corr h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}

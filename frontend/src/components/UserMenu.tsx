@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import { IconAdminKey, IconLogout, IconSwitchUser } from './Icons'
 import './UserMenu.css'
 
 interface UserMenuProps {
@@ -22,7 +23,6 @@ export default function UserMenu({ open, onClose }: UserMenuProps) {
         onClose()
       }
     }
-    // 稍微延迟一下，避免打开菜单的那次 click 立即触发关闭
     const t = setTimeout(() => document.addEventListener('mousedown', handleClickOutside), 0)
     return () => {
       clearTimeout(t)
@@ -61,26 +61,32 @@ export default function UserMenu({ open, onClose }: UserMenuProps) {
           <div className="user-menu-name">{user.displayName}</div>
           <div className="user-menu-email" title={user.email}>{user.email}</div>
           <div className={`user-menu-role-badge ${user.accountType === 'DEMO' ? 'demo' : user.role === 'ADMIN' ? 'admin' : ''}`}>
-            {user.accountType === 'DEMO' ? '公开 Demo · 只读' : user.role === 'ADMIN' ? '👑 管理员' : '普通用户'}
+            {user.accountType === 'DEMO' ? (
+              '公开 Demo · 只读'
+            ) : user.role === 'ADMIN' ? (
+              <span className="user-menu-role-inline"><IconAdminKey size={12} /> 管理员</span>
+            ) : (
+              '标准账户'
+            )}
           </div>
         </div>
       </div>
 
       <div className="user-menu-divider" />
 
-      <button className="user-menu-item" onClick={handleSwitch}>
-        <span className="user-menu-item-icon">🔄</span>
+      <button type="button" className="user-menu-item" onClick={handleSwitch}>
+        <span className="user-menu-item-icon"><IconSwitchUser size={16} /></span>
         <div className="user-menu-item-text">
           <span>切换账户</span>
-          <small>回到登录页，用另一个账号登录</small>
+          <small>回到登录页，选择或登录其他账号</small>
         </div>
       </button>
 
-      <button className="user-menu-item danger" onClick={handleLogout}>
-        <span className="user-menu-item-icon">🚪</span>
+      <button type="button" className="user-menu-item danger" onClick={handleLogout}>
+        <span className="user-menu-item-icon"><IconLogout size={16} /></span>
         <div className="user-menu-item-text">
           <span>退出登录</span>
-          <small>清除本地登录凭证</small>
+          <small>安全清除当前会话凭证</small>
         </div>
       </button>
     </div>

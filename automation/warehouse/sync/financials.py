@@ -16,6 +16,7 @@ from typing import Sequence
 
 from ..db import WarehouseDb
 from ..normalize import now_beijing
+from ..rate_limit import RateLimited, SourceCooling
 from ..sources.eastmoney import SOURCE_FINANCIAL, SOURCE_VALUATION, EastmoneyClient
 from . import SyncOutcome, combine
 from .valuations import sync_stock_valuation
@@ -93,8 +94,8 @@ def sync_stock_financials(
     )
 
 
-DEFAULT_ETF_EARNINGS_LIMIT = 15
-DEFAULT_STOCK_FUNDAMENTALS_LIMIT = 10
+DEFAULT_ETF_EARNINGS_LIMIT = 30
+DEFAULT_STOCK_FUNDAMENTALS_LIMIT = 20
 
 
 def sync_etf_constituent_earnings(
@@ -104,7 +105,7 @@ def sync_etf_constituent_earnings(
     limit: int = DEFAULT_ETF_EARNINGS_LIMIT,
     today: date | None = None,
 ) -> SyncOutcome:
-    """按全池权重总和优先补齐缺失近期可比财报的 A 股指数成分股。"""
+    """按未达标指数优先 + 全池权重总和补齐缺失近期可比财报的 A 股指数成分股。"""
     as_of = today or now_beijing().date()
     safe_limit = max(1, min(int(limit), 100))
     rows = db.query_all(
@@ -113,22 +114,37 @@ def sync_etf_constituent_earnings(
             SELECT index_code, MAX(as_of) AS as_of FROM md_index_constituent
             WHERE as_of BETWEEN DATE_SUB(%s, INTERVAL 6 MONTH) AND %s AND weight > 0
             GROUP BY index_code
-        ), eligible AS (
-            SELECT c.stock_code, SUM(c.weight) AS tracked_weight
-            FROM md_index_constituent c JOIN latest l
-              ON c.index_code = l.index_code AND c.as_of = l.as_of
-            WHERE c.weight > 0 AND c.stock_code REGEXP '^(00|30|60|68)[0-9]{4}$'
-            GROUP BY c.stock_code
-        )
-        SELECT e.stock_code FROM eligible e
-        WHERE NOT EXISTS (
-            SELECT 1 FROM md_financial_report f WHERE f.stock_code = e.stock_code
-              AND f.fetched_at >= DATE_SUB(%s, INTERVAL 30 DAY)
+        ), covered AS (
+            SELECT DISTINCT f.stock_code
+            FROM md_financial_report f
+            WHERE f.fetched_at >= DATE_SUB(%s, INTERVAL 30 DAY)
               AND f.report_date >= DATE_SUB(%s, INTERVAL 9 MONTH)
               AND f.revenue_yoy IS NOT NULL AND f.net_profit_yoy IS NOT NULL
               AND f.net_profit IS NOT NULL AND COALESCE(f.available_from, f.announce_date) <= %s
+        ), idx_cov AS (
+            SELECT c.index_code,
+                   SUM(c.weight) AS known_weight,
+                   SUM(CASE WHEN cv.stock_code IS NOT NULL THEN c.weight ELSE 0 END) AS covered_weight
+            FROM md_index_constituent c
+            JOIN latest l ON c.index_code = l.index_code AND c.as_of = l.as_of
+            LEFT JOIN covered cv ON cv.stock_code = c.stock_code
+            WHERE c.weight > 0 AND c.stock_code REGEXP '^(00|30|60|68|43|83|87|92)[0-9]{4}$'
+            GROUP BY c.index_code
+        ), eligible AS (
+            SELECT c.stock_code,
+                   SUM(c.weight) AS tracked_weight,
+                   SUM(CASE WHEN ic.covered_weight * 100 < ic.known_weight * 65 THEN c.weight * 5 ELSE c.weight END) AS priority_weight
+            FROM md_index_constituent c
+            JOIN latest l ON c.index_code = l.index_code AND c.as_of = l.as_of
+            JOIN idx_cov ic ON ic.index_code = c.index_code
+            LEFT JOIN covered cv ON cv.stock_code = c.stock_code
+            WHERE c.weight > 0
+              AND cv.stock_code IS NULL
+              AND c.stock_code REGEXP '^(00|30|60|68|43|83|87|92)[0-9]{4}$'
+            GROUP BY c.stock_code
         )
-        ORDER BY e.tracked_weight DESC, e.stock_code
+        SELECT e.stock_code FROM eligible e
+        ORDER BY e.priority_weight DESC, e.tracked_weight DESC, e.stock_code
         LIMIT %s
         """,
         (as_of, as_of, as_of, as_of, as_of, safe_limit),
@@ -138,7 +154,12 @@ def sync_etf_constituent_earnings(
     parts: dict[str, SyncOutcome] = {}
     for row in rows:
         code = row["stock_code"]
-        parts[code] = sync_stock_financials(db, eastmoney, code)
+        try:
+            parts[code] = sync_stock_financials(db, eastmoney, code)
+        except (RateLimited, SourceCooling):
+            raise
+        except Exception as exc:  # noqa: BLE001 - 单只异常不中断同批其余成分股
+            parts[code] = SyncOutcome("FAILED", source=SOURCE_FINANCIAL, error=str(exc))
     return combine("DAILY_ETF_EARNINGS", parts)
 
 
@@ -174,6 +195,7 @@ def sync_top_stock_fundamentals(
                   SELECT 1 FROM md_financial_report f
                   WHERE f.stock_code = s.stock_code
                     AND f.fetched_at >= DATE_SUB(%s, INTERVAL 30 DAY)
+                    AND (f.total_assets IS NULL OR f.current_assets IS NOT NULL OR f.current_liabilities IS NOT NULL)
               )
               OR NOT EXISTS (
                   SELECT 1 FROM md_valuation_daily v

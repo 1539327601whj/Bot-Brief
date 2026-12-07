@@ -11,7 +11,8 @@ import warehouse_fixtures
 warehouse_fixtures.ensure_path()
 
 from warehouse.config import Config  # noqa: E402
-from warehouse.rate_limit import RateLimited, SourceUnavailable  # noqa: E402
+from warehouse.normalize import guess_market, tencent_symbol  # noqa: E402
+from warehouse.rate_limit import RateLimited, SourceCooling, SourceUnavailable  # noqa: E402
 from warehouse.sources.eastmoney import parse_quote_row  # noqa: E402
 from warehouse.sources.news import SOURCE_NEWS  # noqa: E402
 from warehouse.sync import SyncOutcome  # noqa: E402
@@ -135,6 +136,17 @@ class PricesTest(unittest.TestCase):
         self.assertEqual(tencent.calls, 1)
         self.assertEqual(db.fetch_upsert("md_price_daily")[0]["rows"][0]["source"],
                          "tencent-kline")
+
+    def test_eastmoney_cooling_falls_back_to_tencent_for_unlocked_series(self):
+        _, db, _, tencent = self.run_sync(
+            east=FakeEast(error=SourceCooling("eastmoney:push2his", 60.0)),
+            tencent=FakeTencent(rows=[kline_row()]),
+        )
+        self.assertEqual(tencent.calls, 1)
+        self.assertEqual(db.fetch_upsert("md_price_daily")[0]["rows"][0]["source"],
+                         "tencent-kline")
+        self.assertEqual(guess_market("920982", "STOCK"), "BJ")
+        self.assertEqual(tencent_symbol("920982", "BJ"), "bj920982")
 
     def test_existing_tencent_series_is_not_replaced(self):
         outcome, db, east, tencent = self.run_sync(sources=["tencent-kline"])

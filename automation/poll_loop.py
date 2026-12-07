@@ -23,6 +23,10 @@ logger = setup_logging("poller")
 INDEX_POOL_SYNC_HOUR = 16
 INDEX_POOL_SYNC_MINUTE = 30
 
+# 大盘与 ETF 消息面日报每天 15:35 后（收盘点评发布后）自动归档一次。
+MARKET_PULSE_SYNC_HOUR = 15
+MARKET_PULSE_SYNC_MINUTE = 35
+
 
 def now_beijing():
     return datetime.now(BEIJING_TZ)
@@ -46,6 +50,35 @@ def load_index_pool_sync():
         sys.path.insert(0, str(SCRIPTS_DIR))
     import index_pool_sync
     return index_pool_sync
+
+
+def load_market_pulse_sync():
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    import market_pulse_sync
+    return market_pulse_sync
+
+
+def should_sync_market_pulse(now, last_settled_date):
+    """今天该不该触发每日大盘与 ETF 消息面归档。纯函数，工作日 15:35 后每日一次。"""
+    if now.weekday() >= 5:
+        return False
+    if (now.hour, now.minute) < (MARKET_PULSE_SYNC_HOUR, MARKET_PULSE_SYNC_MINUTE):
+        return False
+    return last_settled_date != now.date().isoformat()
+
+
+def sync_market_pulse_once(market_pulse_sync=None, now=None):
+    """轮询循环里的消息面日报归档。任何异常都不冒出主循环。"""
+    try:
+        module = market_pulse_sync if market_pulse_sync is not None else load_market_pulse_sync()
+        current = now if now is not None else now_beijing()
+        if not should_sync_market_pulse(current, module.settled_date()):
+            return False
+        return bool(module.sync_market_pulse())
+    except Exception:
+        logger.exception("大盘与 ETF 消息面归档异常")
+        return False
 
 
 def should_sync_index_pool(now, latest_trade_date, prices_settled=True):
@@ -84,7 +117,7 @@ def sync_index_pool_once(index_pool_sync=None, now=None):
         return False
 
 
-def run_once(daily_report=None, index_pool_sync=None):
+def run_once(daily_report=None, index_pool_sync=None, market_pulse_sync=None):
     os.environ["MODE"] = "poll"
     report = daily_report if daily_report is not None else load_daily_report()
     try:
@@ -92,6 +125,7 @@ def run_once(daily_report=None, index_pool_sync=None):
     except SystemExit as exc:
         if exc.code not in (0, None):
             logger.warning("本轮轮询退出码 %s", exc.code)
+    sync_market_pulse_once(market_pulse_sync=market_pulse_sync)
     sync_index_pool_once(index_pool_sync=index_pool_sync)
 
 

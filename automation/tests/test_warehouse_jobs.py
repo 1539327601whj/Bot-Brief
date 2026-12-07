@@ -82,19 +82,21 @@ class ScheduleTest(unittest.TestCase):
             ("DAILY_ETF_CATALOG:2025-09-30", "DAILY_ETF_CATALOG"),
             ("DAILY_STOCK_CATALOG:2025-09-30", "DAILY_STOCK_CATALOG"),
             ("DAILY_ETF_EARNINGS:2025-09-30", "DAILY_ETF_EARNINGS"),
+            ("DAILY_STOCK_FUNDAMENTALS:2025-09-30", "DAILY_STOCK_FUNDAMENTALS"),
             ("DAILY_ETF_NEWS:2025-09-30", "DAILY_ETF_NEWS"),
         ])
 
-    def test_industry_only_after_1730(self):
-        self.assertEqual(self.scheduled(datetime(2025, 9, 30, 17, 29)), [
-            ("DAILY_MARKET_SNAPSHOT:2025-09-30", "DAILY_MARKET_SNAPSHOT"),
-            ("DAILY_INDEX_PROFILE:2025-09-30", "DAILY_INDEX_PROFILE"),
-            ("DAILY_ETF_CATALOG:2025-09-30", "DAILY_ETF_CATALOG"),
-            ("DAILY_STOCK_CATALOG:2025-09-30", "DAILY_STOCK_CATALOG"),
-            ("DAILY_ETF_EARNINGS:2025-09-30", "DAILY_ETF_EARNINGS"),
-            ("DAILY_ETF_NEWS:2025-09-30", "DAILY_ETF_NEWS"),
-        ])
-        keys = self.scheduled(datetime(2025, 9, 30, 17, 30))
+    def test_industry_only_after_1730_when_explicitly_enabled(self):
+        # 默认停用东财 clist 行业列表以防 IP 封禁；显式开启 industry_enabled 时仅在 17:30 后入队
+        self.assertNotIn(
+            ("DAILY_INDUSTRY:2025-09-30", "DAILY_INDUSTRY"),
+            self.scheduled(datetime(2025, 9, 30, 17, 30)),
+        )
+        self.assertNotIn(
+            ("DAILY_INDUSTRY:2025-09-30", "DAILY_INDUSTRY"),
+            self.scheduled(datetime(2025, 9, 30, 17, 29), industry_enabled=True),
+        )
+        keys = self.scheduled(datetime(2025, 9, 30, 17, 30), industry_enabled=True)
         self.assertIn(("DAILY_INDUSTRY:2025-09-30", "DAILY_INDUSTRY"), keys)
 
     def test_news_is_hourly_and_optional(self):

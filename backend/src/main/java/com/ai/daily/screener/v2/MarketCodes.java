@@ -37,7 +37,7 @@ final class MarketCodes {
             String market = code.market() == null ? "" : code.market().toUpperCase(Locale.ROOT);
             return switch (market) {
                 case "SH" -> "1." + raw;
-                case "SZ" -> "0." + raw;
+                case "SZ", "BJ" -> "0." + raw;
                 case "CSI" -> "2." + raw;
                 default -> null;
             };
@@ -51,9 +51,9 @@ final class MarketCodes {
     }
 
     /**
-     * 腾讯/新浪符号：{@code sh600519} / {@code sz300274}。
+     * 腾讯/新浪符号：{@code sh600519} / {@code sz300274} / {@code bj899050}。
      *
-     * <p>指数只有沪/深两市的有这个形态；中证独立指数与海外指数返回 null。
+     * <p>沪/深/北三市的代码有此形态；中证独立指数与海外指数返回 null。
      */
     static String quoteSymbol(InstrumentCode code) {
         if (code == null) return null;
@@ -61,7 +61,8 @@ final class MarketCodes {
         if (raw == null || !raw.matches("\\d{6}")) return null;
         String market = code.market() == null ? "" : code.market().toUpperCase(Locale.ROOT);
         if ("SH".equals(market)) return "sh" + raw;
-        if ("SZ".equals(market) || ("BJ".equals(market) && !code.isIndex())) return "sz" + raw;
+        if ("SZ".equals(market)) return "sz" + raw;
+        if ("BJ".equals(market)) return "bj" + raw;
         return null;
     }
 
@@ -70,7 +71,7 @@ final class MarketCodes {
         if (rawCode == null) return null;
         String value = rawCode.strip().toUpperCase(Locale.ROOT);
         if (value.isEmpty()) return null;
-        if (value.startsWith("SH") || value.startsWith("SZ") || value.startsWith("CSI")) {
+        if (value.startsWith("SH") || value.startsWith("SZ") || value.startsWith("BJ") || value.startsWith("CSI")) {
             return value.substring(value.startsWith("CSI") ? 3 : 2);
         }
         return value;

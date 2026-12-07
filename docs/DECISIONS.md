@@ -210,3 +210,81 @@
   5. 前端 `/stock-pick` 个股卡新增前景评估徽章、PEG、本地自身 PE 分位与多期财报核对条、四维前景条、过滤开关及直达 `/code-lookup` 链接。
 - 取舍：保留原有池内相对分位作为主排序轴，把绝对前景评估作为并行展示与夕阳硬过滤层，避免打破既有测试契约和用户对历史回放得分的可比性；仓库未覆盖某只个股时显式标明「待同步」，绝不补 0。
 - 回退：`Selected.prospect` 与 `ScreenerParams.excludeLongTermWeak` 均为可空/默认关闭扩展，旧筛选历史快照可无损回放；取消勾选前端「排除长期走弱/夕阳标的」即可回到全量候选视角。
+
+## ADR-017 市场观察消息面看板：大盘实时概览、7x24 快讯详情与 ETF 双层研判
+
+- 日期：2026-12-07
+- 状态：已采纳
+- 背景：原 `/market-watch` 页面仅展示每日 18:00 的静态 ETF Markdown 日报与 6 张一期占位卡片，缺少盘中/盘后可实时抓取的大盘全景（指数点位、涨跌分布、两市成交额与缩放量、大盘点评）以及结合最新消息面对主流与自选 ETF 的直观倾向判定（利好 / 利空 / 震荡等待）与对应新闻详情查看能力。
+- 决策：
+  1. 升级 `/market-watch` 为上下双层结构：顶部参考同花顺大盘看板展示市场交易状态、核心指数点位、全市场涨跌分布条、总成交额及较上日放缩量、大小盘对比与大盘核心要闻点评；下方展示核心主流 ETF（默认 14 只涵盖宽基/科技/行业/红利/海外与黄金，支持分类筛选与自定义添加自选 ETF）的消息面倾向与重要新闻详情，原 ETF 行情日报保留为同页折叠/切换面板。
+  2. 数据源经探针实测并按封禁面严格隔离：大盘指数与 ETF 实时报价优先走腾讯 `qt.gtimg.cn` 单次批量请求（新浪 `hq.sinajs.cn` 兜底）；较上日成交额对比走搜狐指数日线 `q.stock.sohu.com/hisHq`（完全规避高封禁风险的东财 `push2his` 与 `clist`）；三市涨跌家数与大盘主力净流入走东财 `ulist.np` 单次请求（查沪/深/北三指，遇冷却/限流绝不重试并独立降级）；实时消息面与新闻正文详情主走新浪 7x24 财经快讯 `zhibo.sina.com.cn`（A股/焦点/宏观/行业/国际标签，原生带完整快讯正文与原文链接），辅以东财资讯搜索 `content` 摘要与本地 `md_event` 回退。
+  3. 延续 ADR-001「规则打底、AI 增强可回退」原则：新增纯函数 `MarketPulseRuleEngine`，结合消息面极性/重要度打分与当日盘面涨跌印证输出封闭三态倾向（`BULLISH` 利好 / `BEARISH` 利空 / `WAIT` 震荡等待）及理由；配置 `DEEPSEEK_API_KEY` 时可叠加 DeepSeek 结构化消息面综合研判，超时、未配置或校验不通过时无缝回退规则结论，严守不设目标价、不承诺收益与免责声明边界。
+  4. 权限与配额保护：读取看板 `GET /api/market-pulse` 对管理员与公开 Demo 开放并共享短时缓存；强制穿透缓存实时抓取重算 `POST /api/market-pulse/refresh` 仅管理员可触发。新增每日收盘后自动归档版次 `market_watch_pulse`（`15:35` 定时同步入库），复用 `market_watch*` 公共简报可见性与订阅推送链路。
+- 取舍：消息面三态倾向反映近期公开资讯催化与当日盘面共振状态，不等同于长期估值低位建仓信号（后者仍由 `/stock-pick` 与 `/code-lookup` 承担），页面显式区分口径并附直达代码查询深度诊断入口。
+- 回退：前端切回 `LatestWatchCard` 单卡片视图、停用 `market_pulse_report` 定时同步即可无损回退，不改动既有数据库表结构。
+
+## ADR-018 消息面看板六维深化：估值共振、QDII 溢价风控、量价真伪、持仓打通、盘中哨兵与 T+N 账本
+
+- 日期：2026-12-07
+- 状态：已采纳
+- 背景：ADR-017 建立了实时大盘与 ETF 消息面基础看板后，实战中仍需防备四类典型风险：高位出利好盲目追高或低位出利空恐慌错杀、跨境 QDII 利好当日场内被抢出极高溢价（探针实测纳指 ETF 溢价曾达 +17.86%）、L3 题材吹风早盘冲高回落“一日游”、以及消息面信号缺乏事后客观 T+N 跟踪与盘中突发即时提醒。
+- 决策：
+  1. **消息面 × 估值位置四象限共振**：零外呼复用本地 `market_valuation_history`（各自口径下的 PE 分位）与同源前复权长日线（1 年价格分位，供黄金等无 PE 标的回退），将每只 ETF 映射为四象限（`LOW_BULLISH` 底部共振·重点关注、`LOW_ACCUMULATE` 左侧磨底·底仓钝化观察、`HIGH_HARVEST` 高位利好·谨防波段兑现、`HIGH_DEFEND` 高位承压·严格防守）及中位观察。
+  2. **实时 IOPV 溢价率熔断灯与全球隔夜风向**：从腾讯批量行情原生提取 ETF 实时参考净值 `[78]` 与折溢价率 `[77]`（经算术核验分毫不差），按 `< 2.5%` / `2.5%~5%` / `>= 5%` 三级亮灯，`DANGER` 红灯自动在研判理由前置「勿场内高溢价追买」；顶部新增全球跨市场风向条（腾讯美股纳指/标普与港股恒指/恒科 + 新浪富时 A50 期指/纽约黄金/离岸人民币）。
+  3. **消息含金量三级分类与量价真伪成色校验**：将消息按实质动作分为 `L1`（硬核·真金白银/法定决策，权重 ×1.5）、`L2`（规划·部委指导/官方统计，×1.15）、`L3`（快讯·市场观点，×0.85）；结合腾讯量比 `[49]` 与日内高低价振幅留存度识别 `CONFIRMED_STRONG`（放量收强·资金真认）与 `FADE_WARNING`（冲高回落·防一日游兑现，无 L1 硬核支撑时自动降为震荡等待）。
+  4. **前端组合持仓专属视角打通**：前端直接读取并监听 `/code-lookup` 本地保存的 `Portfolio`（计划资金、6 类底仓目标与实际持仓），自动将池外持仓 ETF 带入请求，支持一键筛选「我的持仓/组合」并在卡片展示当前类内已用成数、底仓达标状态与持仓浮盈亏。
+  5. **高门槛盘中突发推送哨兵**：新增 `MarketPulseAlertSentinel`，仅在工作日盘中（`09:25–15:05`）命中 L1 最高级宏观重磅新快讯或核心 ETF 涨跌突破 `±2.5%` 且伴随重点消息时触发，受每日上限（默认 3 次）与 `PushLogService.claimScheduled` CAS 唯一键约束，向已订阅「ETF消息面」的用户启用渠道即时外推。
+  6. **历史信号 T+1 / T+3 / T+5 回测账本**：新增 `V16__market_pulse_journal.sql` 与启动自愈 `MarketPulseSchemaRepair`，每日盘后/归档幂等写入 `market_pulse_signal_journal`，利用同源前复权日线自动对齐并回填未结算信号的 T+1 / T+3 / T+5 真实累计涨跌幅，客观统计利好/利空触发后的收涨比例与中位收益。
+- 取舍：回测账本完全使用客观历史前复权序列结算，样本不足时如实展示「累积中」，严禁伪造初始胜率；盘中哨兵例行巡检只跑确定性规则不调计费 LLM，严控成本与噪音。
+- 回退：`market.pulse.sentinel-enabled=false` 可一键关闭盘中突发外推；新增 DTO 字段前端均做了可空兼容，停写 `market_pulse_signal_journal` 不影响实时看板与日报生成。
+
+## ADR-019 估值精选与代码查询数据覆盖补齐：东财域名族冷却隔离、全链路日线兜底与按需财报直连补库
+
+- 日期：2026-12-07
+- 状态：已采纳
+- 背景：用户反馈「估值精选」和「代码查询」中仍有大量股票与 ETF 缺失数据（如 ETF 近 5 年年化普遍显示「样本不足」、成分股盈利成长普遍显示「待补充」、代码查询与个股精选缺失日线/估值历史/多期财报、池外热门 ETF 匹配不到跟踪指数）。现场排查定位到五处连环断层：
+  1. **封禁面误连坐**：实测 `push2his.eastmoney.com`（K 线）掐连接时，`push2.eastmoney.com`（实时报价）与 `datacenter-web.eastmoney.com`（估值分析与 F10 财报）仍稳定 200 OK；但 Java 侧事后冷却共用单一 `eastmoney` 键，`push2his` 一旦被拒即顺带锁死 `datacenter-web` 与 `push2` 10 分钟。
+  2. **个股日线无腾讯兜底且腾讯报价丢字段**：代码查询与低估精选的日线兜底原先只覆盖 ETF，个股在 `push2his` 受限时 100% 无日线；同时 `AltQuoteSource` 解析腾讯行情时将 `peTtm`/`pb`/`turnoverRate` 置空，导致个股降级报价丢失估值与换手。
+  3. **ETF 预取日线仅 800 根（≈3.2 年）且查询上限锁死 800**：不足 5 年年化所需的 1000 根（1250×80%）门槛，导致池内老牌 ETF 近 5 年年化普遍「样本不足」。
+  4. **财报采集字段不全、读取窗口过短且强依赖外部 Python worker**：旧 `RPT_DMSK_FN_BALANCE` 未返回标准流动资产、流动负债与商誉且报告期顺序不一；Java `InstrumentFactsService` 仅读 8 期季报（2 年）无法计算 3 年年报 CAGR；单后端运行或 `warehouse` 容器未拉起（部署脚本此前仅 `up backend poller`）时，`md_financial_report` 与 `md_index_constituent` 长期为空；且 Python `DAILY_INDUSTRY` 仍定时调用高封禁风险的东财 `clist`。
+  5. **深证系指数无成分股来源、池外 ETF 跟踪指数匹配过严、北交所符号映射错误**：创业板（`SZ399006`）、央视 50（`SZ399550`）等无 `csindexCode` 指数无成分股权重；池外 ETF 的 `跟踪标的`（如「中证全指证券公司指数」「上证科创板50成份指数」）因精确字符串比较无法命中池内简称；北交所代码（含 `920xxx` 新号段）在东财/腾讯符号中被误判。
+- 决策：
+  1. **事前排队共享、事后冷却按域名族隔离**：`MarketProviders.of` 保持东财三域名共享事前 150ms 发车限速桶不变；事后封禁冷却拆分为 `eastmoney`（`push2` 行情）、`eastmoney-kline`（`push2his` 日线）、`eastmoney-datacenter`（`datacenter-web` 清单/估值/财报），任一子域限流绝不再锁死其余存活子域，严守「单源被拒绝不重试」。
+  2. **个股日线与报价全面补齐腾讯兜底 + 北交所符号修复 + 仓库读侧单源锁**：代码查询（`OnDemandSyncService`）与低估精选短名单个股（`StockScreenerService`）在 `eastmoney-kline` 冷却或失败时切换腾讯前复权日线翻页兜底，严格遵循 `md_price_daily` 单标的锁定单一 `source`（已有 `eastmoney-kline` 时绝不混写 `tencent-kline`，且 `WarehouseRepository` 读侧按最新一根 `source` 强制同源过滤）；`AltQuoteSource` 恢复解析腾讯个股报文中的正 `PE(TTM)`、`PB` 与换手率，并支持 `bj` 市场符号。
+  3. **F10 标准多期财报（28 期抓 / 24 期读）与代码查询、低估精选直连补库**：新增 Java `StockFinancialClient`（URL 过滤引号编码 `%22` 与线协议对齐）并同步升级 Python `eastmoney.py`，采用 `RPT_F10_FINANCE_MAINFINADATA` + `RPT_F10_FINANCE_GBALANCE` + `RPT_DMSK_FN_INCOME` 提取最多 28 期（约 7 年）完整财报（补齐流动资产、流动负债、商誉、应收账款、利息费用）；`OnDemandSyncService` 在首屏预算内对缺失或残缺财报的个股直接拉取并写入 `md_financial_report`，`EtfResearch.backfillMissingStockData` 为低估精选最终入选但尚未入仓的个股按限额补齐多期财报与同源 PE 历史并重算前景分，`InstrumentFactsService` 读取上限扩至 24 期以支撑年报 3 年 CAGR。
+  4. **ETF 1500 根 5 年长日线、非中证代表 ETF 季报持仓、启动自愈预热与池外 ETF 跟踪匹配增强**：`index_pool_sync.py` 预取窗口升至 1500 根（仅在本地不足 1250 根时翻第 2 页，日常仍单页增量），`EtfPriceHistoryServiceImpl` 查询上限同步升至 2000；新增后台低频自愈预热协调器 `PoolDataWarmupRunner`，在单后端运行或容器刚拉起尚未到次日批处理时，自动差量补齐不足 1250 根的池内 ETF 5 年长日线、缺失的中证 `top10new` 与天天基金 `FundArchivesDatas.aspx?type=jjcc` 前十大持仓权重以及成分股多期财报；扩展 `InstrumentFactsService` 跟踪指数标准化别名匹配并将新命中关系回写 `md_instrument`。
+  5. **Python 调度与部署闭环**：默认停用 `DAILY_INDUSTRY`（东财 `clist`，需显式开启）、新增每日高关注个股基本面回填任务 `DAILY_STOCK_FUNDAMENTALS`、优化 `DAILY_ETF_EARNINGS` 按未达标指数优先补齐成分股财报，并在 `release-backend.sh` 与 `deploy-backend.yml` 中检测 `md_sync_job` 表就绪后自动一同拉起 `warehouse` 容器。
+- 取舍：按需直连补财报与启动后台预热均严格运行在 `marketRestTemplate` 150ms 限速闸门之内，任何源遇到限流立即停手进入独立子域冷却、绝不重试。
+- 回退：通过 `screener.stock-kline-max-live-fetches=0`、`screener.stock-fundamentals-max-live-fetches=0`、`warehouse.pool-warmup-enabled=false`、`warehouse.on-demand-enabled=false` 或 `WAREHOUSE_INDUSTRY_ENABLED=true` 可按模块回退；所有改动复用既有 `md_*` 与 `etf_price_history` 表结构，无需新增 DDL 迁移。
+
+## ADR-020 ETF 策略代码回测实验室：四层隔离 Python 沙箱、同源前复权撮合与外部 AI 写码协同
+
+- 日期：2026-12-07
+- 状态：已采纳
+- 背景：用户习惯结合外部 AI 研究并编写量化策略代码，希望在系统内新增上传/编辑 Python（`.py`）策略文件跑历史回测的能力，第一期聚焦 ETF，验证有效后逐步演进至模拟盘跟踪与量化交易执行。直接在公网 Web 端运行用户上传代码存在沙箱逃逸与凭据泄露风险，且外部 AI 默认不了解本系统的上下文接口。
+- 决策：
+  1. **外部 AI 零摩擦协同 + 内置 4 套实战模板**：提供可一键复制的标准化 Markdown Prompt 规范（`AI_STRATEGY_PROMPT_SPEC`）与声明式 `STRATEGY_META` 元数据静态解析；上传或拖入 `.py` 文件时自动经 `ast.literal_eval` 提取默认 ETF 池与可调参数，同时支持内置 DeepSeek 按自然语言生成/改写策略代码并自动过安全校验。
+  2. **管理员门禁 + 四层隔离 Python 沙箱**：上传、校验、保存与执行自定义策略代码严格限定管理员（`ADMIN`）；公开 Demo 账号仅展示纯内存静态演示报告（`DemoBacktestFixtures`），不触发任何子进程与数据库写操作。执行链路采用：① Python AST 白名单审计（仅允许 `math/statistics/datetime/collections/numpy` 等纯计算模块，硬拦截文件/系统/网络模块、`open/eval/exec/getattr` 与一切 `__*` 双下划线属性访问）；② 受限 `__builtins__` 命名空间；③ Java `ProcessBuilder` `environment().clear()` 彻底剥离 `DB_PASSWORD`/`JWT_SECRET`/`DEEPSEEK_API_KEY` 等全部敏感环境变量并开启 `python -I` 隔离；④ 64KB 代码上限、POSIX `rlimit` 内存/CPU 约束与 15 秒硬超时强杀。
+  3. **严格防未来函数与 A 股 ETF 真实撮合**：`StrategyContext` 所有行情与同源指数估值读取均按 `bisect_right` 截断至 `<= ctx.today`（附 420 自然日指标预热窗口）；默认采用 `NEXT_OPEN`（T 日收盘信号 → T+1 开盘价 ± 滑点成交）并支持切换 `SAME_CLOSE`、100 份整手买入、`T+1` 卖出限制（可切 `T+0` 适配跨境/黄金 ETF）、停牌与一字涨跌停拦截，同步输出策略、选定基准 ETF 与标的池等权买入持有三维净值曲线。
+  4. **零侵入行情复用、单目录容器构建与二期模拟盘预留**：`BacktestDataService` 优先零外呼复用 `md_price_daily` 与 `etf_price_history` 同源前复权序列，本地不足时按需走 `EtfLiveKlineService`（腾讯长日线，不碰东财封禁面）补齐落库；沙箱脚本置于 `backend/src/main/resources/backtest/` 并在 `backend/Dockerfile` 内置轻量 `python3` + `python3-numpy`，保持 `docker build ./backend` 发布脚本零改动；新增 `V17__etf_strategy_backtest.sql` 与 `BacktestSchemaRepair` 启动自动补建 `quant_strategy`（已预留 `paper_trading_enabled`、`push_channel_ids_json`、`paper_state_json` 等二期模拟盘字段）与 `quant_backtest_run`。
+- 取舍：沙箱禁止任意第三方 pip 包与外部网络调用，换取公网云服务器零凭据泄露与确定性可复现回测；常规技术/估值指标由 `ctx` 原生提供，高阶矩阵回归由 `numpy` 覆盖。
+- 回退：移除 `/strategy-lab` 路由入口即可在前端下线；两张 `quant_*` 表独立无外键耦合，不影响任何既有简报、筛选与代码查询链路。
+
+## ADR-021 股票与 ETF 投研全链路联动：跨模块状态中心、AI 对话本地数仓双引擎、零 clist 行业截面、同赛道 PK 与筛选历史复盘
+
+- 日期：2026-12-07
+- 状态：已采纳
+- 背景：系统已具备「市场观察（`/market-watch`）」「低估精选（`/stock-pick`）」「代码查询（`/code-lookup`）」「AI 对话（`/chat`）」与「每日科技/行业简报（`/reports/:id`）」五大板块，但在日常投研工作流中仍存在六处衔接断点与功能空白：
+  1. 每日归档的 `market_watch_pulse` 未纳入 AI 对话检索库与首页日报卡片/工作日推送缺失告警，科技类 ETF 提问（如「半导体 ETF 消息面」）易被 `ChatReportRanker` 判为纯 `TECH` 倒扣 `-40` 分；且 `/chat` 仅检索文本简报，未结合本地数仓中的客观估值分位、3/5 年 CAGR 与多期财报事实。
+  2. 北证 50 指数（`899050` / `BJ899050`）在 `/market-watch` 大盘卡可看，但在 `/code-lookup` 无法解析代码与行情；代码查询对 ETF 未透出腾讯原生实时 IOPV 与场内折溢价率，组合面板仅按手工成本计权、缺少实时市值/浮盈亏与 JSON 备份导入导出。
+  3. 市场观察、低估精选、代码查询与科技简报详情页之间缺少统一的自选/PK 对比篮子、ETF 实时消息面与估值共振交叉透出，以及从 AI/科技热点简报一键下钻对应产业链 ETF 的桥梁。
+  4. 行业长期动能此前因 `sync/industry.py` 依赖高封禁风险的东财 `clist` 而搁置；同时核心指数池缺少零外呼跨阈值状态雷达、2~4 只标的横向同台 PK 对比，以及低估精选历史快照的事后客观涨跌复盘。
+- 决策：
+  1. **补齐消息面衔接、北证 50 解析与 ETF 实时 IOPV 透出**：`ChatServiceImpl` 纳入 `market_watch_pulse` 检索，`ChatReportRanker` 新增 `MARKET_ANCHORS` 消除「科技主题 + ETF/行情锚点」误扣分；`Dashboard.tsx` 同步覆盖 `market_watch_pulse` 与 `MARKET_PULSE_DIGEST`；`InstrumentResolver` / `MarketCodes` / `CodeLookupPage` 全面支持 `BJ899050`（北证 50 指数，东财 `0.899050` / 腾讯 `bj899050`）与单字中文联想搜索；`AltQuoteSource` 解析腾讯 88 字段 ETF 报文 `[78]` IOPV 与折溢价率透出至 `CodeLookupV2DTO.QuoteView` 与 `EtfResearchCard`（新增契约单测守护）。
+  2. **跨模块投研状态中心与多页深度联动**：前端新增 `utils/investmentStore.ts`（基于 `safeStorage` 与 `briefmind:investment-sync` 跨组件事件），打通自选观察池、最多 4 只标的的 PK 对比篮子、带中文名称的最近查询、组合实时现价市值/浮盈亏/超配提醒及一键 JSON 备份导出与恢复；代码查询页查询 ETF 时通过 `LivePulseStrip` 直接展示 `/api/market-pulse` 7×24 消息倾向与估值四象限共振；简报详情页新增 `ReportEtfAnchors`，按正文关键词自动匹配半导体/算力通信/恒生科技/软件计算机/机器人新能源等产业链代表 ETF 直达代码查询与市场观察。
+  3. **AI 对话「简报 + 本地数仓客观事实」双引擎检索**：新增零外部网络请求的 `ChatMarketFactsRetriever`，自动识别提问中提及的 6 位代码或核心指数/ETF 简称，提取本地 `market_valuation_history`、`etf_price_history` 与 `md_*` 数仓中的 PE 分位、3/5 年年化、最大回撤及最近财报构成高优先级 `FactPassage` 注入上下文，并在 `ChatResponseDTO.SourceItem` 附带 `lookupCode` 供前端一键跳转 `/code-lookup?code=...` 核验。
+  4. **零 `clist` 本地行业经营截面与核心池阈值观察雷达（章程 §9.14）**：新增纯函数 `IndustryMomentumRules` 与只读零外呼 `IndustryMomentumService` / `ScreenerInsightsController`（`/api/stock-screener/industry-momentum`、`/threshold-radar`），直接复用本地预取快照（`ScreenerPrefetchService`）汇总有效样本 ≥3 只行业的市值占比及较约 30 天前基线快照的份额变化、ROE/营收增速/净利增速中位数与双负收缩占比，划分为「当期扩张 / 分化修复 / 经营平稳 / 当期收缩风险」四态并在 `/stock-pick` 与 `/code-lookup` 同行对照标签页同步呈现；同时扫描 47 只核心指数与代表 ETF 提取「低位站上 MA20 / 估值低位区 / 偏高位置风险观察 / 长周期走弱警示」清单，全量文案零禁止词。
+  5. **同赛道 2~4 只标的 PK 对比与历史筛选快照事后复盘**：代码查询页新增 `ComparePanel`（内置四大热门赛道预设与跨页对比篮子，同台对比估值分位、一年价格分位、3/5 年年化、回撤修复、IOPV 溢价率、六维评分及基于同源收盘序列的近 60 交易日日收益皮尔逊相关系数）；后端新增零外呼 `ScreenerHistoryReviewService`（`GET /api/stock-screener/history/{id}/review`），客观对比历史快照记录价与本地最新收盘价，统计稳健低估/低估成长/达标 ETF 三组平均及中位涨跌、正收益占比与跑赢同期沪深 300ETF（`510300`）比例，缺最新价显式标注待同步、绝不补 0。
+- 取舍：行业截面、核心池雷达、AI 对话事实检索与筛选历史复盘全部坚持「100% 零外部网络请求、只读本地预取库与数仓」，彻底杜绝因页面浏览或对话触发东财封禁；PK 对比并发上限锁定 4 只以保护按需查询配额。
+- 回退：`ScreenerInsightsController` 独立于 `StockScreenerController`，`ChatServiceImpl` 与 `CodeLookupV2DTO.QuoteView` 均保留旧构造器兼容；前端各联动组件在接口无数据时自动静默折叠，无需任何数据库 DDL 迁移即可按模块独立开关或回退。

@@ -1,5 +1,5 @@
 import type React from 'react'
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BrowserRouter, Routes, Route, Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { ThemeProvider, useTheme } from './context/ThemeContext'
@@ -8,7 +8,36 @@ import ErrorBoundary from './components/ErrorBoundary'
 import BrandLogo from './components/BrandLogo'
 import UserMenu from './components/UserMenu'
 import ViewScrollRestoration from './components/ViewScrollRestoration'
+import {
+  IconAdminKey,
+  IconAiChat,
+  IconArrowLeft,
+  IconCalendar,
+  IconChannels,
+  IconChevronDown,
+  IconChevronRight,
+  IconClose,
+  IconCodeLookup,
+  IconContentGrowth,
+  IconCreatorVideo,
+  IconDashboard,
+  IconLock,
+  IconMarketPulse,
+  IconMenu,
+  IconMoon,
+  IconNotifications,
+  IconPricing,
+  IconReports,
+  IconShopAnalytics,
+  IconSidebarToggle,
+  IconSparkles,
+  IconStockPick,
+  IconStrategyLab,
+  IconSubscription,
+  IconSun,
+} from './components/Icons'
 import { goBackOr } from './utils/navigation'
+import { safeGetItem, safeSetItem } from './utils/safeStorage'
 import './Layout.css'
 
 const Dashboard = lazy(() => import('./pages/Dashboard'))
@@ -25,17 +54,92 @@ const MarketWatch = lazy(() => import('./pages/MarketWatch'))
 const StockPick = lazy(() => import('./pages/StockPick'))
 const CodeLookupLegacy = lazy(() => import('./pages/CodeLookup'))
 const CodeLookupV2Page = lazy(() => import('./pages/codeLookup/CodeLookupPage'))
+const StrategyLabPage = lazy(() => import('./pages/strategyLab/StrategyLabPage'))
 const Pricing = lazy(() => import('./pages/Pricing'))
 const CreatorTools = lazy(() => import('./pages/CreatorTools'))
 const ShopAnalytics = lazy(() => import('./pages/ShopAnalytics'))
 const Admin = lazy(() => import('./pages/Admin'))
 
+const SIDEBAR_STORAGE_KEY = 'briefmind_sidebar_collapsed'
+
+interface NavEntry {
+  path: string
+  label: string
+  icon: React.ReactNode
+  wip?: boolean
+}
+
+interface NavGroup {
+  key: string
+  title: string
+  items: NavEntry[]
+}
+
+interface RouteMeta {
+  group: string
+  title: string
+  subtitle?: string
+}
+
+function resolveRouteMeta(pathname: string): RouteMeta {
+  if (pathname === '/') return { group: '总览与助手', title: '首页概览', subtitle: 'AI 简报、行情观察与投递健康总控台' }
+  if (pathname.startsWith('/reports')) return { group: '总览与助手', title: '历史简报', subtitle: '按版次、日期与关键词检索归档内容' }
+  if (pathname.startsWith('/report/')) return { group: '历史简报', title: '简报详情', subtitle: '同版次连续阅读与结构化正文' }
+  if (pathname.startsWith('/chat')) return { group: '总览与助手', title: 'AI 对话', subtitle: '基于科技日报与市场观察的知识问答' }
+  if (pathname.startsWith('/market-watch')) return { group: '投研与行情', title: '市场观察', subtitle: '大盘实时脉搏与主流 ETF 消息面研判' }
+  if (pathname.startsWith('/stock-pick')) return { group: '投研与行情', title: '低估精选', subtitle: '实时规则筛选与长期防夕阳核对' }
+  if (pathname.startsWith('/code-lookup')) return { group: '投研与行情', title: '代码查询', subtitle: '规则决策、六维评分与参考区间诊断' }
+  if (pathname.startsWith('/strategy-lab')) return { group: '投研与行情', title: '策略回测', subtitle: 'Python 策略沙箱回测、净值回撤对比与买卖点复盘' }
+  if (pathname.startsWith('/creator-tools')) return { group: '增长与经营', title: '短视频分析', subtitle: '多平台创作者账号与爆款选题导览' }
+  if (pathname.startsWith('/content-growth')) return { group: '增长与经营', title: '内容增长', subtitle: '作品表现追踪、选题建议与改稿工作台' }
+  if (pathname.startsWith('/shop-analytics')) return { group: '增长与经营', title: '店铺分析', subtitle: '经营指标监控、商品诊断与日报生成' }
+  if (pathname.startsWith('/subscription')) return { group: '订阅与触达', title: '订阅管理', subtitle: '定制关注领域、推送时刻与星期排期' }
+  if (pathname.startsWith('/channels')) return { group: '订阅与触达', title: '推送渠道', subtitle: '企业微信、飞书、钉钉与邮箱投递配置' }
+  if (pathname.startsWith('/notifications')) return { group: '订阅与触达', title: '通知记录', subtitle: '到点生成进度与渠道投递日志审计' }
+  if (pathname.startsWith('/pricing')) return { group: '权益与管理', title: '套餐权益', subtitle: '订阅方案与 AI 积分消耗说明' }
+  if (pathname.startsWith('/admin')) return { group: '权益与管理', title: '邀请码管理', subtitle: '注册邀请码签发与核销状态管理' }
+  return { group: '工作台', title: 'BriefMind' }
+}
+
 function PageFallback() {
-  return <div className="loading" style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>加载中...</div>
+  return (
+    <div className="ui-page-skeleton" role="status" aria-label="页面加载中">
+      <div className="ui-page-skeleton-hero">
+        <div className="ui-skeleton" style={{ width: '18%', height: 14 }} />
+        <div className="ui-skeleton" style={{ width: '38%', height: 28 }} />
+        <div className="ui-skeleton" style={{ width: '56%', height: 14 }} />
+      </div>
+      <div className="ui-page-skeleton-grid">
+        <div className="ui-page-skeleton-card">
+          <div className="ui-skeleton" style={{ width: '42%', height: 16 }} />
+          <div className="ui-skeleton" style={{ width: '88%', height: 22 }} />
+          <div className="ui-skeleton" style={{ width: '100%', height: 56 }} />
+        </div>
+        <div className="ui-page-skeleton-card">
+          <div className="ui-skeleton" style={{ width: '36%', height: 16 }} />
+          <div className="ui-skeleton" style={{ width: '76%', height: 22 }} />
+          <div className="ui-skeleton" style={{ width: '100%', height: 56 }} />
+        </div>
+        <div className="ui-page-skeleton-card">
+          <div className="ui-skeleton" style={{ width: '40%', height: 16 }} />
+          <div className="ui-skeleton" style={{ width: '68%', height: 22 }} />
+          <div className="ui-skeleton" style={{ width: '100%', height: 56 }} />
+        </div>
+      </div>
+    </div>
+  )
 }
 
 // 侧边栏导航组件
-function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
+function Sidebar({
+  open,
+  collapsed,
+  onClose,
+}: {
+  open: boolean
+  collapsed: boolean
+  onClose: () => void
+}) {
   const location = useLocation()
   const { user } = useAuth()
   const nav = useNavigate()
@@ -67,27 +171,69 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   }, [open])
 
   const canSeePublicDigest = user?.accountType === 'DEMO' || user?.role === 'ADMIN'
-  const menuItems = [
-    { path: '/', icon: '🏠', label: '首页概览' },
-    { path: '/reports', icon: '📋', label: '历史简报' },
-    ...(canSeePublicDigest ? [
-      { path: '/market-watch', icon: '市', label: '市场观察' },
-      { path: '/stock-pick', icon: '选', label: '低估精选' },
-      { path: '/code-lookup', icon: '查', label: '代码查询' },
-    ] : []),
-    { path: '/pricing', icon: '💎', label: '套餐权益' },
-    { path: '/creator-tools', icon: '🎬', label: '短视频分析' },
-    { path: '/content-growth', icon: '📈', label: '内容增长' },
-    { path: '/shop-analytics', icon: '🛍️', label: '店铺分析' },
-    { path: '/subscription', icon: '📬', label: '订阅管理' },
-    { path: '/chat', icon: '💬', label: 'AI 对话' },
-    { path: '/channels', icon: '📡', label: '推送渠道' },
-    { path: '/notifications', icon: '🔔', label: '通知记录' },
-    ...(user?.role === 'ADMIN' || user?.accountType === 'DEMO' ? [{ path: '/admin', icon: '🛠', label: '邀请码管理' }] : []),
-  ]
+  const canSeeAdmin = user?.role === 'ADMIN' || user?.accountType === 'DEMO'
+
+  const navGroups = useMemo<NavGroup[]>(() => {
+    const groups: NavGroup[] = [
+      {
+        key: 'core',
+        title: '总览与助手',
+        items: [
+          { path: '/', icon: <IconDashboard size={18} />, label: '首页概览' },
+          { path: '/reports', icon: <IconReports size={18} />, label: '历史简报' },
+          { path: '/chat', icon: <IconAiChat size={18} />, label: 'AI 对话' },
+        ],
+      },
+    ]
+
+    if (canSeePublicDigest) {
+      groups.push({
+        key: 'invest',
+        title: '投研与行情',
+        items: [
+          { path: '/market-watch', icon: <IconMarketPulse size={18} />, label: '市场观察' },
+          { path: '/stock-pick', icon: <IconStockPick size={18} />, label: '低估精选' },
+          { path: '/code-lookup', icon: <IconCodeLookup size={18} />, label: '代码查询' },
+          { path: '/strategy-lab', icon: <IconStrategyLab size={18} />, label: '策略回测' },
+        ],
+      })
+    }
+
+    groups.push(
+      {
+        key: 'growth',
+        title: '增长与经营',
+        items: [
+          { path: '/creator-tools', icon: <IconCreatorVideo size={18} />, label: '短视频分析' },
+          { path: '/content-growth', icon: <IconContentGrowth size={18} />, label: '内容增长' },
+          { path: '/shop-analytics', icon: <IconShopAnalytics size={18} />, label: '店铺分析' },
+        ],
+      },
+      {
+        key: 'delivery',
+        title: '订阅与触达',
+        items: [
+          { path: '/subscription', icon: <IconSubscription size={18} />, label: '订阅管理' },
+          { path: '/channels', icon: <IconChannels size={18} />, label: '推送渠道' },
+          { path: '/notifications', icon: <IconNotifications size={18} />, label: '通知记录' },
+        ],
+      },
+      {
+        key: 'account',
+        title: '权益与管理',
+        items: [
+          { path: '/pricing', icon: <IconPricing size={18} />, label: '套餐权益' },
+          ...(canSeeAdmin ? [{ path: '/admin', icon: <IconAdminKey size={18} />, label: '邀请码管理' }] : []),
+        ],
+      },
+    )
+
+    return groups
+  }, [canSeePublicDigest, canSeeAdmin])
 
   const isActive = (path: string) => {
     if (path === '/') return location.pathname === '/'
+    if (path === '/reports' && location.pathname.startsWith('/report/')) return true
     return location.pathname.startsWith(path)
   }
 
@@ -100,6 +246,9 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   }
 
   const initial = (user?.displayName || user?.email || '?').charAt(0).toUpperCase()
+  const roleLabel = user
+    ? (user.accountType === 'DEMO' ? '公开 Demo' : user.role === 'ADMIN' ? '管理员' : '标准账户')
+    : '点击登录'
 
   return (
     <>
@@ -110,8 +259,13 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
       />
       <aside id="app-sidebar" className={`sidebar ${open ? 'is-open' : ''}`}>
         <div className="sidebar-logo">
-          <BrandLogo className="logo-icon" />
-          <span className="logo-text">BriefMind</span>
+          <Link to="/" className="sidebar-brand-link" onClick={onClose} title="BriefMind 工作台首页">
+            <BrandLogo className="logo-icon" />
+            <div className="logo-wordmark">
+              <span className="logo-text">BriefMind</span>
+              <span className="logo-sub">AI 投研与简报中枢</span>
+            </div>
+          </Link>
           <button
             ref={closeButtonRef}
             type="button"
@@ -119,22 +273,35 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
             onClick={onClose}
             aria-label="关闭导航菜单"
           >
-            ✕
+            <IconClose size={18} />
           </button>
         </div>
 
-        <nav className="sidebar-nav">
-          {menuItems.map(item => (
-            <Link
-              key={item.path}
-              to={item.path}
-              className={`nav-item ${isActive(item.path) ? 'active' : ''}`}
-              onClick={onClose}
-            >
-              <span className="nav-icon">{item.icon}</span>
-              <span className="nav-label">{item.label}</span>
-              {'wip' in item && (item as { wip?: boolean }).wip && <span className="nav-badge-wip">即将</span>}
-            </Link>
+        <nav className="sidebar-nav" aria-label="主导航">
+          {navGroups.map(group => (
+            <div key={group.key} className="nav-group">
+              <div className="nav-group-header" aria-hidden={collapsed}>
+                <span className="nav-group-title">{group.title}</span>
+              </div>
+              <div className="nav-group-items">
+                {group.items.map(item => {
+                  const active = isActive(item.path)
+                  return (
+                    <Link
+                      key={item.path}
+                      to={item.path}
+                      className={`nav-item ${active ? 'active' : ''}`}
+                      onClick={onClose}
+                      title={collapsed ? `${item.label}（${group.title}）` : undefined}
+                    >
+                      <span className="nav-icon">{item.icon}</span>
+                      <span className="nav-label">{item.label}</span>
+                      {item.wip && <span className="nav-badge-wip">即将</span>}
+                    </Link>
+                  )
+                })}
+              </div>
+            </div>
           ))}
         </nav>
 
@@ -143,19 +310,28 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
         <div
           className={`sidebar-user ${menuOpen ? 'active' : ''}`}
           onClick={handleUserClick}
-          style={{ cursor: 'pointer' }}
-          title={user ? '点击查看账户菜单' : '点击去登录'}
+          role="button"
+          tabIndex={0}
+          onKeyDown={e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              handleUserClick()
+            }
+          }}
+          title={user ? `${user.displayName || user.email} · 点击打开账户菜单` : '点击去登录'}
         >
           <div className="user-avatar user-avatar-initial">
-            {user ? initial : '🔒'}
+            {user ? initial : <IconLock size={16} />}
           </div>
           <div className="user-info">
             <span className="user-name">{user?.displayName || '未登录'}</span>
-            <span className="user-role">
-              {user ? (user.accountType === 'DEMO' ? '公开 Demo' : user.role === 'ADMIN' ? '管理员' : '用户') : '点击登录'}
-            </span>
+            <span className="user-role">{roleLabel}</span>
           </div>
-          {user && <span className="user-menu-caret">{menuOpen ? '▾' : '▸'}</span>}
+          {user && (
+            <span className="user-menu-caret">
+              {menuOpen ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
+            </span>
+          )}
         </div>
       </aside>
     </>
@@ -163,19 +339,47 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
 }
 
 // 顶部栏组件
-function Header({ navOpen, onToggleNav }: { navOpen: boolean; onToggleNav: () => void }) {
+function Header({
+  navOpen,
+  collapsed,
+  onToggleNav,
+  onToggleCollapse,
+}: {
+  navOpen: boolean
+  collapsed: boolean
+  onToggleNav: () => void
+  onToggleCollapse: () => void
+}) {
   const location = useLocation()
   const navigate = useNavigate()
+  const { user } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const showBack = location.pathname !== '/'
+  const canSeePublicDigest = user?.accountType === 'DEMO' || user?.role === 'ADMIN'
+  const meta = resolveRouteMeta(location.pathname)
 
   const goBack = () => {
     goBackOr(navigate, '/')
   }
 
+  const formattedDate = useMemo(
+    () => new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' }),
+    [],
+  )
+
   return (
     <header className="header-bar">
       <div className="header-left">
+        <button
+          type="button"
+          className="sidebar-collapse-btn"
+          onClick={onToggleCollapse}
+          title={collapsed ? '展开侧边导航' : '收起侧边导航'}
+          aria-label={collapsed ? '展开侧边导航' : '收起侧边导航'}
+        >
+          <IconSidebarToggle size={17} collapsed={collapsed} />
+        </button>
+
         <button
           type="button"
           id="nav-toggle"
@@ -185,26 +389,56 @@ function Header({ navOpen, onToggleNav }: { navOpen: boolean; onToggleNav: () =>
           aria-expanded={navOpen}
           aria-controls="app-sidebar"
         >
-          {navOpen ? '✕' : '☰'}
+          {navOpen ? <IconClose size={19} /> : <IconMenu size={19} />}
         </button>
+
         {showBack && (
           <button type="button" className="header-back" onClick={goBack} aria-label="返回上一页">
-            ← 返回
+            <IconArrowLeft size={14} />
+            <span>返回</span>
           </button>
         )}
-        <h1 className="header-title">BriefMind</h1>
+
+        <div className="header-heading">
+          <div className="header-title-row">
+            <span className="header-crumb">{meta.group}</span>
+            <span className="header-crumb-sep" aria-hidden="true">/</span>
+            <h1 className="header-title">{meta.title}</h1>
+          </div>
+          {meta.subtitle && <span className="header-subtitle-pill">{meta.subtitle}</span>}
+        </div>
       </div>
+
       <div className="header-right">
+        <div className="header-quick-actions">
+          {canSeePublicDigest && !location.pathname.startsWith('/code-lookup') && (
+            <Link to="/code-lookup" className="header-quick-pill">
+              <IconCodeLookup size={14} />
+              <span>代码查询</span>
+            </Link>
+          )}
+          {!location.pathname.startsWith('/chat') && (
+            <Link to="/chat" className="header-quick-pill accent">
+              <IconSparkles size={14} />
+              <span>AI 对话</span>
+            </Link>
+          )}
+        </div>
+
+        <span className="header-time">
+          <IconCalendar size={14} />
+          <span>{formattedDate}</span>
+        </span>
+
         <button
           type="button"
           className="theme-toggle"
           onClick={toggleTheme}
-          title={theme === 'dark' ? '浅色模式' : '深色模式'}
+          title={theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'}
           aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
         >
-          {theme === 'dark' ? '☀️' : '🌙'}
+          {theme === 'dark' ? <IconSun size={16} /> : <IconMoon size={16} />}
         </button>
-        <span className="header-time">{new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })}</span>
       </div>
     </header>
   )
@@ -214,14 +448,23 @@ function Header({ navOpen, onToggleNav }: { navOpen: boolean; onToggleNav: () =>
 function MainLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation()
   const [navOpen, setNavOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => safeGetItem(SIDEBAR_STORAGE_KEY) === '1')
   const closeNav = useCallback(() => setNavOpen(false), [])
 
-  // 换页后自动收起抽屉，避免遮住新页面。
+  const toggleCollapse = useCallback(() => {
+    setCollapsed(prev => {
+      const next = !prev
+      safeSetItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
+      return next
+    })
+  }, [])
+
+  // 换页后自动收起移动端抽屉，避免遮住新页面。
   useEffect(() => {
     setNavOpen(false)
   }, [location.pathname])
 
-  // 拉宽到桌面时关掉抽屉，防止状态残留。
+  // 拉宽到桌面时关掉移动端抽屉，防止状态残留。
   useEffect(() => {
     const query = window.matchMedia('(min-width: 1025px)')
     const handleChange = () => {
@@ -234,10 +477,15 @@ function MainLayout({ children }: { children: React.ReactNode }) {
   return (
     <ProtectedRoute>
       <ViewScrollRestoration />
-      <div className={`app-layout${navOpen ? ' nav-open' : ''}`}>
-        <Sidebar open={navOpen} onClose={closeNav} />
+      <div className={`app-layout${navOpen ? ' nav-open' : ''}${collapsed ? ' is-collapsed' : ''}`}>
+        <Sidebar open={navOpen} collapsed={collapsed} onClose={closeNav} />
         <div className="main-wrapper">
-          <Header navOpen={navOpen} onToggleNav={() => setNavOpen(v => !v)} />
+          <Header
+            navOpen={navOpen}
+            collapsed={collapsed}
+            onToggleNav={() => setNavOpen(v => !v)}
+            onToggleCollapse={toggleCollapse}
+          />
           <main className="main-content">{children}</main>
         </div>
       </div>
@@ -273,6 +521,7 @@ export default function App() {
                             : <CodeLookupV2Page />}
                         />
                         <Route path="/code-lookup/legacy" element={<CodeLookupLegacy />} />
+                        <Route path="/strategy-lab" element={<StrategyLabPage />} />
                         <Route path="/pricing" element={<Pricing />} />
                         <Route path="/creator-tools" element={<CreatorTools />} />
                         <Route path="/content-growth" element={<ContentGrowth />} />

@@ -46,6 +46,10 @@ class ScreenerBeansContextTest {
             context.registerBean(IndexFundPool.class);
             context.registerBean(StockScreenerService.class);
             context.registerBean(ScreenerPrefetchTask.class);
+            context.registerBean(ScreenerHistoryService.class, () -> mock(ScreenerHistoryService.class));
+            context.registerBean(IndustryMomentumService.class);
+            context.registerBean(ScreenerHistoryReviewService.class);
+            context.registerBean(ScreenerInsightsController.class);
 
             context.refresh();
 
@@ -53,6 +57,9 @@ class ScreenerBeansContextTest {
             // 缺省值解析不了时容器给的是 null / 拆箱异常，而那时 Bean 可能已经被建出来了
             assertThat(context.getBean(StockScreenerService.class)).isNotNull();
             assertThat(context.getBean(ScreenerPrefetchTask.class)).isNotNull();
+            assertThat(context.getBean(IndustryMomentumService.class)).isNotNull();
+            assertThat(context.getBean(ScreenerHistoryReviewService.class)).isNotNull();
+            assertThat(context.getBean(ScreenerInsightsController.class)).isNotNull();
         }
     }
 

@@ -44,11 +44,12 @@ interface SubscriptionData {
 
 const AI_TECH_DIGEST = 'AI科技'
 const ETF_DIGEST = '纳指标普沪深300ETF'
+const MARKET_PULSE_DIGEST = 'ETF消息面'
 const COMMON_PRESETS = [
   'AI大模型', 'Web开发', '移动端', '云原生', '数据库',
   '安全', 'DevOps', '数据分析', '机器学习', '区块链',
 ]
-const DIGEST_TOPICS = [AI_TECH_DIGEST, ETF_DIGEST]
+const DIGEST_TOPICS = [AI_TECH_DIGEST, ETF_DIGEST, MARKET_PULSE_DIGEST]
 const FIELD_OPTIONS = [...DIGEST_TOPICS, ...COMMON_PRESETS]
 const MAX_INTERESTS = 20
 const MAX_INTEREST_LENGTH = 40
@@ -90,15 +91,20 @@ const isEtfDigest = (topic: string) => {
   const key = interestKey(topic).replace(/\s+/g, '')
   return key === interestKey(ETF_DIGEST) || key === 'etf' || key === '市场观察'
 }
+const isMarketPulseDigest = (topic: string) => {
+  const key = interestKey(topic).replace(/\s+/g, '')
+  return key === interestKey(MARKET_PULSE_DIGEST) || key === '市场消息面' || key === '大盘消息面'
+}
 const digestBadge = (topic: string) => {
   if (isAiTechDigest(topic)) return '早晚报原文'
   if (isEtfDigest(topic)) return 'ETF原文 · 仅傍晚'
+  if (isMarketPulseDigest(topic)) return '消息面日报 · 盘后'
   return ''
 }
 const isPreset = (topic: string) => FIELD_OPTIONS.some(option => interestKey(option) === interestKey(topic))
 const topicKind = (topic: string) => {
   if (isAiTechDigest(topic)) return 'digest-ai'
-  if (isEtfDigest(topic)) return 'digest-etf'
+  if (isEtfDigest(topic) || isMarketPulseDigest(topic)) return 'digest-etf'
   if (!isPreset(topic)) return 'custom'
   return 'preset'
 }
@@ -332,12 +338,13 @@ export default function Subscription() {
   const slotProgress = (topic: string, time: string): TopicProgressItem | undefined =>
     todayStatus.items.find(item => item.topic === topic && item.time === time)
   const canonicalTopic = (topic: string) => (
-    isAiTechDigest(topic) ? AI_TECH_DIGEST : isEtfDigest(topic) ? ETF_DIGEST : topic
+    isAiTechDigest(topic) ? AI_TECH_DIGEST : isEtfDigest(topic) ? ETF_DIGEST : isMarketPulseDigest(topic) ? MARKET_PULSE_DIGEST : topic
   )
   const sameTopic = (left: string, right: string) => (
     interestKey(left) === interestKey(right)
     || (isAiTechDigest(left) && isAiTechDigest(right))
     || (isEtfDigest(left) && isEtfDigest(right))
+    || (isMarketPulseDigest(left) && isMarketPulseDigest(right))
   )
 
   useEffect(() => {
@@ -408,6 +415,10 @@ export default function Subscription() {
         }
         if (isEtfDigest(name)) {
           next = [...next, { topic: ETF_DIGEST, enabled: true, time: '18:00', weekdayFrom: 1, weekdayTo: 5, channelIds, intent: '', siteVisible: true, subscribedAt }]
+          return
+        }
+        if (isMarketPulseDigest(name)) {
+          next = [...next, { topic: MARKET_PULSE_DIGEST, enabled: true, time: '15:40', weekdayFrom: 1, weekdayTo: 5, channelIds, intent: '', siteVisible: true, subscribedAt }]
           return
         }
         next = [...next, { topic: name, enabled: true, time: DEFAULT_TIME, weekdayFrom: DEFAULT_WEEKDAY_FROM, weekdayTo: DEFAULT_WEEKDAY_TO, channelIds, intent: '', siteVisible: false, subscribedAt }]

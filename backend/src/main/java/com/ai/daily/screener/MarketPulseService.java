@@ -1,0 +1,795 @@
+package com.ai.daily.screener;
+
+import com.ai.daily.entity.EtfPriceHistory;
+import com.ai.daily.entity.MarketValuationHistory;
+import com.ai.daily.screener.MarketPulseDTO.EtfPulseCard;
+import com.ai.daily.screener.MarketPulseDTO.GlobalBenchmarkCard;
+import com.ai.daily.screener.MarketPulseDTO.IndexCard;
+import com.ai.daily.screener.MarketPulseDTO.MarketOverview;
+import com.ai.daily.screener.MarketPulseDTO.PremiumRiskView;
+import com.ai.daily.screener.MarketPulseDTO.PulseNewsItem;
+import com.ai.daily.screener.MarketPulseDTO.PulseSnapshot;
+import com.ai.daily.screener.MarketPulseDTO.SentinelStatusView;
+import com.ai.daily.screener.MarketPulseDTO.SignalTrackRecordView;
+import com.ai.daily.screener.MarketPulseDTO.ValuationQuadrantView;
+import com.ai.daily.screener.MarketPulseRuleEngine.AiEnhancement;
+import com.ai.daily.screener.MarketPulseRuleEngine.AiEtfOpinion;
+import com.ai.daily.screener.MarketPulseRuleEngine.EtfSpec;
+import com.ai.daily.screener.MarketPulseRuleEngine.EtfValuationContext;
+import com.ai.daily.screener.MarketPulseRuleEngine.IndexSpec;
+import com.ai.daily.screener.MarketPulseRuleEngine.RawBreadthFlow;
+import com.ai.daily.screener.MarketPulseRuleEngine.RawNews;
+import com.ai.daily.screener.MarketPulseRuleEngine.RawQuote;
+import com.ai.daily.screener.MarketPulseRuleEngine.RawTurnoverHistory;
+import com.ai.daily.service.AiClientService;
+import com.ai.daily.service.AiClientService.AiMessage;
+import com.ai.daily.service.EtfPriceHistoryService;
+import com.ai.daily.service.MarketValuationHistoryService;
+import com.ai.daily.service.ReportService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 「市场观察 · 大盘与 ETF 消息面看板」核心编排服务（ADR-017 / ADR-018）。
+ *
+ * <p>集成：
+ * <ol>
+ *   <li>大盘点位、量能缩放、涨跌家数与全球隔夜风向实时聚合；</li>
+ *   <li>本地指数估值（PE 分位）与同源长日线（1 年价格分位）零外呼融合，产出四象限共振提示；</li>
+ *   <li>实时 IOPV 溢价率熔断风控灯与量价成色校验；</li>
+ *   <li>规则 + DeepSeek 双层研判；</li>
+ *   <li>历史信号账本自动回填 T+1/T+3/T+5 真实反应；</li>
+ *   <li>盘中重磅突发哨兵巡检与每日收盘后自动归档简报。</li>
+ * </ol>
+ */
+@Slf4j
+@Service
+public class MarketPulseService {
+
+    public static final String EDITION_MARKET_PULSE = "market_watch_pulse";
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final int MAX_CUSTOM_CODES = 15;
+    private static final int MAX_SUPPLEMENT_NEWS_ETFS = 3;
+    private static final int MAX_CACHE_KEYS = 16;
+
+    private final MarketPulseClient pulseClient;
+    private final IndexFundPool indexFundPool;
+    private final MarketValuationHistoryService valuationHistoryService;
+    private final EtfPriceHistoryService etfPriceHistoryService;
+    private final EtfResearch etfResearch;
+    private final MarketPulseJournalService journalService;
+    private final MarketPulseAlertSentinel alertSentinel;
+    private final AiClientService aiClientService;
+    private final ReportService reportService;
+    private final Clock clock;
+
+    private final long intradayTtlMinutes;
+    private final long offHoursTtlMinutes;
+    private final int aiTimeoutMs;
+    private final boolean dailyArchiveEnabled;
+
+    private final Map<String, CacheEntry> cache = new ConcurrentHashMap<>();
+    private final Object refreshLock = new Object();
+
+    private record CacheEntry(PulseSnapshot snapshot, LocalDateTime cachedAt) {
+    }
+
+    @Autowired
+    public MarketPulseService(
+            MarketPulseClient pulseClient,
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            EtfResearch etfResearch,
+            MarketPulseJournalService journalService,
+            MarketPulseAlertSentinel alertSentinel,
+            AiClientService aiClientService,
+            ReportService reportService,
+            @Value("${market.pulse.intraday-ttl-minutes:3}") long intradayTtlMinutes,
+            @Value("${market.pulse.offhours-ttl-minutes:10}") long offHoursTtlMinutes,
+            @Value("${market.pulse.ai-timeout-ms:18000}") int aiTimeoutMs,
+            @Value("${market.pulse.daily-enabled:true}") boolean dailyArchiveEnabled) {
+        this(pulseClient, indexFundPool, valuationHistoryService, etfPriceHistoryService,
+                etfResearch, journalService, alertSentinel, aiClientService, reportService,
+                intradayTtlMinutes, offHoursTtlMinutes, aiTimeoutMs, dailyArchiveEnabled,
+                Clock.system(SHANGHAI));
+    }
+
+    /** 兼容简化测试构造器。 */
+    MarketPulseService(
+            MarketPulseClient pulseClient,
+            IndexFundPool indexFundPool,
+            AiClientService aiClientService,
+            ReportService reportService,
+            long intradayTtlMinutes,
+            long offHoursTtlMinutes,
+            int aiTimeoutMs,
+            boolean dailyArchiveEnabled,
+            Clock clock) {
+        this(pulseClient, indexFundPool, null, null, null, null, null,
+                aiClientService, reportService,
+                intradayTtlMinutes, offHoursTtlMinutes, aiTimeoutMs, dailyArchiveEnabled, clock);
+    }
+
+    MarketPulseService(
+            MarketPulseClient pulseClient,
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            EtfResearch etfResearch,
+            MarketPulseJournalService journalService,
+            MarketPulseAlertSentinel alertSentinel,
+            AiClientService aiClientService,
+            ReportService reportService,
+            long intradayTtlMinutes,
+            long offHoursTtlMinutes,
+            int aiTimeoutMs,
+            boolean dailyArchiveEnabled,
+            Clock clock) {
+        this.pulseClient = pulseClient;
+        this.indexFundPool = indexFundPool;
+        this.valuationHistoryService = valuationHistoryService;
+        this.etfPriceHistoryService = etfPriceHistoryService;
+        this.etfResearch = etfResearch;
+        this.journalService = journalService;
+        this.alertSentinel = alertSentinel;
+        this.aiClientService = aiClientService;
+        this.reportService = reportService;
+        this.intradayTtlMinutes = Math.max(1, intradayTtlMinutes);
+        this.offHoursTtlMinutes = Math.max(1, offHoursTtlMinutes);
+        this.aiTimeoutMs = Math.max(3000, aiTimeoutMs);
+        this.dailyArchiveEnabled = dailyArchiveEnabled;
+        this.clock = clock;
+    }
+
+    public PulseSnapshot snapshot(List<String> customCodes, boolean forceRefresh, boolean allowAi) {
+        List<String> normalizedCustom = normalizeCustomCodes(customCodes);
+        String cacheKey = String.join(",", normalizedCustom);
+        LocalDateTime now = LocalDateTime.now(clock);
+
+        if (!forceRefresh) {
+            CacheEntry hit = cache.get(cacheKey);
+            if (hit != null && isFresh(hit.cachedAt(), now)) {
+                return hit.snapshot().withFromCache(true);
+            }
+        }
+
+        synchronized (refreshLock) {
+            now = LocalDateTime.now(clock);
+            if (!forceRefresh) {
+                CacheEntry hit = cache.get(cacheKey);
+                if (hit != null && isFresh(hit.cachedAt(), now)) {
+                    return hit.snapshot().withFromCache(true);
+                }
+            }
+            PulseSnapshot fresh = computeFreshSnapshot(now, normalizedCustom, allowAi);
+            if (cache.size() >= MAX_CACHE_KEYS && !cache.containsKey(cacheKey)) {
+                cache.clear();
+            }
+            cache.put(cacheKey, new CacheEntry(fresh, now));
+            return fresh;
+        }
+    }
+
+    private PulseSnapshot computeFreshSnapshot(
+            LocalDateTime now, List<String> customCodes, boolean allowAi) {
+        List<String> degradations = new ArrayList<>();
+
+        Set<String> symbols = new LinkedHashSet<>();
+        for (IndexSpec idx : MarketPulseRuleEngine.CORE_INDICES) {
+            symbols.add(idx.symbol());
+        }
+        symbols.add(MarketPulseRuleEngine.LARGE_CAP_SYMBOL);
+        symbols.add(MarketPulseRuleEngine.SMALL_CAP_SYMBOL);
+        for (EtfSpec etf : MarketPulseRuleEngine.DEFAULT_ETFS) {
+            symbols.add(etf.symbol());
+        }
+        for (String code : customCodes) {
+            String sym = MarketPulseRuleEngine.etfSymbolOf(code);
+            if (sym != null) symbols.add(sym);
+        }
+
+        // 1. 抓取实时报价（含 IOPV、折溢价率、量比、日内开高低）、全球隔夜风向、成交额历史、涨跌家数与 7x24 快讯
+        Map<String, RawQuote> quotes = pulseClient.fetchQuotes(List.copyOf(symbols), degradations);
+        Map<String, GlobalBenchmarkCard> globals = pulseClient.fetchGlobalBenchmarks();
+        RawTurnoverHistory turnoverHistory = pulseClient.fetchTurnoverHistory(now.toLocalDate(), degradations);
+        RawBreadthFlow breadthFlow = pulseClient.fetchMarketBreadthAndFlow(degradations);
+        List<RawNews> rawFeed = pulseClient.fetchSina7x24Feed(degradations);
+
+        // 2. 组装全量 ETF 评估规格（默认 15 只 + 自选）
+        List<EtfSpec> allSpecs = new ArrayList<>(MarketPulseRuleEngine.DEFAULT_ETFS);
+        for (String customCode : customCodes) {
+            String sym = MarketPulseRuleEngine.etfSymbolOf(customCode);
+            RawQuote q = sym == null ? null : quotes.get(sym);
+            IndexFundPool.Fund poolFund = indexFundPool == null ? null : indexFundPool.byEtfCode(customCode);
+            String name = q != null && q.name() != null && !q.name().isBlank()
+                    ? q.name()
+                    : (poolFund != null && poolFund.etfName() != null ? poolFund.etfName() : ("ETF " + customCode));
+            String trackingHint = poolFund != null ? poolFund.indexName() : null;
+            allSpecs.add(MarketPulseRuleEngine.buildCustomEtfSpec(customCode, name, trackingHint));
+        }
+
+        List<String> allEtfCodes = allSpecs.stream().map(EtfSpec::code).toList();
+
+        // 3. 零外呼读取本地同源前复权日线序列 + 本地指数 PE 历史分位（供四象限共振与历史回测账本结算）
+        Map<String, List<PricePositionCalculator.Bar>> localSeries = loadLocalEtfSeries(allEtfCodes, now.toLocalDate(), quotes);
+        Map<String, EtfValuationContext> valuationContexts = buildValuationContexts(allSpecs, localSeries);
+
+        // 4. 对快讯流命中不足的 ETF 补充东财专项资讯（带正文摘要）
+        Map<String, List<RawNews>> extraNewsByEtf = fetchSupplementalEtfNews(allSpecs, rawFeed);
+
+        // 5. 运行纯函数规则引擎
+        PulseSnapshot evaluated = MarketPulseRuleEngine.evaluate(
+                now, quotes, globals, valuationContexts, breadthFlow, turnoverHistory,
+                rawFeed, extraNewsByEtf, allSpecs, degradations, null);
+
+        // 6. 可选：DeepSeek AI 结构化融合研判
+        if (allowAi && !evaluated.liveFeed().isEmpty()) {
+            AiEnhancement aiEnhancement = tryAiEnhancement(evaluated);
+            if (aiEnhancement != null) {
+                evaluated = MarketPulseRuleEngine.evaluate(
+                        now, quotes, globals, valuationContexts, breadthFlow, turnoverHistory,
+                        rawFeed, extraNewsByEtf, allSpecs, degradations, aiEnhancement);
+            }
+        }
+
+        // 7. 盘后自动记一笔当日信号，并结算历史信号的 T+1 / T+3 / T+5 真实反应账本
+        LocalDate marketDate = parseDateOrToday(evaluated.marketDate());
+        if ("CLOSED".equals(evaluated.marketStatus()) && journalService != null) {
+            journalService.recordDailySignals(marketDate, evaluated.etfs());
+        }
+        List<EtfPulseCard> enrichedCards = attachTrackRecords(evaluated.etfs(), allEtfCodes, localSeries);
+
+        // 8. 盘中重磅突发哨兵检查与状态挂载
+        SentinelStatusView sentinelView = alertSentinel == null
+                ? new SentinelStatusView(false, 0, 3, null, null)
+                : alertSentinel.inspectAndDispatch(evaluated, now);
+
+        return evaluated.withSentinelAndTracks(sentinelView, enrichedCards);
+    }
+
+    private Map<String, List<PricePositionCalculator.Bar>> loadLocalEtfSeries(
+            List<String> etfCodes, LocalDate today, Map<String, RawQuote> liveQuotes) {
+        Map<String, List<PricePositionCalculator.Bar>> out = new HashMap<>();
+        if (etfCodes == null || etfCodes.isEmpty()) return out;
+        LocalDate from = today.minusDays(420);
+
+        if (etfResearch != null) {
+            try {
+                out.putAll(etfResearch.warehouseEtfBars(etfCodes, from, 300));
+            } catch (Exception e) {
+                log.debug("读取仓库 ETF 日线跳过：{}", e.getMessage());
+            }
+        }
+
+        if (etfPriceHistoryService != null) {
+            List<String> missing = etfCodes.stream()
+                    .filter(c -> !out.containsKey(c) || out.get(c).size() < 20)
+                    .toList();
+            if (!missing.isEmpty()) {
+                try {
+                    Map<String, List<EtfPriceSeriesSelector.Point>> pointsByCode = new HashMap<>();
+                    for (EtfPriceHistory row : etfPriceHistoryService.latestBatch(
+                            missing, from, EtfPriceHistoryService.QFQ)) {
+                        if (row.getFundCode() == null) continue;
+                        pointsByCode.computeIfAbsent(row.getFundCode(), k -> new ArrayList<>())
+                                .add(new EtfPriceSeriesSelector.Point(
+                                        row.getTradeDate(), row.getClose(),
+                                        row.getSource(), row.getAdjustmentType()));
+                    }
+                    pointsByCode.forEach((code, pts) -> {
+                        List<PricePositionCalculator.Bar> selected = EtfPriceSeriesSelector.select(pts, 300);
+                        if (!selected.isEmpty() && (!out.containsKey(code) || selected.size() > out.get(code).size())) {
+                            out.put(code, selected);
+                        }
+                    });
+                } catch (Exception e) {
+                    log.debug("读取 etf_price_history 跳过：{}", e.getMessage());
+                }
+            }
+        }
+
+        // 若本地序列最新日仅差 1~5 天且今日已有实时价，在内存末尾追加最新点供当日分位与 T+N 观察
+        for (String code : etfCodes) {
+            List<PricePositionCalculator.Bar> bars = out.get(code);
+            if (bars == null || bars.isEmpty()) continue;
+            String sym = MarketPulseRuleEngine.etfSymbolOf(code);
+            RawQuote q = sym == null ? null : liveQuotes.get(sym);
+            if (q == null || q.price() == null || q.price().signum() <= 0 || q.quoteTime() == null) continue;
+            LocalDate qDate = q.quoteTime().toLocalDate();
+            LocalDate lastBarDate = bars.get(bars.size() - 1).date();
+            if (lastBarDate != null && qDate.isAfter(lastBarDate) && !qDate.isAfter(lastBarDate.plusDays(7))) {
+                List<PricePositionCalculator.Bar> copy = new ArrayList<>(bars);
+                copy.add(new PricePositionCalculator.Bar(qDate, q.price()));
+                out.put(code, List.copyOf(copy));
+            }
+        }
+        return out;
+    }
+
+    private Map<String, EtfValuationContext> buildValuationContexts(
+            List<EtfSpec> specs, Map<String, List<PricePositionCalculator.Bar>> localSeries) {
+        Map<String, MarketValuationHistory> valByIndex = Map.of();
+        if (indexFundPool != null && valuationHistoryService != null) {
+            try {
+                List<MarketValuationHistoryService.Key> keys = new ArrayList<>();
+                for (EtfSpec spec : specs) {
+                    IndexFundPool.Fund fund = indexFundPool.byEtfCode(spec.code());
+                    if (fund != null && fund.hasValuation() && fund.percentileMethod() != null) {
+                        keys.add(new MarketValuationHistoryService.Key(fund.indexCode(), fund.percentileMethod()));
+                    }
+                }
+                if (!keys.isEmpty()) {
+                    valByIndex = valuationHistoryService.latestForIndices(keys);
+                }
+            } catch (Exception e) {
+                log.debug("读取指数池最新估值分位跳过：{}", e.getMessage());
+            }
+        }
+
+        Map<String, EtfValuationContext> out = new LinkedHashMap<>();
+        for (EtfSpec spec : specs) {
+            BigDecimal pe = null;
+            BigDecimal pePct = null;
+            String valSource = null;
+            if (indexFundPool != null) {
+                IndexFundPool.Fund fund = indexFundPool.byEtfCode(spec.code());
+                if (fund != null) {
+                    valSource = fund.valuationSource();
+                    MarketValuationHistory vh = valByIndex.get(fund.indexCode());
+                    if (vh != null) {
+                        pe = vh.getPeTtm();
+                        pePct = vh.getPePercentile();
+                    }
+                }
+            }
+            BigDecimal pricePct1Y = null;
+            List<PricePositionCalculator.Bar> bars = localSeries.get(spec.code());
+            if (bars != null && bars.size() >= 60) {
+                PricePosition pos = PricePositionCalculator.compute(bars);
+                if (pos.isAvailable()) {
+                    pricePct1Y = pos.getPricePercentile();
+                }
+            }
+            out.put(spec.code(), new EtfValuationContext(pe, pePct, valSource, pricePct1Y));
+        }
+        return out;
+    }
+
+    private List<EtfPulseCard> attachTrackRecords(
+            List<EtfPulseCard> cards,
+            List<String> etfCodes,
+            Map<String, List<PricePositionCalculator.Bar>> localSeries) {
+        if (journalService == null) return cards;
+        Map<String, SignalTrackRecordView> records = journalService.settleAndSummarize(etfCodes, localSeries);
+        if (records.isEmpty()) return cards;
+        List<EtfPulseCard> out = new ArrayList<>(cards.size());
+        for (EtfPulseCard c : cards) {
+            SignalTrackRecordView rec = records.get(c.code());
+            out.add(rec == null ? c : c.withTrackRecord(rec));
+        }
+        return List.copyOf(out);
+    }
+
+    private Map<String, List<RawNews>> fetchSupplementalEtfNews(
+            List<EtfSpec> allSpecs, List<RawNews> globalRawFeed) {
+        Map<String, List<RawNews>> extra = new LinkedHashMap<>();
+        List<PulseNewsItem> cleanedGlobal = MarketPulseRuleEngine.cleanAndDeduplicateNews(globalRawFeed, false);
+
+        List<EtfSpec> prioritized = new ArrayList<>();
+        for (EtfSpec s : allSpecs) {
+            if (MarketPulseRuleEngine.CAT_CUSTOM.equals(s.category())) prioritized.add(s);
+        }
+        for (EtfSpec s : allSpecs) {
+            if (!MarketPulseRuleEngine.CAT_CUSTOM.equals(s.category())) prioritized.add(s);
+        }
+
+        int fetchedCount = 0;
+        for (EtfSpec spec : prioritized) {
+            if (fetchedCount >= MAX_SUPPLEMENT_NEWS_ETFS) break;
+            if (hasDirectHit(cleanedGlobal, spec.keywords())) continue;
+            String keyword = spec.keywords().isEmpty() ? spec.name() : spec.keywords().get(0);
+            List<RawNews> found = pulseClient.fetchEastMoneyNewsWithContent(keyword, 4);
+            if (!found.isEmpty()) {
+                extra.put(spec.code(), found);
+            }
+            fetchedCount++;
+        }
+        return extra;
+    }
+
+    private static boolean hasDirectHit(List<PulseNewsItem> feed, List<String> keywords) {
+        if (feed.isEmpty() || keywords.isEmpty()) return false;
+        for (PulseNewsItem item : feed) {
+            String text = (item.title() + " " + item.content()).toLowerCase(Locale.ROOT);
+            for (String kw : keywords) {
+                if (kw != null && !kw.isBlank() && text.contains(kw.toLowerCase(Locale.ROOT))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // ==================================================================
+    // DeepSeek AI 消息面增强研判
+    // ==================================================================
+
+    private AiEnhancement tryAiEnhancement(PulseSnapshot base) {
+        if (aiClientService == null) return null;
+        try {
+            String systemPrompt = """
+                    你是客观严谨的 ETF 消息面研判助手。请严格基于用户提供的【实时大盘数据】与【已抓取的真实财经消息】，对大盘主线和每只 ETF 的短线消息面倾向做出结构化归纳。
+                    必须只输出合法 JSON 对象，不要输出 Markdown 代码块或任何额外解释文字。
+                    JSON 结构如下：
+                    {
+                      "marketHeadline": "一句话概括今日大盘走势与核心消息面主线（20~80字）",
+                      "etfs": {
+                        "510300": {
+                          "signal": "BULLISH 或 BEARISH 或 WAIT",
+                          "headline": "简明倾向标题（8~24字）",
+                          "rationale": "结合提供的新闻事实与当日盘面涨跌说明原因（30~110字）",
+                          "catalysts": ["关键驱动1", "关键驱动2"]
+                        }
+                      }
+                    }
+                    硬性纪律：
+                    1. signal 只能取 BULLISH（利好）、BEARISH（利空）、WAIT（震荡等待）三者之一；当利好消息遇到当日盘面显著下跌或冲高回落、或多空交织、或无明确专属催化时，优先选 WAIT。
+                    2. 只能引用输入中真实存在的消息与数字，严禁编造未出现的政策或数据。
+                    3. 严禁出现目标价、必涨、稳赚、满仓、梭哈、翻倍等承诺或激进荐股词汇。
+                    """;
+
+            String userPayload = buildAiInputFacts(base);
+            String rawReply = aiClientService.chat(
+                    List.of(new AiMessage("system", systemPrompt), new AiMessage("user", userPayload)),
+                    0.2,
+                    2000,
+                    aiTimeoutMs
+            );
+            return parseAiEnhancement(rawReply);
+        } catch (Exception e) {
+            log.warn("ETF 消息面 AI 增强研判异常，已自动回退规则结论：{}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static String buildAiInputFacts(PulseSnapshot base) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("【市场时间与状态】").append(base.marketDate()).append(" ").append(base.marketStatusLabel()).append("\n");
+        MarketOverview ov = base.overview();
+        sb.append("【大盘指数】");
+        for (IndexCard idx : ov.indices()) {
+            if (idx.price() != null) {
+                sb.append(idx.name()).append(" ").append(idx.price())
+                        .append("(").append(idx.pctChange()).append("%)；");
+            }
+        }
+        sb.append("\n");
+        if (ov.turnover() != null && ov.turnover().totalAmountYi() != null) {
+            sb.append("【成交量能】").append(ov.turnover().totalAmountYi()).append("亿 ")
+                    .append(ov.turnover().changeLabel()).append("\n");
+        }
+        if (ov.breadth() != null && ov.breadth().available()) {
+            sb.append("【涨跌家数】涨 ").append(ov.breadth().upCount())
+                    .append(" / 跌 ").append(ov.breadth().downCount()).append("\n");
+        }
+        sb.append("【今日焦点要闻】\n");
+        for (PulseNewsItem spot : ov.spotlightNews()) {
+            sb.append("- [").append(spot.tierLabel()).append("] ").append(spot.title()).append("\n");
+        }
+        sb.append("【待研判 ETF 及已关联消息】\n");
+        for (EtfPulseCard card : base.etfs()) {
+            sb.append("* ").append(card.code()).append(" ").append(card.name())
+                    .append(" | 现价涨跌: ").append(card.pctChange() == null ? "未知" : (card.pctChange() + "%"))
+                    .append(" | 量价: ").append(card.tapeVerify() == null ? "" : card.tapeVerify().verifyLabel())
+                    .append(" | 规则初判: ").append(card.signal()).append("\n");
+            for (PulseNewsItem n : card.news()) {
+                sb.append("  - [").append(n.tier()).append("/").append(n.polarityLabel()).append("] ")
+                        .append(n.title()).append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    static AiEnhancement parseAiEnhancement(String rawReply) {
+        if (rawReply == null || rawReply.isBlank()) return null;
+        String trimmed = rawReply.trim();
+        if (trimmed.startsWith("AI 服务暂未配置") || trimmed.startsWith("AI 调用失败")
+                || trimmed.startsWith("AI 返回") || trimmed.startsWith("AI 输出")
+                || trimmed.startsWith("AI 只返回") || trimmed.startsWith("AI 暂未")) {
+            return null;
+        }
+        String jsonCandidate = extractJsonObject(trimmed);
+        if (jsonCandidate == null) return null;
+        try {
+            JsonNode root = new ObjectMapper().readTree(jsonCandidate);
+            if (!root.isObject()) return null;
+            String marketHeadline = root.path("marketHeadline").asText(null);
+            Map<String, AiEtfOpinion> opinions = new LinkedHashMap<>();
+            JsonNode etfsNode = root.path("etfs");
+            if (etfsNode.isObject()) {
+                Iterator<Map.Entry<String, JsonNode>> fields = etfsNode.fields();
+                while (fields.hasNext()) {
+                    Map.Entry<String, JsonNode> entry = fields.next();
+                    JsonNode item = entry.getValue();
+                    if (!item.isObject()) continue;
+                    List<String> catalysts = new ArrayList<>();
+                    JsonNode catArr = item.path("catalysts");
+                    if (catArr.isArray()) {
+                        for (JsonNode c : catArr) {
+                            String txt = c.asText("").trim();
+                            if (!txt.isEmpty()) catalysts.add(txt);
+                        }
+                    }
+                    opinions.put(entry.getKey().trim(), new AiEtfOpinion(
+                            item.path("signal").asText(null),
+                            item.path("headline").asText(null),
+                            item.path("rationale").asText(null),
+                            catalysts
+                    ));
+                }
+            }
+            if ((marketHeadline == null || marketHeadline.isBlank()) && opinions.isEmpty()) {
+                return null;
+            }
+            return new AiEnhancement(marketHeadline, opinions);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String extractJsonObject(String text) {
+        int first = text.indexOf('{');
+        int last = text.lastIndexOf('}');
+        if (first < 0 || last <= first) return null;
+        return text.substring(first, last + 1);
+    }
+
+    // ==================================================================
+    // 盘中重磅哨兵定时巡检 & 每日收盘自动归档
+    // ==================================================================
+
+    /** 盘中每 5 分钟轻量巡检一次重磅突发与 ETF 剧烈异动（不调计费 LLM，零骚扰高阈值外推）。 */
+    @Scheduled(cron = "${market.pulse.sentinel-cron:20 */5 9-15 * * MON-FRI}", zone = "Asia/Shanghai")
+    public void scheduledIntradaySentinel() {
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (alertSentinel == null || !MarketPulseAlertSentinel.isIntradayWatchWindow(now)) {
+            return;
+        }
+        try {
+            snapshot(List.of(), false, false);
+        } catch (Exception e) {
+            log.debug("盘中突发哨兵例行巡检跳过：{}", e.getMessage());
+        }
+    }
+
+    @Scheduled(cron = "${market.pulse.daily-cron:0 35 15 * * MON-FRI}", zone = "Asia/Shanghai")
+    public void scheduledDailyArchive() {
+        if (!dailyArchiveEnabled) {
+            return;
+        }
+        try {
+            boolean saved = archiveDailyReport("scheduled-" + LocalDate.now(clock));
+            log.info("每日大盘与 ETF 消息面归档任务完成 saved={}", saved);
+        } catch (Exception e) {
+            log.warn("每日大盘与 ETF 消息面定时归档失败：{}", e.getMessage(), e);
+        }
+    }
+
+    public boolean archiveDailyReport(String runId) {
+        PulseSnapshot snap = snapshot(List.of(), true, true);
+        LocalDate reportDate = parseDateOrToday(snap.marketDate());
+        if (journalService != null) {
+            journalService.recordDailySignals(reportDate, snap.etfs());
+        }
+        String title = "大盘与 ETF 消息面研判日报 · " + reportDate;
+        String summary = buildReportSummary(snap);
+        String markdown = renderDailyMarkdown(snap);
+        String effectiveRunId = (runId == null || runId.isBlank())
+                ? ("pulse-" + snap.generatedAt().replace(" ", "T"))
+                : runId.trim();
+        return reportService.saveReport(
+                reportDate, EDITION_MARKET_PULSE, title, markdown, summary, effectiveRunId);
+    }
+
+    static String buildReportSummary(PulseSnapshot snap) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(snap.overview().marketHeadline());
+        sb.append("｜主流 ETF 消息面：利好 ").append(snap.signalSummary().bullishCount())
+                .append(" 只、震荡等待 ").append(snap.signalSummary().waitCount())
+                .append(" 只、利空 ").append(snap.signalSummary().bearishCount()).append(" 只。");
+        return MarketPulseRuleEngine.truncateText(sb.toString(), 220);
+    }
+
+    public static String renderDailyMarkdown(PulseSnapshot snap) {
+        StringBuilder md = new StringBuilder();
+        MarketOverview ov = snap.overview();
+
+        md.append("## 一、大盘点位与市场情绪（").append(snap.marketDate()).append(" ")
+                .append(snap.weekdayLabel()).append(" · ").append(snap.marketStatusLabel()).append("）\n\n");
+        md.append("> **市场主线**：").append(ov.marketHeadline()).append("\n\n");
+
+        md.append("| 指数 | 最新点位 | 涨跌额 | 涨跌幅 | 成交额(亿) |\n");
+        md.append("| --- | ---: | ---: | ---: | ---: |\n");
+        for (IndexCard idx : ov.indices()) {
+            md.append("| ").append(idx.name())
+                    .append(" | ").append(fmtNum(idx.price()))
+                    .append(" | ").append(fmtSigned(idx.changeAmount(), ""))
+                    .append(" | ").append(fmtSigned(idx.pctChange(), "%"))
+                    .append(" | ").append(fmtNum(idx.amountYi()))
+                    .append(" |\n");
+        }
+        md.append("\n");
+
+        if (ov.globalBenchmarks() != null && !ov.globalBenchmarks().isEmpty()) {
+            md.append("**全球隔夜与跨市场风向**：");
+            List<String> gParts = new ArrayList<>();
+            for (GlobalBenchmarkCard g : ov.globalBenchmarks()) {
+                gParts.add(g.name() + " " + fmtNum(g.price()) + "（" + fmtSigned(g.pctChange(), "%") + "）");
+            }
+            md.append(String.join(" ｜ ", gParts)).append("\n\n");
+        }
+
+        if (ov.turnover() != null && ov.turnover().totalAmountYi() != null) {
+            md.append("- **今日成交额总计**：").append(ov.turnover().totalAmountYi()).append(" 亿");
+            if (ov.turnover().changeLabel() != null && !ov.turnover().changeLabel().isBlank()) {
+                md.append("（").append(ov.turnover().changeLabel()).append("）");
+            }
+            md.append("\n");
+        }
+        if (ov.breadth() != null && ov.breadth().available()) {
+            md.append("- **全市场涨跌家数**：涨 ").append(ov.breadth().upCount())
+                    .append(" / 平 ").append(ov.breadth().flatCount())
+                    .append(" / 跌 ").append(ov.breadth().downCount()).append("\n");
+        }
+        if (ov.netInflowYi() != null) {
+            md.append("- **大盘主力资金净流向**：").append(fmtSigned(ov.netInflowYi(), " 亿")).append("\n");
+        }
+        if (ov.styleCompare() != null && ov.styleCompare().largePctChange() != null) {
+            md.append("- **大小盘对比**：").append(ov.styleCompare().largeLabel()).append(" ")
+                    .append(fmtSigned(ov.styleCompare().largePctChange(), "%")).append(" vs ")
+                    .append(ov.styleCompare().smallLabel()).append(" ")
+                    .append(fmtSigned(ov.styleCompare().smallPctChange(), "%"))
+                    .append("（").append(ov.styleCompare().verdictLabel()).append("）\n");
+        }
+        md.append("\n");
+
+        if (!ov.spotlightNews().isEmpty()) {
+            md.append("## 二、今日重点大盘消息面\n\n");
+            for (PulseNewsItem item : ov.spotlightNews()) {
+                md.append("- [").append(item.tierLabel()).append("] **").append(escapeMd(item.title())).append("**");
+                if (!item.publishedAt().isBlank()) {
+                    md.append("（").append(item.source()).append(" · ").append(item.publishedAt()).append("）");
+                }
+                if (item.url() != null && !item.url().isBlank()) {
+                    md.append(" [查看原文](").append(item.url()).append(")");
+                }
+                md.append("\n");
+            }
+            md.append("\n");
+        }
+
+        md.append("## 三、主流 ETF 消息面 × 估值四象限总览（利好 ").append(snap.signalSummary().bullishCount())
+                .append(" / 震荡等待 ").append(snap.signalSummary().waitCount())
+                .append(" / 利空 ").append(snap.signalSummary().bearishCount()).append("）\n\n");
+        md.append("| ETF | 最新价 | 涨跌幅 | 消息面倾向 | 估值四象限 | 折溢价/量价 |\n");
+        md.append("| --- | ---: | ---: | :---: | --- | --- |\n");
+        for (EtfPulseCard c : snap.etfs()) {
+            ValuationQuadrantView q = c.quadrant();
+            PremiumRiskView pr = c.premiumRisk();
+            String extraCol = (pr != null && ("WARN".equals(pr.level()) || "DANGER".equals(pr.level())))
+                    ? pr.label()
+                    : (c.tapeVerify() == null ? "--" : c.tapeVerify().verifyLabel());
+            md.append("| ").append(c.code()).append(" ").append(c.name())
+                    .append(" | ").append(fmtNum(c.price()))
+                    .append(" | ").append(fmtSigned(c.pctChange(), "%"))
+                    .append(" | **").append(c.signalLabel()).append("**")
+                    .append(" | ").append(q == null ? "--" : q.quadrantLabel())
+                    .append(" | ").append(escapeMd(extraCol))
+                    .append(" |\n");
+        }
+        md.append("\n");
+
+        md.append("## 四、各 ETF 详细消息面解读与对应新闻\n\n");
+        for (EtfPulseCard c : snap.etfs()) {
+            md.append("### ").append(c.name()).append("（").append(c.code()).append("） · 【")
+                    .append(c.signalLabel()).append("】");
+            if (c.quadrant() != null && !"UNAVAILABLE".equals(c.quadrant().quadrantCode())) {
+                md.append(" · ").append(c.quadrant().quadrantLabel());
+            }
+            md.append("\n\n");
+            md.append("- **研判依据**：").append(c.rationale()).append("\n");
+            if (c.quadrant() != null) {
+                md.append("- **估值共振**：").append(c.quadrant().actionHint()).append("\n");
+            }
+            for (PulseNewsItem n : c.news()) {
+                md.append("  - [").append(n.tierLabel()).append(" / ").append(n.polarityLabel()).append("] ")
+                        .append(escapeMd(n.title()));
+                if (!n.publishedAt().isBlank()) {
+                    md.append("（").append(n.source()).append(" ").append(n.publishedAt()).append("）");
+                }
+                if (n.url() != null && !n.url().isBlank()) {
+                    md.append(" [详情原文](").append(n.url()).append(")");
+                }
+                md.append("\n");
+            }
+            md.append("\n");
+        }
+
+        md.append("---\n\n> ").append(snap.disclaimer()).append("\n");
+        return md.toString();
+    }
+
+    static List<String> normalizeCustomCodes(List<String> rawCodes) {
+        if (rawCodes == null || rawCodes.isEmpty()) return List.of();
+        Set<String> defaultSet = new LinkedHashSet<>();
+        for (EtfSpec d : MarketPulseRuleEngine.DEFAULT_ETFS) {
+            defaultSet.add(d.code());
+        }
+        Set<String> out = new LinkedHashSet<>();
+        for (String raw : rawCodes) {
+            if (raw == null) continue;
+            for (String token : raw.split("[,，\\s]+")) {
+                String c = token.trim();
+                if (c.isEmpty() || defaultSet.contains(c)) continue;
+                if (MarketPulseRuleEngine.etfSymbolOf(c) != null) {
+                    out.add(c);
+                    if (out.size() >= MAX_CUSTOM_CODES) {
+                        return List.copyOf(out);
+                    }
+                }
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private boolean isFresh(LocalDateTime cachedAt, LocalDateTime now) {
+        long ttl = ScreenerCache.isTradingHours(now.toLocalTime()) ? intradayTtlMinutes : offHoursTtlMinutes;
+        return !now.isAfter(cachedAt.plusMinutes(ttl));
+    }
+
+    private LocalDate parseDateOrToday(String raw) {
+        if (raw != null && !raw.isBlank()) {
+            try {
+                return LocalDate.parse(raw.trim());
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return LocalDate.now(clock);
+    }
+
+    private static String fmtNum(BigDecimal v) {
+        return v == null ? "--" : v.toPlainString();
+    }
+
+    private static String fmtSigned(BigDecimal v, String suffix) {
+        if (v == null) return "--";
+        return (v.signum() > 0 ? "+" : "") + v.toPlainString() + suffix;
+    }
+
+    private static String escapeMd(String s) {
+        if (s == null) return "";
+        return s.replace("|", "\\|").replace("\n", " ");
+    }
+}

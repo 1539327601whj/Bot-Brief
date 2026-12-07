@@ -14,6 +14,7 @@ from warehouse.sources.eastmoney import (  # noqa: E402
     QUOTE_URL,
     EastmoneyClient,
     parse_financial_payloads,
+    parse_fund_jjcc_html,
     parse_kline_line,
     parse_quote_row,
     quote_to_instrument,
@@ -326,6 +327,49 @@ class ClientTest(unittest.TestCase):
         http = FakeHttp({})
         with self.assertRaises(SourceError):
             client(http).fetch_valuation_history("300274\")")
+
+    def test_gbalance_populates_current_assets_liabilities_and_goodwill(self):
+        payloads = {
+            "RPT_F10_FINANCE_GBALANCE": {
+                "result": {
+                    "data": [{
+                        "REPORT_DATE": "2025-09-30 00:00:00",
+                        "NOTICE_DATE": "2025-10-28 00:00:00",
+                        "TOTAL_ASSETS": 2500.0,
+                        "TOTAL_LIABILITIES": 900.0,
+                        "TOTAL_PARENT_EQUITY": 1600.0,
+                        "TOTAL_CURRENT_ASSETS": 1200.0,
+                        "TOTAL_CURRENT_LIAB": 600.0,
+                        "GOODWILL": 120.0,
+                        "ACCOUNTS_RECE": 310.0,
+                    }],
+                },
+            },
+        }
+        rows = parse_financial_payloads(payloads)
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["current_assets"], 1200.0)
+        self.assertAlmostEqual(rows[0]["current_liabilities"], 600.0)
+        self.assertAlmostEqual(rows[0]["goodwill"], 120.0)
+        self.assertAlmostEqual(rows[0]["accounts_receivable"], 310.0)
+        self.assertAlmostEqual(rows[0]["total_equity"], 1600.0)
+
+    def test_parse_fund_jjcc_html_extracts_ashare_top10_and_skips_non_ashare(self):
+        sample = """
+        var apidata={ content:"<div class='box'><label class='right'>截止至：<font class='px12'>2025-09-30</font></label>
+        <table class='w782 comm tzxq'><thead><tr><th>序号</th><th>股票代码</th><th>股票名称</th><th>最新价</th><th>涨跌幅</th><th>相关资讯</th><th>占净值比例</th></tr></thead>
+        <tbody>
+        <tr><td>1</td><td>300750</td><td>宁德时代</td><td>250.0</td><td>1.2%</td><td>详情</td><td>13.85%</td></tr>
+        <tr><td>2</td><td>300059</td><td>东方财富</td><td>22.0</td><td>0.5%</td><td>详情</td><td>6.15%</td></tr>
+        <tr><td>3</td><td>00700</td><td>腾讯控股</td><td>410.0</td><td>0.8%</td><td>详情</td><td>4.50%</td></tr>
+        </tbody></table></div>",arryear:[2025],curyear:2025};
+        """
+        parsed = parse_fund_jjcc_html(sample)
+        self.assertEqual(parsed["as_of"], date(2025, 9, 30))
+        self.assertEqual(len(parsed["rows"]), 2)
+        self.assertEqual(parsed["rows"][0]["stock_code"], "300750")
+        self.assertAlmostEqual(parsed["rows"][0]["weight"], 13.85)
+        self.assertAlmostEqual(parsed["top10_weight"], 20.0)
 
 
 if __name__ == "__main__":

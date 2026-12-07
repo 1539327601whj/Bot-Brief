@@ -19,7 +19,9 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime
+from html.parser import HTMLParser
 from typing import Any, Iterable, Sequence
 
 from ..config import Config
@@ -41,6 +43,7 @@ from ..rate_limit import HttpSource, SourceError, SourceUnavailable
 logger = logging.getLogger(__name__)
 
 PROVIDER = "eastmoney:batch"
+PROVIDER_FUND = "eastmoney-fund"
 
 SOURCE_QUOTE = "eastmoney-quote"
 SOURCE_KLINE = "eastmoney-kline"
@@ -50,12 +53,14 @@ SOURCE_MONEYFLOW = "eastmoney-fflow"
 SOURCE_UNIVERSE = "eastmoney-valueanalysis-universe"
 SOURCE_BOARD = "eastmoney-board"
 SOURCE_INDUSTRY_CONSTITUENT = "eastmoney-industry-constituent"
+SOURCE_FUND_HOLDINGS = "eastmoney-fund-jjcc"
 
 QUOTE_URL = "https://push2.eastmoney.com/api/qt/ulist.np/get"
 KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 DATACENTER_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 MONEYFLOW_URL = "https://push2.eastmoney.com/api/qt/stock/fflow/daykline/get"
 CLIST_URL = "https://push2.eastmoney.com/api/qt/clist/get"
+FUND_ARCHIVES_URL = "https://fundf10.eastmoney.com/FundArchivesDatas.aspx"
 
 # 全市场清单走 datacenter-web，与行情族（push2*）是两个独立域名。
 # **不要退回 clist**：Java 侧（MarketDataClient 类注释）已经确认 clist 会触发东财按 IP 的封禁，
@@ -68,17 +73,22 @@ QUOTE_HEADERS = {"Referer": "https://quote.eastmoney.com/"}
 KLINE_HEADERS = {"Referer": "https://quote.eastmoney.com/"}
 DATACENTER_HEADERS = {"Referer": "https://data.eastmoney.com/"}
 CLIST_HEADERS = {"Referer": "https://quote.eastmoney.com/center/gridlist.html"}
+FUND_HEADERS = {"Referer": "https://fundf10.eastmoney.com/"}
 
 QUOTE_FIELDS = "f2,f3,f6,f8,f9,f12,f14,f20,f21,f23,f100,f115,f124,f133"
 INDUSTRY_FS = "m:90+t:2"
 
-# 财务接口的四个报表。实测 _NEW / DMSK_FN_MAIN 没有数据，保留会让每只票多两次空请求。
+# 财务接口的四个报表。资产负债表改用标准 F10 表 RPT_F10_FINANCE_GBALANCE（默认按报告期倒序，
+# 且完整包含流动资产 TOTAL_CURRENT_ASSETS、流动负债 TOTAL_CURRENT_LIAB 与商誉 GOODWILL）。
 FINANCIAL_REPORTS = (
-    "RPT_DMSK_FN_BALANCE",
+    "RPT_F10_FINANCE_GBALANCE",
     "RPT_DMSK_FN_INCOME",
     "RPT_DMSK_FN_CASHFLOW",
     "RPT_F10_FINANCE_MAINFINADATA",
 )
+
+_JJCC_AS_OF_RE = re.compile(r"截止至：\s*<font[^>]*>\s*(\d{4}-\d{2}-\d{2})\s*</font>")
+_ASHARE_HOLDING_CODE_RE = re.compile(r"^(?:00|30|60|68|43|83|87|92)\d{4}$")
 
 
 def _diff_rows(data: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -279,10 +289,13 @@ def parse_financial_payloads(payloads: dict[str, dict[str, Any]]) -> list[dict[s
             if announce and (target["announce_date"] is None or announce > target["announce_date"]):
                 target["announce_date"] = announce
 
-            if report_name == "RPT_DMSK_FN_BALANCE":
+            if report_name in ("RPT_F10_FINANCE_GBALANCE", "RPT_DMSK_FN_BALANCE"):
                 _take(target, "total_assets", row.get("TOTAL_ASSETS"))
                 _take(target, "total_liabilities", row.get("TOTAL_LIABILITIES"))
-                _take(target, "total_equity", row.get("TOTAL_EQUITY"))
+                _take(target, "total_equity", row.get("TOTAL_EQUITY") or row.get("TOTAL_PARENT_EQUITY"))
+                _take(target, "current_assets", row.get("TOTAL_CURRENT_ASSETS"))
+                _take(target, "current_liabilities", row.get("TOTAL_CURRENT_LIAB"))
+                _take(target, "goodwill", row.get("GOODWILL"))
                 _take(target, "accounts_receivable", row.get("ACCOUNTS_RECE"))
             elif report_name == "RPT_DMSK_FN_INCOME":
                 _take(target, "revenue", row.get("TOTAL_OPERATE_INCOME") or row.get("OPERATE_INCOME"))
@@ -298,8 +311,8 @@ def parse_financial_payloads(payloads: dict[str, dict[str, Any]]) -> list[dict[s
             elif report_name == "RPT_DMSK_FN_CASHFLOW":
                 _take(target, "ocf", row.get("NETCASH_OPERATE"))
             elif report_name == "RPT_F10_FINANCE_MAINFINADATA":
-                _take(target, "revenue", row.get("TOTALOPERATEREVE"))
-                _take(target, "revenue_yoy", row.get("TOTALOPERATEREVETZ"))
+                _take(target, "revenue", row.get("TOTALOPERATEREVE") or row.get("OPERATE_INCOME_PK"))
+                _take(target, "revenue_yoy", row.get("TOTALOPERATEREVETZ") or row.get("OI_YOYRATIO_PK"))
                 _take(target, "net_profit", row.get("PARENTNETPROFIT"))
                 _take(target, "net_profit_yoy", row.get("PARENTNETPROFITTZ"))
                 _take(target, "roe", row.get("ROEJQ"))
@@ -322,6 +335,104 @@ def parse_financial_payloads(payloads: dict[str, dict[str, Any]]) -> list[dict[s
         result.append(row)
     result.sort(key=lambda item: item["report_date"], reverse=True)
     return result
+
+
+class _FirstTableParser(HTMLParser):
+    """只提取 HTML 片段中的第一张 <table> 各行单元格纯文本。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._in_first_table = False
+        self._done = False
+        self._in_cell = False
+        self._cell_parts: list[str] = []
+        self._current_row: list[str] = []
+        self.rows: list[list[str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._done:
+            return
+        lower = tag.lower()
+        if lower == "table" and not self._in_first_table:
+            self._in_first_table = True
+        elif self._in_first_table and lower == "tr":
+            self._current_row = []
+        elif self._in_first_table and lower in ("th", "td"):
+            self._in_cell = True
+            self._cell_parts = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._done or not self._in_first_table:
+            return
+        lower = tag.lower()
+        if lower in ("th", "td") and self._in_cell:
+            text = re.sub(r"\s+", " ", "".join(self._cell_parts)).strip()
+            self._current_row.append(text)
+            self._in_cell = False
+        elif lower == "tr" and self._current_row:
+            self.rows.append(self._current_row)
+            self._current_row = []
+        elif lower == "table":
+            self._in_first_table = False
+            self._done = True
+
+    def handle_data(self, data: str) -> None:
+        if self._in_cell:
+            self._cell_parts.append(data)
+
+
+def parse_fund_jjcc_html(raw_text: str) -> dict[str, Any]:
+    """解析天天基金 ``FundArchivesDatas.aspx?type=jjcc`` 最新一期前十大持仓表。
+
+    只认明确披露的 ``截止至：YYYY-MM-DD`` 与表头中的 ``股票代码 / 股票名称 / 占净值比例``，
+    非 6 位 A 股持仓（如港股/美股/债券）自动跳过，缺失绝不填 0。
+    """
+    text = str(raw_text or "")
+    m = _JJCC_AS_OF_RE.search(text)
+    as_of = parse_date(m.group(1)) if m else None
+    if as_of is None:
+        return {"as_of": None, "top10_weight": None, "rows": []}
+
+    parser = _FirstTableParser()
+    parser.feed(text)
+    if len(parser.rows) < 2:
+        return {"as_of": as_of, "top10_weight": None, "rows": []}
+
+    headers = parser.rows[0]
+    code_idx = next((i for i, h in enumerate(headers) if "股票代码" in h), None)
+    name_idx = next((i for i, h in enumerate(headers) if "股票名称" in h), None)
+    weight_idx = next((i for i, h in enumerate(headers) if "占净值比例" in h), None)
+    if code_idx is None or weight_idx is None:
+        return {"as_of": as_of, "top10_weight": None, "rows": []}
+
+    seen: set[str] = set()
+    holdings: list[dict[str, Any]] = []
+    for cells in parser.rows[1:]:
+        if max(code_idx, weight_idx) >= len(cells):
+            continue
+        stock_code = (clean_text(cells[code_idx]) or "").strip()
+        if not _ASHARE_HOLDING_CODE_RE.match(stock_code) or stock_code in seen:
+            continue
+        raw_weight = (cells[weight_idx] or "").replace("%", "").strip()
+        weight = to_number(raw_weight)
+        if weight is None or weight <= 0 or weight > 100:
+            continue
+        stock_name = clean_text(cells[name_idx]) if (name_idx is not None and name_idx < len(cells)) else None
+        seen.add(stock_code)
+        holdings.append({
+            "stock_code": stock_code,
+            "stock_name": truncate(stock_name, 64),
+            "weight": round(weight, 4),
+        })
+
+    total_weight = round(sum(item["weight"] for item in holdings), 4) if holdings else None
+    if total_weight is not None and total_weight > 100:
+        return {"as_of": as_of, "top10_weight": None, "rows": []}
+    return {
+        "as_of": as_of,
+        "top10_weight": total_weight,
+        "rows": holdings,
+    }
 
 
 class EastmoneyClient:
@@ -707,6 +818,20 @@ class EastmoneyClient:
             page += 1
         return rows
 
+    def fetch_fund_top10_holdings(self, etf_code: str) -> dict[str, Any]:
+        """抓取代表 ETF 最新季报披露的前十大重仓股及占净值比例（用于无中证权重的深市/跨市场指数）。"""
+        code = (etf_code or "").strip()
+        if not (len(code) == 6 and code.isdigit()):
+            raise SourceError(PROVIDER_FUND, f"无效的基金代码: {etf_code}")
+        raw = self.http.get_text(
+            PROVIDER_FUND,
+            FUND_ARCHIVES_URL,
+            params={"type": "jjcc", "code": code, "topline": "10"},
+            headers=FUND_HEADERS,
+            encoding="utf-8",
+        )
+        return parse_fund_jjcc_html(raw)
+
 
 def quote_to_instrument(quote: dict[str, Any]) -> dict[str, Any]:
     raw_code = quote["raw_code"]
@@ -741,6 +866,7 @@ __all__ = [
     "PROVIDER",
     "SOURCE_BOARD",
     "SOURCE_FINANCIAL",
+    "SOURCE_FUND_HOLDINGS",
     "SOURCE_INDUSTRY_CONSTITUENT",
     "SOURCE_KLINE",
     "SOURCE_MONEYFLOW",
@@ -748,6 +874,7 @@ __all__ = [
     "SOURCE_UNIVERSE",
     "SOURCE_VALUATION",
     "parse_financial_payloads",
+    "parse_fund_jjcc_html",
     "parse_kline_line",
     "parse_quote_row",
     "quote_to_instrument",

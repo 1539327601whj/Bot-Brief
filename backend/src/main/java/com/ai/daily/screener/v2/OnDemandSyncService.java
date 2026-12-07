@@ -6,14 +6,15 @@ import com.ai.daily.screener.IndexFundPool;
 import com.ai.daily.screener.MarketDataClient;
 import com.ai.daily.screener.MarketDataException;
 import com.ai.daily.screener.ScreenerCache;
+import com.ai.daily.screener.StockFinancialClient;
 import com.ai.daily.screener.StockRow;
 import com.ai.daily.screener.StockValuationClient;
 import com.ai.daily.warehouse.InstrumentCode;
 import com.ai.daily.warehouse.WarehouseProperties;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -27,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -49,11 +51,15 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class OnDemandSyncService {
 
     /** 日线与 Python 同一个 source；换名字等于另起一条序列。 */
     static final String PRICE_SOURCE = "eastmoney-kline";
+
+    /** 腾讯前复权日线 source，与 Python {@code warehouse.sources.tencent.SOURCE_KLINE} 完全一致。 */
+    static final String TENCENT_PRICE_SOURCE = "tencent-kline";
+
+    private static final int TENCENT_KLINE_PAGE_SIZE = 800;
 
     /** 与 Python {@code automation/warehouse/sync/prices.py} 的 adj_type 一致。 */
     static final String ADJ_QFQ = "QFQ";
@@ -82,10 +88,42 @@ public class OnDemandSyncService {
     private final MarketDataClient marketDataClient;
     private final AltQuoteSource altQuoteSource;
     private final StockValuationClient stockValuationClient;
+    private final StockFinancialClient stockFinancialClient;
     private final WarehouseRepository repository;
     private final ScreenerCache cache;
     private final WarehouseProperties properties;
     private final IndexFundPool indexFundPool;
+
+    @Autowired
+    public OnDemandSyncService(MarketDataClient marketDataClient,
+                               AltQuoteSource altQuoteSource,
+                               StockValuationClient stockValuationClient,
+                               StockFinancialClient stockFinancialClient,
+                               WarehouseRepository repository,
+                               ScreenerCache cache,
+                               WarehouseProperties properties,
+                               IndexFundPool indexFundPool) {
+        this.marketDataClient = marketDataClient;
+        this.altQuoteSource = altQuoteSource;
+        this.stockValuationClient = stockValuationClient;
+        this.stockFinancialClient = stockFinancialClient;
+        this.repository = repository;
+        this.cache = cache;
+        this.properties = properties;
+        this.indexFundPool = indexFundPool;
+    }
+
+    /** 兼容既有测试的 7 参构造器。 */
+    public OnDemandSyncService(MarketDataClient marketDataClient,
+                               AltQuoteSource altQuoteSource,
+                               StockValuationClient stockValuationClient,
+                               WarehouseRepository repository,
+                               ScreenerCache cache,
+                               WarehouseProperties properties,
+                               IndexFundPool indexFundPool) {
+        this(marketDataClient, altQuoteSource, stockValuationClient, null,
+                repository, cache, properties, indexFundPool);
+    }
 
     @Value("${screener.lookup-kline-limit:2600}")
     private int klineLimit = 2600;
@@ -94,6 +132,9 @@ public class OnDemandSyncService {
 
     /** 标的 → 允许再次尝试补历史的时间点（epoch millis）。 */
     private final Map<String, Long> historyBackfillUntil = new ConcurrentHashMap<>();
+
+    /** 标的 → 允许再次尝试直连补财报的时间点（防刚上市无季报标的每次点击都外呼）。 */
+    private final Map<String, Long> financialBackfillUntil = new ConcurrentHashMap<>();
 
     /** 一次按需同步的报告。{@code quote} 可以为 null——那表示连本地缓存都没有。 */
     public record SyncReport(
@@ -161,6 +202,9 @@ public class OnDemandSyncService {
                     eastmoneyRecognized = row != null;
                     if (row != null && row.getPrice() != null) {
                         quote = fromStockRow(row, MarketDataClient.PROVIDER_EASTMONEY);
+                        if (instrument.isEtf()) {
+                            quote = enrichEtfIopv(quote, instrument);
+                        }
                         quoteStatus = DataStatus.OK;
                         fetchedFromSource = true;
                         name = row.getName();
@@ -266,40 +310,80 @@ public class OnDemandSyncService {
             } else if (secid == null) {
                 priceStatus = priceCount > 0 ? DataStatus.PARTIAL : DataStatus.EMPTY;
                 priceNote = "这个代码没有可用的日线接口形态";
-            } else if (cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)) {
-                priceStatus = priceCount > 0 ? DataStatus.PARTIAL : DataStatus.FAILED;
-                priceNote = priceCount > 0
-                        ? "东财冷却中，日线未更新（最新 " + latestDate + "）"
-                        : "东财冷却中，本轮的日线没有取到";
-                retryAfterMs = Math.max(retryAfterMs, cooldownMs(MarketDataClient.PROVIDER_EASTMONEY));
-            } else if (System.nanoTime() >= deadline) {
-                priceStatus = priceCount > 0 ? DataStatus.PARTIAL : DataStatus.SYNCING;
-                priceNote = "本次查询预算已用完，日线留到下一次更新";
-                syncPending = true;
             } else {
-                if (shortHistory) {
-                    // 先记冷却再发请求：即便源只回了 320 根，也不能让每次点击都再补一次。
-                    historyBackfillUntil.put(priceKey, nowMillis + HISTORY_BACKFILL_TTL_MS);
-                }
-                MarketDataClient.KlineRowsOutcome outcome =
-                        marketDataClient.fetchKlineRows(secid, klineLimit);
-                if (outcome.ok()) {
-                    persistPrices(priceKey, outcome.rows());
-                    priceFetched = true;
-                    fetchedFromSource = true;
-                    priceCount = outcome.rows().size();
-                    priceStatus = priceCount >= 250 ? DataStatus.OK : DataStatus.PARTIAL;
-                    priceNote = priceCount >= 250 ? null : "拿到 " + priceCount + " 根日线，不足 250 根";
-                } else {
-                    if (outcome.throttled()) {
-                        cache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY);
-                        retryAfterMs = Math.max(retryAfterMs,
-                                cooldownMs(MarketDataClient.PROVIDER_EASTMONEY));
+                List<String> lockedSources = safeExistingPriceSources(priceKey);
+                boolean lockedToTencent = lockedSources.contains(TENCENT_PRICE_SOURCE)
+                        && !lockedSources.contains(PRICE_SOURCE);
+                boolean eastmoneyKlineCooling = cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)
+                        || cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_KLINE);
+
+                if (!lockedToTencent && !eastmoneyKlineCooling && System.nanoTime() < deadline) {
+                    if (shortHistory) {
+                        // 先记冷却再发请求：即便源只回了 320 根，也不能让每次点击都再补一次。
+                        historyBackfillUntil.put(priceKey, nowMillis + HISTORY_BACKFILL_TTL_MS);
                     }
+                    MarketDataClient.KlineRowsOutcome outcome =
+                            marketDataClient.fetchKlineRows(secid, klineLimit);
+                    if (outcome.ok()) {
+                        persistPrices(priceKey, outcome.rows(), PRICE_SOURCE);
+                        priceFetched = true;
+                        fetchedFromSource = true;
+                        priceCount = outcome.rows().size();
+                        priceStatus = priceCount >= 250 ? DataStatus.OK : DataStatus.PARTIAL;
+                        priceNote = priceCount >= 250 ? null : "拿到 " + priceCount + " 根日线，不足 250 根";
+                    } else {
+                        if (outcome.throttled()) {
+                            // push2his 单独记子域冷却，避免误锁 push2 报价与 datacenter-web 估值/财报。
+                            cache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY_KLINE);
+                            retryAfterMs = Math.max(retryAfterMs,
+                                    cooldownMs(MarketDataClient.PROVIDER_EASTMONEY_KLINE));
+                        }
+                        priceStatus = priceCount > 0 ? DataStatus.PARTIAL : DataStatus.FAILED;
+                        priceNote = priceCount > 0
+                                ? outcome.failureReason() + "，沿用本地日线（最新 " + latestDate + "）"
+                                : outcome.failureReason();
+                    }
+                } else if (System.nanoTime() >= deadline) {
+                    priceStatus = priceCount > 0 ? DataStatus.PARTIAL : DataStatus.SYNCING;
+                    priceNote = "本次查询预算已用完，日线留到下一次更新";
+                    syncPending = true;
+                } else {
                     priceStatus = priceCount > 0 ? DataStatus.PARTIAL : DataStatus.FAILED;
                     priceNote = priceCount > 0
-                            ? outcome.failureReason() + "，沿用本地日线（最新 " + latestDate + "）"
-                            : outcome.failureReason();
+                            ? "东财日线冷却中，日线未更新（最新 " + latestDate + "）"
+                            : "东财日线冷却中，本轮的日线没有取到";
+                    if (eastmoneyKlineCooling) {
+                        long klineWait = Math.max(cooldownMs(MarketDataClient.PROVIDER_EASTMONEY),
+                                cooldownMs(MarketDataClient.PROVIDER_EASTMONEY_KLINE));
+                        retryAfterMs = Math.max(retryAfterMs, klineWait);
+                    }
+                }
+
+                // 腾讯前复权日线兜底（覆盖个股与沪深指数；ETF 由 InstrumentFactsService 经 EtfLiveKlineService 落 etf_price_history）。
+                // 严守单源铁律：仅在 md_price_daily 尚未锁定 eastmoney-kline 时才写入 tencent-kline，绝不跨源拼接。
+                boolean canTryTencentKline = !priceFetched
+                        && !instrument.isEtf()
+                        && !lockedSources.contains(PRICE_SOURCE)
+                        && (quote != null || priceCount > 0 || !eastmoneyAnsweredAbsent)
+                        && System.nanoTime() < deadline
+                        && !cache.inCooldown(AltQuoteSource.PROVIDER_TENCENT);
+                if (canTryTencentKline) {
+                    String txSymbol = MarketCodes.quoteSymbol(instrument);
+                    if (txSymbol != null) {
+                        boolean wantFull = priceCount < MIN_PRICE_HISTORY_BARS;
+                        List<MarketDataClient.KlineRow> txRows =
+                                fetchTencentKlinePaged(txSymbol, wantFull ? klineLimit : TENCENT_KLINE_PAGE_SIZE);
+                        if (!txRows.isEmpty()) {
+                            persistPrices(priceKey, txRows, TENCENT_PRICE_SOURCE);
+                            priceFetched = true;
+                            fetchedFromSource = true;
+                            priceCount = Math.max(priceCount, txRows.size());
+                            priceStatus = priceCount >= 250 ? DataStatus.OK : DataStatus.PARTIAL;
+                            priceNote = "日线取自腾讯前复权兜底（共 " + txRows.size() + " 根）";
+                        }
+                    }
+                }
+                if (!priceFetched && priceNote != null && priceStatus != DataStatus.OK) {
                     notes.add(priceNote);
                 }
             }
@@ -327,10 +411,13 @@ public class OnDemandSyncService {
             } else if (!properties.isOnDemandEnabled()) {
                 valuationStatus = latest.isPresent() ? DataStatus.PARTIAL : DataStatus.EMPTY;
                 valuationNote = "按需取数已关闭，估值历史未更新";
-            } else if (cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)) {
+            } else if (cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)
+                    || cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER)) {
                 valuationStatus = latest.isPresent() ? DataStatus.PARTIAL : DataStatus.FAILED;
                 valuationNote = "东财冷却中，估值历史未更新";
-                retryAfterMs = Math.max(retryAfterMs, cooldownMs(MarketDataClient.PROVIDER_EASTMONEY));
+                long dcWait = Math.max(cooldownMs(MarketDataClient.PROVIDER_EASTMONEY),
+                        cooldownMs(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER));
+                retryAfterMs = Math.max(retryAfterMs, dcWait);
             } else if (System.nanoTime() >= deadline) {
                 valuationStatus = latest.isPresent() ? DataStatus.PARTIAL : DataStatus.SYNCING;
                 valuationNote = "本次查询预算已用完，估值历史留到下一次更新";
@@ -351,8 +438,8 @@ public class OnDemandSyncService {
                                 ? "估值分析源没有这只票的历史" : history.failureReason();
                     }
                 } catch (MarketDataException.MarketDataRateLimitedException e) {
-                    cache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY);
-                    retryAfterMs = Math.max(retryAfterMs, cooldownMs(MarketDataClient.PROVIDER_EASTMONEY));
+                    cache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER);
+                    retryAfterMs = Math.max(retryAfterMs, cooldownMs(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER));
                     valuationStatus = latest.isPresent() ? DataStatus.PARTIAL : DataStatus.FAILED;
                     valuationNote = "东财估值分析限流，冷却中不再外呼";
                     notes.add(valuationNote);
@@ -365,14 +452,49 @@ public class OnDemandSyncService {
         }
 
         // ------------------------------------------------------------
-        // 后台任务：财务/资金、指数权重
+        // 个股多期财报直连按需补齐 + 后台任务（资金流/事件、指数权重）
         // ------------------------------------------------------------
         if (instrument.isStock()) {
-            boolean financialsMissing = repository
-                    .financialsAvailableAsOf(instrument.rawCode(), today, 1).isEmpty();
+            List<WarehouseRows.FinancialReport> existingFins =
+                    repository.financialsAvailableAsOf(instrument.rawCode(), today, 4);
+            boolean needFinSync = needsFinancialBackfill(existingFins, today);
+            Long finSkipUntil = financialBackfillUntil.get(priceKey);
+            boolean canFetchFinLive = needFinSync
+                    && stockFinancialClient != null
+                    && properties.isOnDemandEnabled()
+                    && (finSkipUntil == null || finSkipUntil <= nowMillis)
+                    && (quote != null || priceFetched || hasLocalPrice(priceKey) || !eastmoneyAnsweredAbsent)
+                    && !cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)
+                    && !cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER)
+                    && System.nanoTime() < deadline;
+            if (canFetchFinLive) {
+                try {
+                    StockFinancialClient.Outcome finOutcome =
+                            stockFinancialClient.fetchReports(instrument.rawCode());
+                    if (finOutcome != null && finOutcome.ok()) {
+                        repository.upsertFinancials(finOutcome.reports());
+                        fetchedFromSource = true;
+                        existingFins = finOutcome.reports();
+                        log.info("按需同步：写入 {} 期个股财报 code={}", finOutcome.reports().size(), instrument.rawCode());
+                    } else {
+                        financialBackfillUntil.put(priceKey, nowMillis + HISTORY_BACKFILL_TTL_MS);
+                    }
+                } catch (MarketDataException.MarketDataRateLimitedException e) {
+                    cache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER);
+                    retryAfterMs = Math.max(retryAfterMs, cooldownMs(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER));
+                    notes.add("东财财务数据限流，冷却中不再外呼");
+                } catch (RuntimeException e) {
+                    log.warn("按需拉取个股财报异常 code={}：{}", instrument.rawCode(), MarketDataClient.shortReason(e));
+                }
+            }
+
+            boolean financialsMissing = existingFins == null || existingFins.isEmpty();
             boolean moneyflowMissing = repository.moneyflow(instrument.rawCode(), 1).isEmpty();
             if (financialsMissing || moneyflowMissing) {
-                syncPending = true;
+                // 当核心财报已在上面同步落库、仅缺辅助资金流时，仍异步入队后台补齐但不阻塞首屏核心六维评级。
+                if (financialsMissing) {
+                    syncPending = true;
+                }
                 if (properties.isOnDemandEnabled()) {
                     enqueueStockDetail(instrument, nameHint, today);
                 }
@@ -450,8 +572,8 @@ public class OnDemandSyncService {
                 return FallbackQuote.NONE;
             }
             return new FallbackQuote(new FactsSnapshot.Quote(provider, providerLabel(provider),
-                    q.price(), q.pctChange(), q.amount(), null, q.marketCap(), q.peTtm(), q.pb(),
-                    null, today()), false, q.name());
+                    q.price(), q.pctChange(), q.amount(), q.turnoverRate(), q.marketCap(), q.peTtm(), q.pb(),
+                    null, today(), q.iopv(), q.premiumRatePct()), false, q.name());
         } catch (MarketDataException.MarketDataRateLimitedException e) {
             cache.enterCooldown(provider);
             notes.add(providerLabel(provider) + "行情限流，转下一个源");
@@ -460,6 +582,29 @@ public class OnDemandSyncService {
             notes.add(providerLabel(provider) + "行情不可用（" + MarketDataClient.shortReason(e) + "）");
             return FallbackQuote.NONE;
         }
+    }
+
+    private FactsSnapshot.Quote enrichEtfIopv(FactsSnapshot.Quote base, InstrumentCode instrument) {
+        if (base == null || base.iopv() != null || altQuoteSource == null
+                || cache.inCooldown(AltQuoteSource.PROVIDER_TENCENT)) {
+            return base;
+        }
+        String symbol = MarketCodes.quoteSymbol(instrument);
+        if (symbol == null) return base;
+        try {
+            Map<String, MarketDataClient.EtfQuote> got =
+                    altQuoteSource.fetchTencentQuotesBySymbols(List.of(symbol));
+            if (got == null) return base;
+            MarketDataClient.EtfQuote tq = got.get(MarketCodes.stripExchange(instrument.rawCode()));
+            if (tq != null && (tq.iopv() != null || tq.premiumRatePct() != null)) {
+                return base.withIopv(tq.iopv(), tq.premiumRatePct());
+            }
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            cache.enterCooldown(AltQuoteSource.PROVIDER_TENCENT);
+        } catch (RuntimeException ignored) {
+            // IOPV 为增益参考字段，腾讯补充失败不影响主行情
+        }
+        return base;
     }
 
     private FactsSnapshot.Quote fromStockRow(StockRow row, String provider) {
@@ -501,17 +646,85 @@ public class OnDemandSyncService {
     // 落库
     // ------------------------------------------------------------------
 
-    private void persistPrices(String instrumentCode, List<MarketDataClient.KlineRow> rows) {
+    private void persistPrices(String instrumentCode, List<MarketDataClient.KlineRow> rows, String source) {
         LocalDateTime fetchedAt = LocalDateTime.now(SHANGHAI);
         List<WarehouseRows.PriceBar> bars = new ArrayList<>(rows.size());
         for (MarketDataClient.KlineRow row : rows) {
             bars.add(new WarehouseRows.PriceBar(instrumentCode, row.tradeDate(), ADJ_QFQ,
                     row.openPrice(), row.highPrice(), row.lowPrice(), row.closePrice(),
                     row.volume(), row.amount(), row.turnoverRate(), row.pctChange(),
-                    PRICE_SOURCE, fetchedAt));
+                    source, fetchedAt));
         }
         repository.upsertPrices(bars);
-        log.info("按需同步：写入 {} 根日线 instrument={} source={}", bars.size(), instrumentCode, PRICE_SOURCE);
+        log.info("按需同步：写入 {} 根日线 instrument={} source={}", bars.size(), instrumentCode, source);
+    }
+
+    private List<String> safeExistingPriceSources(String instrumentCode) {
+        try {
+            List<String> sources = repository.existingPriceSources(instrumentCode, ADJ_QFQ);
+            return sources == null ? List.of() : sources;
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    /** 按日期向前翻页拉取腾讯前复权完整 OHLC 日线（单页上限 800 根）。 */
+    private List<MarketDataClient.KlineRow> fetchTencentKlinePaged(String symbol, int targetLimit) {
+        int want = Math.max(TENCENT_KLINE_PAGE_SIZE, targetLimit);
+        int maxPages = Math.max(1, (want + TENCENT_KLINE_PAGE_SIZE - 1) / TENCENT_KLINE_PAGE_SIZE);
+        Map<LocalDate, MarketDataClient.KlineRow> byDate = new TreeMap<>();
+        LocalDate end = null;
+        for (int page = 0; page < maxPages; page++) {
+            if (cache.inCooldown(AltQuoteSource.PROVIDER_TENCENT)) {
+                break;
+            }
+            MarketDataClient.KlineRowsOutcome outcome =
+                    altQuoteSource.fetchTencentKlineRowsBySymbol(symbol, end, TENCENT_KLINE_PAGE_SIZE);
+            if (outcome == null) {
+                break;
+            }
+            if (!outcome.ok()) {
+                if (outcome.throttled()) {
+                    cache.enterCooldown(AltQuoteSource.PROVIDER_TENCENT);
+                }
+                break;
+            }
+            int before = byDate.size();
+            LocalDate earliest = null;
+            for (MarketDataClient.KlineRow row : outcome.rows()) {
+                if (row == null || row.tradeDate() == null
+                        || row.closePrice() == null || row.closePrice().signum() <= 0
+                        || row.tradeDate().isAfter(LocalDate.now(SHANGHAI))) {
+                    continue;
+                }
+                byDate.put(row.tradeDate(), row);
+                if (earliest == null || row.tradeDate().isBefore(earliest)) {
+                    earliest = row.tradeDate();
+                }
+            }
+            if (earliest == null || byDate.size() == before || byDate.size() >= want
+                    || outcome.rows().size() < TENCENT_KLINE_PAGE_SIZE) {
+                break;
+            }
+            end = earliest.minusDays(1);
+        }
+        List<MarketDataClient.KlineRow> ordered = new ArrayList<>(byDate.values());
+        return ordered.size() > want ? ordered.subList(ordered.size() - want, ordered.size()) : ordered;
+    }
+
+    /** 判断本地财报是否缺失、过期（>9个月）或缺少流动资产/年报深度（<4期）。 */
+    static boolean needsFinancialBackfill(List<WarehouseRows.FinancialReport> existing, LocalDate today) {
+        if (existing == null || existing.isEmpty()) {
+            return true;
+        }
+        WarehouseRows.FinancialReport latest = existing.get(0);
+        if (latest.reportDate() == null || latest.reportDate().isBefore(today.minusMonths(9))) {
+            return true;
+        }
+        // 旧版 RPT_DMSK_FN_BALANCE 未抓流动资产与流动负债，若总资产有值但流动资产/流动负债均为空，主动补齐一次标准资产负债表。
+        return latest.totalAssets() != null
+                && latest.currentAssets() == null
+                && latest.currentLiabilities() == null;
     }
 
     private void persistValuations(String instrumentCode, List<StockValuationClient.Point> points) {
@@ -548,6 +761,8 @@ public class OnDemandSyncService {
         if (fund != null) {
             if (fund.csindexCode() != null) payload.put("csindex_code", fund.csindexCode());
             if (fund.danjuanCode() != null) payload.put("danjuan_code", fund.danjuanCode());
+            if (fund.etfCode() != null) payload.put("etf_code", fund.etfCode());
+            if (fund.category() != null) payload.put("category", fund.category());
         }
         String jobKey = "INDEX_DETAIL:" + indexCode + ":" + today;
         repository.enqueueJob(jobKey, "INDEX_DETAIL", 80, "INDEX:" + indexCode, json(payload));
@@ -598,7 +813,9 @@ public class OnDemandSyncService {
     static String providerLabel(String provider) {
         if (provider == null) return "未知来源";
         return switch (provider) {
-            case MarketDataClient.PROVIDER_EASTMONEY -> "东财";
+            case MarketDataClient.PROVIDER_EASTMONEY,
+                 MarketDataClient.PROVIDER_EASTMONEY_KLINE,
+                 MarketDataClient.PROVIDER_EASTMONEY_DATACENTER -> "东财";
             case AltQuoteSource.PROVIDER_TENCENT -> "腾讯";
             case AltQuoteSource.PROVIDER_SINA -> "新浪";
             case PROVIDER_LOCAL -> "本地仓库";

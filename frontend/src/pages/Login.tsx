@@ -1,7 +1,21 @@
 import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import { useTheme } from '../context/ThemeContext'
 import BrandLogo from '../components/BrandLogo'
+import AuthShowcase from '../components/AuthShowcase'
+import {
+  IconAdminKey,
+  IconAlertTriangle,
+  IconArrowLeft,
+  IconArrowRight,
+  IconClose,
+  IconLock,
+  IconMoon,
+  IconSparkles,
+  IconSubscription,
+  IconSun,
+} from '../components/Icons'
 import {
   listSavedAccounts,
   saveAccount,
@@ -27,6 +41,7 @@ function authErrorMessage(err: any, fallback: string) {
 
 export default function Login() {
   const { login, demoLogin } = useAuth()
+  const { theme, toggleTheme } = useTheme()
   const nav = useNavigate()
   const location = useLocation()
   const rawFrom = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from
@@ -94,7 +109,6 @@ export default function Login() {
 
   const handleAccountClick = (a: SavedAccount) => {
     if (submitting) return
-    // 只预填邮箱 → 切表单 → 交给浏览器密码管理器自动填充密码
     setEmail(a.email)
     setPassword('')
     setRememberAccount(true)
@@ -131,141 +145,176 @@ export default function Login() {
   const initialOf = (a: SavedAccount) =>
     (a.displayName || a.email || '?').charAt(0).toUpperCase()
 
-  // —— 账户列表模式 ——
-  if (mode === 'list') {
-    return (
-      <div className="auth-page">
+  return (
+    <div className="auth-page">
+      <div className="auth-shell">
+        <AuthShowcase />
+
         <div className="auth-card">
-          <div className="auth-header">
-            <div className="auth-brand-mark">
-              <BrandLogo className="auth-logo" title="Brief logo" />
-              <h1>Brief</h1>
-            </div>
-            <p className="auth-desc">AI智能应用服务平台</p>
-          </div>
-
-          <div className="account-list">
-            {saved.map(a => (
-              <div
-                key={a.email}
-                className="account-card"
-                onClick={() => handleAccountClick(a)}
-                role="button"
-              >
-                <div className="account-avatar">{initialOf(a)}</div>
-                <div className="account-info">
-                  <div className="account-name">
-                    {a.displayName || a.email}
-                    {a.role === 'ADMIN' && <span className="account-badge admin">👑</span>}
-                  </div>
-                  <div className="account-email" title={a.email}>{a.email}</div>
-                </div>
-                <button
-                  className="account-delete"
-                  title="删除此账户记录（不影响账户本身）"
-                  onClick={e => handleDelete(e, a.email)}
-                >×</button>
+          <div className="auth-topbar">
+            <div className="auth-mobile-brand">
+              <BrandLogo className="auth-logo" title="BriefMind logo" />
+              <div>
+                <span className="auth-mobile-name">BriefMind</span>
+                <span className="auth-mobile-sub">AI 投研与简报工作台</span>
               </div>
-            ))}
+            </div>
+            <button
+              type="button"
+              className="auth-theme-btn"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'}
+              aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
+            >
+              {theme === 'dark' ? <IconSun size={16} /> : <IconMoon size={16} />}
+            </button>
           </div>
 
-          {error && <div className="auth-error">❌ {error}</div>}
+          <div className="auth-header">
+            <h1>{mode === 'list' ? '选择账户继续' : '欢迎回到 BriefMind'}</h1>
+            <p className="auth-desc">
+              {mode === 'list'
+                ? '点击已保存的账户快速预填邮箱，或切换其他账户登录'
+                : '登录你的个人工作台，同步查看 AI 简报与投研观察'}
+            </p>
+          </div>
 
-          <button className="auth-btn-secondary" onClick={goToNewAccount}>
-            + 使用其他账户登录
-          </button>
+          {mode === 'list' ? (
+            <>
+              <div className="account-list">
+                {saved.map(a => (
+                  <div
+                    key={a.email}
+                    className="account-card"
+                    onClick={() => handleAccountClick(a)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        handleAccountClick(a)
+                      }
+                    }}
+                  >
+                    <div className="account-avatar">{initialOf(a)}</div>
+                    <div className="account-info">
+                      <div className="account-name">
+                        <span>{a.displayName || a.email}</span>
+                        {a.role === 'ADMIN' && (
+                          <span className="account-badge admin">
+                            <IconAdminKey size={11} /> 管理员
+                          </span>
+                        )}
+                      </div>
+                      <div className="account-email" title={a.email}>{a.email}</div>
+                    </div>
+                    <span className="account-enter-arrow" aria-hidden="true">
+                      <IconArrowRight size={15} />
+                    </span>
+                    <button
+                      type="button"
+                      className="account-delete"
+                      title="移除此本地保存记录（不影响账户本身）"
+                      aria-label={`移除账户 ${a.email}`}
+                      onClick={e => handleDelete(e, a.email)}
+                    >
+                      <IconClose size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {error && (
+                <div className="auth-error" role="alert">
+                  <IconAlertTriangle size={15} />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <button type="button" className="auth-btn-secondary" onClick={goToNewAccount}>
+                + 使用其他邮箱账户登录
+              </button>
+            </>
+          ) : (
+            <form onSubmit={handleFormSubmit} className="auth-form" autoComplete="on">
+              <label>
+                <span>邮箱地址</span>
+                <div className="auth-input-wrap">
+                  <span className="auth-input-icon"><IconSubscription size={16} /></span>
+                  <input
+                    name="email"
+                    type="email"
+                    value={email}
+                    onChange={e => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    autoComplete="username email"
+                    required
+                  />
+                </div>
+              </label>
+
+              <label>
+                <span>登录密码</span>
+                <div className="auth-input-wrap">
+                  <span className="auth-input-icon"><IconLock size={16} /></span>
+                  <input
+                    name="password"
+                    type="password"
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                    placeholder="请输入至少 6 位密码"
+                    autoComplete="current-password"
+                    minLength={6}
+                    required
+                  />
+                </div>
+              </label>
+
+              <label className="remember-check standalone">
+                <input
+                  type="checkbox"
+                  checked={rememberAccount}
+                  onChange={e => setRememberAccount(e.target.checked)}
+                />
+                <span>
+                  记住此账户
+                  <small>仅在本地保存邮箱记录，便于下次一键选择</small>
+                </span>
+              </label>
+
+              {error && (
+                <div className="auth-error" role="alert">
+                  <IconAlertTriangle size={15} />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <button type="submit" className="auth-btn" disabled={submitting}>
+                <span>{submitting ? '正在验证并登录...' : '进入工作台'}</span>
+                {!submitting && <IconArrowRight size={16} />}
+              </button>
+
+              {showBackButton && (
+                <button type="button" className="auth-btn-secondary" onClick={backToList}>
+                  <IconArrowLeft size={14} />
+                  <span>返回已保存账户列表</span>
+                </button>
+              )}
+            </form>
+          )}
 
           <div className="auth-demo-entry">
-            <div className="auth-demo-divider"><span>无需账号</span></div>
+            <div className="auth-demo-divider"><span>免账号快速预览</span></div>
             <button type="button" className="auth-demo-btn" onClick={handleDemoLogin} disabled={submitting}>
-              {submitting ? '正在进入...' : '一键体验公开 Demo'}
+              <IconSparkles size={15} />
+              <span>{submitting ? '正在载入演示空间...' : '一键体验公开 Demo 工作台'}</span>
             </button>
-            <small>固定合成数据 · 只读浏览 · 不保存账号</small>
+            <small>真实公开简报 + 合成账户状态 · 只读安全浏览</small>
           </div>
 
           <div className="auth-footer">
-            还没有账号？<Link to="/register">用邀请码注册</Link>
+            还没有账号？<Link to="/register">使用邀请码注册</Link>
           </div>
-        </div>
-      </div>
-    )
-  }
-
-  // —— 表单模式 ——
-  return (
-    <div className="auth-page">
-      <div className="auth-card">
-        <div className="auth-header">
-          <div className="auth-brand-mark">
-            <BrandLogo className="auth-logo" title="Brief logo" />
-            <h1>Brief</h1>
-          </div>
-          <p className="auth-desc">AI智能应用服务平台</p>
-        </div>
-
-        <form onSubmit={handleFormSubmit} className="auth-form" autoComplete="on">
-          <label>
-            <span>邮箱</span>
-            <input
-              name="email"
-              type="email"
-              value={email}
-              onChange={e => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              autoComplete="username email"
-              required
-            />
-          </label>
-          <label>
-            <span>密码</span>
-            <input
-              name="password"
-              type="password"
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              placeholder="至少 6 位"
-              autoComplete="current-password"
-              minLength={6}
-              required
-            />
-          </label>
-
-          <label className="remember-check standalone">
-            <input
-              type="checkbox"
-              checked={rememberAccount}
-              onChange={e => setRememberAccount(e.target.checked)}
-            />
-            <span>
-              记住此账户
-              <small>只存邮箱，方便下次点击直接选</small>
-            </span>
-          </label>
-
-
-          {error && <div className="auth-error">❌ {error}</div>}
-
-          <button type="submit" className="auth-btn" disabled={submitting}>
-            {submitting ? '登录中...' : '登录'}
-          </button>
-
-          {showBackButton && (
-            <button type="button" className="auth-btn-secondary" onClick={backToList}>
-              ← 返回账户列表
-            </button>
-          )}
-        </form>
-
-        <div className="auth-demo-entry">
-          <div className="auth-demo-divider"><span>无需账号</span></div>
-          <button type="button" className="auth-demo-btn" onClick={handleDemoLogin} disabled={submitting}>
-            {submitting ? '正在进入...' : '一键体验公开 Demo'}
-          </button>
-          <small>固定合成数据 · 只读浏览 · 不保存账号</small>
-        </div>
-
-        <div className="auth-footer">
-          还没有账号？<Link to="/register">用邀请码注册</Link>
         </div>
       </div>
     </div>

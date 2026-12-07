@@ -1,9 +1,23 @@
 import type { CoreView } from '../types'
 import { num, signedPct } from '../format'
 
+function premiumNote(iopv: number | null | undefined, prem: number | null | undefined) {
+  if (prem == null && iopv == null) return null
+  const level = prem == null ? '参考净值'
+    : prem >= 3 ? '场内高溢价警示（日常定投优先核对场外联接）'
+      : prem >= 1 ? '小幅溢价'
+        : prem <= -0.5 ? '场内折价'
+          : '接近净值'
+  const tone = prem != null && prem >= 3 ? 'cl-tone-bad' : prem != null && prem <= -0.5 ? 'cl-tone-good' : 'cl-tone-muted'
+  return { level, tone }
+}
+
 export default function EtfResearchCard({ core }: { core: CoreView }) {
   const research = core.etfResearch
   if (!research) return null
+  const iopv = core.quote?.iopv ?? null
+  const prem = core.quote?.premiumRatePct ?? null
+  const premInfo = premiumNote(iopv, prem)
   if (research.gold) {
     const macro = research.gold.macro
     const treasury = macro?.realTreasury
@@ -13,6 +27,11 @@ export default function EtfResearchCard({ core }: { core: CoreView }) {
         <p>{research.gold.lowPrice === null ? '日线不足或过旧'
           : research.gold.lowPrice ? '已进入近一年价格区间低位' : '近一年区间低位未触发'}</p>
         <p>20 日涨跌 {signedPct(core.technical?.momentum20d)} · 60 日涨跌 {signedPct(core.technical?.momentum60d)}</p>
+        {premInfo && (
+          <p className="cl-note">
+            实时参考净值（IOPV）<b>{iopv != null ? num(iopv, 4) : '—'}</b> · 场内折溢价 <b>{signedPct(prem)}</b>（{premInfo.level}）
+          </p>
+        )}
         {macro ? (
           <div className="cl-numbers">
             <div><label>黄金 ETF 近 20 个交易日</label><b>{signedPct(macro.etfReturnPct)}</b><p>{macro.etfFrom} 至 {macro.etfTo}</p></div>
@@ -72,6 +91,13 @@ export default function EtfResearchCard({ core }: { core: CoreView }) {
             ? `行情换手率 ${num(core.quote.turnoverRate)}% · ${core.quote.asOf ?? '日期未知'}`
             : '按收盘日线口径'}</p>
         </div>
+        {premInfo && (
+          <div className={`cl-decision-cell ${premInfo.tone}`}>
+            <label>实时 IOPV / 场内折溢价</label>
+            <b>{iopv != null ? num(iopv, 4) : '—'} / {signedPct(prem)}</b>
+            <p>{premInfo.level}</p>
+          </div>
+        )}
       </div>
       <p className="cl-note">{earnings.note}{earnings.holdingsDate && `。指数权重日期 ${earnings.holdingsDate}`}。</p>
       <p className="cl-note">{earnings.growth

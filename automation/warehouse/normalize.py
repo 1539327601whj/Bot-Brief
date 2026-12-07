@@ -184,7 +184,7 @@ def asset_instrument_code(asset_type: str, raw_code: str) -> str:
 
 def split_exchange_prefix(code: str) -> tuple[str | None, str]:
     value = (code or "").strip().upper()
-    if value.startswith(("SH", "SZ")):
+    if value.startswith(("SH", "SZ", "BJ")):
         return value[:2], value[2:]
     return None, value
 
@@ -203,6 +203,8 @@ def guess_market(raw_code: str, asset_type: str = "STOCK") -> str | None:
             return "SZ"
         return None
     if asset == "INDEX":
+        if code.startswith("899"):
+            return "BJ"
         if code.startswith("399"):
             return "SZ"
         if code.startswith(("000", "950", "951")):
@@ -212,6 +214,8 @@ def guess_market(raw_code: str, asset_type: str = "STOCK") -> str | None:
         if code.startswith(("CSI", "HK", "GDAXI", "NDX", "SP500", "HSFML")):
             return "OFFSHORE"
         return None
+    if code.startswith("92"):
+        return "BJ"
     first = code[0]
     if first in ("6", "9"):
         return "SH"
@@ -241,7 +245,13 @@ def eastmoney_secid(asset_type: str, raw_code: str, market: str | None = None) -
 def tencent_symbol(raw_code: str, market: str | None = None) -> str:
     prefix, code = split_exchange_prefix(raw_code)
     resolved = (market or prefix or guess_market(code) or "SH").upper()
-    return f"{'sh' if resolved == 'SH' else 'sz'}{code}"
+    if resolved == "SH":
+        mkt = "sh"
+    elif resolved == "BJ":
+        mkt = "bj"
+    else:
+        mkt = "sz"
+    return f"{mkt}{code}"
 
 
 def report_type_of(report_date: date | None) -> str | None:

@@ -53,7 +53,8 @@ public class SecurityConfig {
                                 "/api/reports/record-delivery",
                                 "/api/reports/generation-status",
                                 "/api/market-valuations/ingest", "/api/market-valuations/ingest-batch",
-                                "/api/etf-prices/ingest").permitAll()
+                                "/api/etf-prices/ingest",
+                                "/api/market-pulse/ingest-daily").permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.GET,
                                 "/api/reports/subscribed-topics", "/api/reports/due-generations").permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.GET,
@@ -72,6 +73,10 @@ public class SecurityConfig {
                         // 边界在 CodeLookupController 里判——放进路径规则会掉进 Spring 的通用 403，
                         // 丢掉那句能直接给用户看的中文提示。
                         .requestMatchers("/api/code-lookup", "/api/code-lookup/**").authenticated()
+                        // 「市场观察 · 大盘与 ETF 消息面看板」：管理员与公开 Demo 可见，细粒度写操作在 Controller 内判定。
+                        .requestMatchers("/api/market-pulse", "/api/market-pulse/**").authenticated()
+                        // 「策略回测实验室」：管理员与公开 Demo 可读预置模板/演示，代码执行与写操作在 Controller 内限定仅管理员。
+                        .requestMatchers("/api/strategy-backtest", "/api/strategy-backtest/**").authenticated()
                         .requestMatchers("/api/subscription", "/api/subscription/**", "/api/channels", "/api/channels/**")
                                 .access(new WebExpressionAuthorizationManager(
                                         "isAuthenticated() and (hasAuthority('ACCOUNT_NORMAL') or hasRole('ADMIN'))"))

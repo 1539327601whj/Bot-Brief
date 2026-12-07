@@ -65,6 +65,22 @@ class ChatReportRankerTest {
                 .noneMatch(word -> word.length() == 1);
         assertThat(ChatReportRanker.classify("最近的 AI 安全新闻有哪些？"))
                 .isEqualTo(ChatReportRanker.Intent.TECH);
+        assertThat(ChatReportRanker.classify("今天半导体ETF和人工智能ETF消息面有什么利好？"))
+                .isEqualTo(ChatReportRanker.Intent.MARKET);
+        assertThat(ChatReportRanker.classify("英伟达发布新大模型对芯片ETF有什么影响？"))
+                .isEqualTo(ChatReportRanker.Intent.GENERAL);
+    }
+
+    @Test
+    void techSectorEtfQuestionDoesNotPenalizeMarketPulseReport() {
+        Report morning = report(1, "morning", "【早间版】AI 每日简报 2026-12-07",
+                "大模型常规更新。", LocalDateTime.of(2026, 12, 7, 8, 0));
+        Report pulse = report(2, "market_watch_pulse", "大盘与 ETF 消息面研判日报 · 2026-12-07",
+                "人工智能ETF（515070）利好：算力消息面走强，主力资金净流入。", LocalDateTime.of(2026, 12, 7, 15, 35));
+
+        List<Report> selected = ChatReportRanker.select("今天人工智能ETF消息面有什么利好？", List.of(morning, pulse));
+
+        assertThat(selected).extracting(Report::getEdition).contains("market_watch_pulse");
     }
 
     private static Report report(long id, String edition, String title, String summary, LocalDateTime createdAt) {

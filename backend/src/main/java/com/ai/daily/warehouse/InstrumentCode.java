@@ -86,7 +86,7 @@ public record InstrumentCode(String assetType, String rawCode, String market) {
             return null;
         }
         String code = rawCode.strip().toUpperCase(Locale.ROOT);
-        if (code.startsWith("SH") || code.startsWith("SZ")) {
+        if (code.startsWith("SH") || code.startsWith("SZ") || code.startsWith("BJ")) {
             return code.substring(0, 2);
         }
         if (code.startsWith("399")) {
@@ -95,10 +95,17 @@ public record InstrumentCode(String assetType, String rawCode, String market) {
         if (code.startsWith("93") || code.startsWith("H3")) {
             return "CSI";
         }
+        if (code.length() == 6 && code.chars().allMatch(Character::isDigit)) {
+            if (code.startsWith("920") || code.startsWith("43")
+                    || code.startsWith("83") || code.startsWith("87") || code.startsWith("88")) {
+                return "BJ";
+            }
+        }
         char first = code.charAt(0);
         return switch (first) {
             case '6', '5', '9' -> "SH";
-            case '0', '1', '2', '3', '4', '8' -> "SZ";
+            case '0', '1', '2', '3' -> "SZ";
+            case '4', '8' -> "BJ";
             default -> null;
         };
     }

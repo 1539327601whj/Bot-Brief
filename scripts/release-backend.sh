@@ -158,8 +158,17 @@ if [ -f "$DEPLOY_DIR/docker-compose.yml" ]; then
   had_previous_compose=true
 fi
 install -m 644 "$ROOT/docker-compose.yml" "$DEPLOY_DIR/docker-compose.yml"
+warehouse_schema_ready="$(
+  MYSQL_PWD="$db_password" mysql --protocol=TCP --connect-timeout=10 -N -s \
+    -h "$db_host" -P "$db_port" -u "$db_user" "$db_name" \
+    -e "SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'md_sync_job';" 2>/dev/null || echo "0"
+)"
+compose_services="backend poller"
+if [ "$(printf '%s' "$warehouse_schema_ready" | tr -d '\r\n')" = "1" ]; then
+  compose_services="backend poller warehouse"
+fi
 cd "$DEPLOY_DIR"
-BACKEND_IMAGE="$image_tag" POLLER_IMAGE="$poller_tag" docker compose --env-file "$COMPOSE_ENV_FILE" up -d --no-build --force-recreate backend poller
+BACKEND_IMAGE="$image_tag" POLLER_IMAGE="$poller_tag" docker compose --env-file "$COMPOSE_ENV_FILE" up -d --no-build --force-recreate $compose_services
 
 healthy=false
 for _ in $(seq 1 30); do
@@ -182,7 +191,7 @@ if [ "$healthy" != "true" ] || [ "$poller_running" != "true" ]; then
   rollback_poller="$previous_poller"
   if [ -n "$rollback_backend" ] && docker image inspect "$rollback_backend" >/dev/null 2>&1; then
     if [ -n "$rollback_poller" ] && docker image inspect "$rollback_poller" >/dev/null 2>&1; then
-      BACKEND_IMAGE="$rollback_backend" POLLER_IMAGE="$rollback_poller" docker compose --env-file "$COMPOSE_ENV_FILE" up -d --no-build --force-recreate backend poller
+      BACKEND_IMAGE="$rollback_backend" POLLER_IMAGE="$rollback_poller" docker compose --env-file "$COMPOSE_ENV_FILE" up -d --no-build --force-recreate $compose_services
     else
       BACKEND_IMAGE="$rollback_backend" docker compose --env-file "$COMPOSE_ENV_FILE" up -d --no-build --force-recreate backend
     fi

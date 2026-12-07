@@ -1,21 +1,20 @@
-/* 用户菜单弹出层
- * 位于侧边栏用户区上方，向右上方展开 */
+/* 用户菜单弹出层：位于侧边栏用户区上方，支持侧栏展开与折叠两种形态 */
 
 .user-menu {
   position: absolute;
-  bottom: 74px;           /* 用户区高度 ≈ 66px，留 8px 间距 */
+  bottom: 76px;
   left: 12px;
-  width: 280px;
-  background: rgba(var(--menu-bg-rgb), 0.98);
-  border: 1px solid rgba(var(--teal-rgb), 0.25);
-  border-radius: 12px;
-  padding: 14px;
+  width: 268px;
+  background: rgba(var(--menu-bg-rgb), 0.96);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 12px;
   z-index: 1000;
-  box-shadow: 0 12px 40px rgba(var(--shadow-rgb), 0.5),
-              0 0 0 1px rgba(var(--tint-rgb), 0.03) inset,
-              0 0 30px rgba(var(--teal-rgb), 0.08);
-  backdrop-filter: blur(12px);
-  animation: userMenuIn 0.15s ease-out;
+  box-shadow:
+    0 20px 50px rgba(var(--shadow-rgb), 0.45),
+    inset 0 1px 0 rgba(var(--tint-rgb), 0.06);
+  backdrop-filter: blur(20px);
+  animation: userMenuIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes userMenuIn {
@@ -23,122 +22,163 @@
   to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-/* 头部：头像 + 用户信息 */
 .user-menu-header {
   display: flex;
   gap: 12px;
   align-items: center;
-  padding: 6px 4px 12px;
+  padding: 6px 6px 12px;
 }
+
 .user-menu-avatar-lg {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, var(--purple) 0%, var(--teal) 100%);
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, rgba(var(--accent-strong-rgb), 0.94), rgba(var(--accent-rgb), 0.72));
   color: var(--btn-indigo-text);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-weight: 700;
-  font-size: 20px;
+  font-weight: 740;
+  font-size: 18px;
   flex-shrink: 0;
-  box-shadow: 0 4px 12px rgba(var(--purple-rgb), 0.35);
+  box-shadow: inset 0 1px 0 rgba(var(--tint-rgb), 0.3), 0 6px 16px rgba(var(--accent-rgb), 0.22);
 }
-.user-menu-info { flex: 1; min-width: 0; }
+
+.user-menu-info {
+  flex: 1;
+  min-width: 0;
+}
+
 .user-menu-name {
-  color: var(--text-gh);
-  font-weight: 600;
+  color: var(--text);
+  font-weight: 650;
   font-size: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .user-menu-email {
-  color: var(--text-gh-muted);
+  color: var(--text-muted);
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   margin-top: 2px;
 }
+
 .user-menu-role-badge {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   margin-top: 6px;
   padding: 2px 8px;
-  border-radius: 10px;
-  background: rgba(var(--text-gh-muted-rgb), 0.2);
-  color: var(--text-gh-secondary);
+  border-radius: 999px;
+  background: rgba(var(--tint-rgb), 0.06);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
 }
+
+.user-menu-role-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .user-menu-role-badge.admin {
-  background: linear-gradient(135deg, rgba(var(--amber-2-rgb), 0.2), rgba(var(--orange-2-rgb), 0.15));
-  color: var(--amber);
-  border: 1px solid rgba(var(--amber-2-rgb), 0.3);
+  background: rgba(var(--warning-rgb), 0.12);
+  color: var(--warning);
+  border-color: rgba(var(--warning-rgb), 0.25);
 }
+
 .user-menu-role-badge.demo {
-  background: rgba(var(--accent-rgb), 0.16);
+  background: var(--accent-soft);
   color: var(--text-indigo-strong);
-  border: 1px solid rgba(var(--accent-rgb), 0.3);
+  border-color: rgba(var(--accent-rgb), 0.28);
 }
 
 .user-menu-divider {
   height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(var(--tint-rgb), 0.08), transparent);
+  background: var(--border);
   margin: 4px 0 6px;
 }
 
-/* 菜单项 */
 .user-menu-item {
   display: flex;
-  gap: 12px;
+  gap: 11px;
   width: 100%;
   align-items: center;
-  padding: 10px 12px;
+  padding: 9px 10px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 11px;
   background: transparent;
   color: var(--text-gh-secondary);
   text-align: left;
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
   font-family: inherit;
 }
-.user-menu-item:hover {
-  background: rgba(var(--teal-rgb), 0.08);
-  border-color: rgba(var(--teal-rgb), 0.25);
-  color: var(--text-gh);
+
+.user-menu-item + .user-menu-item {
+  margin-top: 2px;
 }
+
+.user-menu-item:hover {
+  background: rgba(var(--tint-rgb), 0.055);
+  border-color: var(--border);
+  color: var(--text);
+}
+
 .user-menu-item.danger:hover {
-  background: rgba(var(--danger-red-rgb), 0.1);
-  border-color: rgba(var(--danger-red-rgb), 0.3);
+  background: rgba(var(--danger-rgb), 0.09);
+  border-color: rgba(var(--danger-rgb), 0.24);
   color: var(--danger-strong);
 }
+
 .user-menu-item-icon {
-  font-size: 18px;
-  width: 24px;
-  text-align: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: rgba(var(--tint-rgb), 0.045);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
+  color: var(--text-muted);
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
+
+.user-menu-item:hover .user-menu-item-icon {
+  color: var(--accent-strong);
+  border-color: rgba(var(--accent-rgb), 0.28);
+  background: var(--accent-soft);
+}
+
+.user-menu-item.danger:hover .user-menu-item-icon {
+  color: var(--danger-strong);
+  border-color: rgba(var(--danger-rgb), 0.3);
+  background: rgba(var(--danger-rgb), 0.1);
+}
+
 .user-menu-item-text {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  line-height: 1.2;
-}
-.user-menu-item-text span {
-  font-size: 14px;
-  font-weight: 500;
-}
-.user-menu-item-text small {
-  font-size: 11px;
-  color: var(--text-gh-subtle);
-}
-.user-menu-item:hover .user-menu-item-text small {
-  color: var(--text-gh-muted);
+  gap: 2px;
+  line-height: 1.25;
 }
 
-/* 手机抽屉较窄，菜单改成左右贴边，别超出侧栏。 */
+.user-menu-item-text span {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.user-menu-item-text small {
+  font-size: 11px;
+  color: var(--text-subtle);
+}
+
 @media (max-width: 480px) {
   .user-menu {
     left: 12px;

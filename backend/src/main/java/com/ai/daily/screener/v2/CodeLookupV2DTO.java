@@ -144,8 +144,26 @@ public final class CodeLookupV2DTO {
             BigDecimal peTtm,
             BigDecimal pb,
             BigDecimal dividendYield,
-            String asOf
+            String asOf,
+            BigDecimal iopv,
+            BigDecimal premiumRatePct
     ) {
+        public QuoteView(
+                String provider,
+                String providerLabel,
+                BigDecimal price,
+                BigDecimal pctChange,
+                BigDecimal amount,
+                BigDecimal turnoverRate,
+                BigDecimal marketCap,
+                BigDecimal peTtm,
+                BigDecimal pb,
+                BigDecimal dividendYield,
+                String asOf
+        ) {
+            this(provider, providerLabel, price, pctChange, amount, turnoverRate,
+                    marketCap, peTtm, pb, dividendYield, asOf, null, null);
+        }
     }
 
     /**

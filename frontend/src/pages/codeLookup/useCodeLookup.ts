@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import api from '../../utils/api'
+import {
+  readRecentLookupEntries,
+  rememberRecentLookup,
+  type RecentLookupEntry,
+} from '../../utils/investmentStore'
 import type {
   BriefView,
   CoreView,
@@ -58,25 +63,8 @@ interface CoreLoadOptions {
   quiet?: boolean
 }
 
-const RECENT_KEY = 'brief.codeLookup.recent'
-
 export function readRecentCodes(): string[] {
-  try {
-    const raw = localStorage.getItem(RECENT_KEY)
-    const list = raw ? (JSON.parse(raw) as unknown) : []
-    return Array.isArray(list) ? list.filter(v => typeof v === 'string').slice(0, 8) : []
-  } catch {
-    return []
-  }
-}
-
-function rememberCode(code: string) {
-  try {
-    const next = [code, ...readRecentCodes().filter(c => c !== code)].slice(0, 8)
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next))
-  } catch {
-    // 隐私模式下 localStorage 会抛异常；记不住最近查询不影响查询本身
-  }
+  return readRecentLookupEntries().map(item => item.code)
 }
 
 export function useCodeLookup() {
@@ -98,7 +86,8 @@ export function useCodeLookup() {
   const [seriesFailure, setSeriesFailure] = useState<Record<string, LookupFailure>>({})
 
   const [notice, setNotice] = useState('')
-  const [recent, setRecent] = useState<string[]>(readRecentCodes)
+  const [recentItems, setRecentItems] = useState<RecentLookupEntry[]>(readRecentLookupEntries)
+  const recent = recentItems.map(item => item.code)
 
   /** 每次用户发起新查询就自增；晚到的旧响应一律丢弃，避免两只标的的数字混在一页。 */
   const seq = useRef(0)
@@ -183,8 +172,8 @@ export function useCodeLookup() {
         setSeries({})
         setSeriesFailure({})
       }
-      rememberCode(code)
-      setRecent(readRecentCodes())
+      rememberRecentLookup({ code, name: data.name, assetType: data.assetType })
+      setRecentItems(readRecentLookupEntries())
       void fetchDetail(code, data.snapshotId, token)
     } catch (e) {
       if (token !== seq.current) return
@@ -324,6 +313,7 @@ export function useCodeLookup() {
     seriesFailure,
     notice,
     recent,
+    recentItems,
     load,
     loadSeries,
     runBrief,

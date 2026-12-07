@@ -114,11 +114,12 @@ public class CodeLookupV2Service {
         FactsSnapshot.Quote q = domain.data();
         if (q == null) {
             return new CodeLookupV2DTO.QuoteView(null, null, null, null, null, null,
-                    null, null, null, null, null);
+                    null, null, null, null, null, null, null);
         }
         return new CodeLookupV2DTO.QuoteView(q.provider(), q.providerLabel(), q.price(),
                 q.pctChange(), q.amount(), q.turnoverRate(), q.totalMarketCap(), q.peTtm(),
-                q.pb(), q.dividendYield(), q.asOf() == null ? null : q.asOf().toString());
+                q.pb(), q.dividendYield(), q.asOf() == null ? null : q.asOf().toString(),
+                q.iopv(), q.premiumRatePct());
     }
 
     /**
@@ -507,7 +508,7 @@ public class CodeLookupV2Service {
 
     /** 纯代码/带交易所前缀的代码不走外部搜索；名称、简称、拼音才需要。 */
     static boolean looksLikeCode(String query) {
-        return query != null && query.matches("(?i)^(?:SH|SZ)?\\d{6}$");
+        return query != null && query.matches("(?i)^(?:SH|SZ|BJ)?\\d{6}$");
     }
 
     private static String assetTypeOf(String smartboxType) {
@@ -528,6 +529,7 @@ public class CodeLookupV2Service {
         return switch (value) {
             case "SH" -> "SH";
             case "SZ" -> "SZ";
+            case "BJ" -> "BJ";
             default -> null;
         };
     }

@@ -3,12 +3,14 @@ package com.ai.daily.screener;
 import com.ai.daily.screener.v2.FredRates;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRepository.ConstituentEarnings;
+import com.ai.daily.warehouse.WarehouseRows;
 import com.ai.daily.warehouse.WarehouseRows.FinancialReport;
 import com.ai.daily.warehouse.WarehouseRows.PriceBar;
 import com.ai.daily.warehouse.WarehouseRows.ValuationPoint;
 import com.ai.daily.warehouse.WarehouseSchemaGuard;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
@@ -17,25 +19,63 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class EtfResearch {
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final long BACKFILL_SKIP_TTL_MS = 6 * 60 * 60_000L;
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
     private static final BigDecimal SUPPORT_SHARE = BigDecimal.valueOf(60);
     private static final BigDecimal MIN_INDEX_WEIGHT = BigDecimal.TEN;
 
     private final WarehouseRepository repository;
     private final WarehouseSchemaGuard schemaGuard;
+    private final StockFinancialClient stockFinancialClient;
+    private final StockValuationClient stockValuationClient;
+    private final ScreenerCache cache;
+    private final Map<String, Long> backfillSkipUntil = new ConcurrentHashMap<>();
+
+    public EtfResearch(WarehouseRepository repository, WarehouseSchemaGuard schemaGuard) {
+        this(repository, schemaGuard, (StockFinancialClient) null, null, null);
+    }
+
+    @Autowired
+    public EtfResearch(WarehouseRepository repository,
+                       WarehouseSchemaGuard schemaGuard,
+                       ObjectProvider<StockFinancialClient> stockFinancialClient,
+                       ObjectProvider<StockValuationClient> stockValuationClient,
+                       ObjectProvider<ScreenerCache> cache) {
+        this(repository, schemaGuard,
+                stockFinancialClient == null ? null : stockFinancialClient.getIfAvailable(),
+                stockValuationClient == null ? null : stockValuationClient.getIfAvailable(),
+                cache == null ? null : cache.getIfAvailable());
+    }
+
+    public EtfResearch(WarehouseRepository repository,
+                       WarehouseSchemaGuard schemaGuard,
+                       StockFinancialClient stockFinancialClient,
+                       StockValuationClient stockValuationClient,
+                       ScreenerCache cache) {
+        this.repository = repository;
+        this.schemaGuard = schemaGuard;
+        this.stockFinancialClient = stockFinancialClient;
+        this.stockValuationClient = stockValuationClient;
+        this.cache = cache;
+    }
 
     public record Earnings(String state, LocalDate holdingsDate, LocalDate reportDate,
                            int companies, BigDecimal sampleWeight, BigDecimal knownWeight,
@@ -192,6 +232,189 @@ public class EtfResearch {
         } catch (DataAccessException ex) {
             log.warn("批量读取个股仓库财报与估值历史失败，将按待同步展示：{}", ex.toString());
             return Map.of();
+        }
+    }
+
+    /**
+     * 为低估精选最终入选但尚未入仓的少量个股，按需直连 {@code datacenter-web} 补齐多期财报与同源 PE 历史并落库。
+     *
+     * <p>严格遵守两条纪律：
+     * <ol>
+     *   <li>仅在 {@code eastmoney-datacenter} 未处于冷却期、且受 {@code maxLiveFetches} 严格限额时触发；</li>
+     *   <li>一旦遇到限流立即记 {@code PROVIDER_EASTMONEY_DATACENTER} 冷却并中止后续补齐，绝不自动重试。</li>
+     * </ol>
+     */
+    public Map<String, StockWarehouseData> backfillMissingStockData(
+            List<StockRow> candidates,
+            Map<String, StockWarehouseData> existing,
+            List<String> allShortCodes,
+            LocalDate asOf,
+            int maxLiveFetches) {
+        Map<String, StockWarehouseData> base = existing == null ? Map.of() : existing;
+        if (candidates == null || candidates.isEmpty() || maxLiveFetches <= 0 || asOf == null) {
+            return base;
+        }
+        if (stockFinancialClient == null && stockValuationClient == null) {
+            return base;
+        }
+        try {
+            if (!schemaGuard.isReady()) {
+                return base;
+            }
+        } catch (RuntimeException ex) {
+            return base;
+        }
+        if (inDatacenterCooldown()) {
+            return base;
+        }
+
+        long nowMs = System.currentTimeMillis();
+        LocalDateTime fetchedAt = LocalDateTime.now(SHANGHAI);
+        Set<String> seen = new LinkedHashSet<>();
+        int attempted = 0;
+        boolean updatedAny = false;
+
+        for (StockRow row : candidates) {
+            if (row == null || row.getCode() == null || !seen.add(row.getCode())) {
+                continue;
+            }
+            if (attempted >= maxLiveFetches || inDatacenterCooldown()) {
+                break;
+            }
+            String code = row.getCode().trim();
+            Long skipUntil = backfillSkipUntil.get(code);
+            if (skipUntil != null && skipUntil > nowMs) {
+                continue;
+            }
+
+            StockWarehouseData current = base.get(code);
+            List<FinancialReport> fins = current == null || current.financials() == null
+                    ? List.of() : current.financials();
+            List<ValuationPoint> vals = current == null || current.valuations() == null
+                    ? List.of() : current.valuations();
+
+            boolean needFin = stockFinancialClient != null && needsFinancialBackfill(fins, asOf);
+            boolean needVal = stockValuationClient != null && needsValuationBackfill(vals, asOf);
+            if (!needFin && !needVal) {
+                continue;
+            }
+
+            attempted++;
+            upsertStockInstrumentQuietly(row, code, fetchedAt);
+
+            boolean finFailed = false;
+            boolean valFailed = false;
+            if (needFin) {
+                try {
+                    StockFinancialClient.Outcome outcome = stockFinancialClient.fetchReports(code);
+                    if (outcome != null && outcome.ok()) {
+                        repository.upsertFinancials(outcome.reports());
+                        updatedAny = true;
+                        log.info("低估精选按需补齐个股多期财报：code={} periods={}", code, outcome.reports().size());
+                    } else {
+                        finFailed = true;
+                    }
+                } catch (MarketDataException.MarketDataRateLimitedException e) {
+                    enterDatacenterCooldown();
+                    log.warn("低估精选补齐个股财报触发限流，已进冷却 code={}", code);
+                    break;
+                } catch (RuntimeException e) {
+                    finFailed = true;
+                    log.warn("低估精选补齐个股财报失败 code={}：{}", code, MarketDataClient.shortReason(e));
+                }
+            }
+
+            if (needVal && !inDatacenterCooldown()) {
+                try {
+                    StockValuationClient.History history = stockValuationClient.fetchHistory(code);
+                    if (history != null && history.ok() && !history.points().isEmpty()) {
+                        List<ValuationPoint> points = new ArrayList<>(history.points().size());
+                        String instrumentKey = "STOCK:" + code;
+                        for (StockValuationClient.Point p : history.points()) {
+                            if (p == null || p.tradeDate() == null) continue;
+                            if (p.peTtm() == null && p.pbMrq() == null && p.closePrice() == null) continue;
+                            points.add(new ValuationPoint(
+                                    instrumentKey, p.tradeDate(), p.peTtm(), p.pbMrq(),
+                                    null, null, p.closePrice(), null,
+                                    StockProspectRules.VALUATION_SOURCE, fetchedAt));
+                        }
+                        if (!points.isEmpty()) {
+                            repository.upsertValuations(points);
+                            updatedAny = true;
+                            log.info("低估精选按需补齐个股估值历史：code={} days={}", code, points.size());
+                        } else {
+                            valFailed = true;
+                        }
+                    } else {
+                        valFailed = true;
+                    }
+                } catch (MarketDataException.MarketDataRateLimitedException e) {
+                    enterDatacenterCooldown();
+                    log.warn("低估精选补齐个股估值历史触发限流，已进冷却 code={}", code);
+                    break;
+                } catch (RuntimeException e) {
+                    valFailed = true;
+                    log.warn("低估精选补齐个股估值历史失败 code={}：{}", code, MarketDataClient.shortReason(e));
+                }
+            }
+
+            if ((!needFin || finFailed) && (!needVal || valFailed)) {
+                backfillSkipUntil.put(code, nowMs + BACKFILL_SKIP_TTL_MS);
+            }
+        }
+
+        if (!updatedAny) {
+            return base;
+        }
+        List<String> queryCodes = (allShortCodes == null || allShortCodes.isEmpty())
+                ? new ArrayList<>(seen)
+                : allShortCodes;
+        Map<String, StockWarehouseData> refreshed = warehouseStockData(queryCodes, asOf);
+        return refreshed.isEmpty() ? base : refreshed;
+    }
+
+    private boolean inDatacenterCooldown() {
+        return cache != null && (cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)
+                || cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER));
+    }
+
+    private void enterDatacenterCooldown() {
+        if (cache != null) {
+            cache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER);
+        }
+    }
+
+    private static boolean needsFinancialBackfill(List<FinancialReport> fins, LocalDate asOf) {
+        if (fins == null || fins.size() < 4) {
+            return true;
+        }
+        FinancialReport latest = fins.get(0);
+        if (latest.reportDate() == null || latest.reportDate().isBefore(asOf.minusMonths(9))) {
+            return true;
+        }
+        return latest.totalAssets() != null
+                && latest.currentAssets() == null
+                && latest.currentLiabilities() == null;
+    }
+
+    private static boolean needsValuationBackfill(List<ValuationPoint> vals, LocalDate asOf) {
+        if (vals == null || vals.size() < 60) {
+            return true;
+        }
+        ValuationPoint latest = vals.get(vals.size() - 1);
+        return latest.tradeDate() == null || latest.tradeDate().isBefore(asOf.minusDays(14));
+    }
+
+    private void upsertStockInstrumentQuietly(StockRow row, String code, LocalDateTime fetchedAt) {
+        try {
+            String market = code.startsWith("6") ? "SH"
+                    : (code.startsWith("4") || code.startsWith("8") || code.startsWith("92")) ? "BJ" : "SZ";
+            repository.upsertInstrument(new WarehouseRows.Instrument(
+                    "STOCK:" + code, "STOCK", market, code,
+                    row.getName(), null, row.getIndustry(), null, null,
+                    row.getListDate(), "ACTIVE", "eastmoney", fetchedAt));
+        } catch (RuntimeException ex) {
+            log.debug("写入个股主表记录跳过 code={}：{}", code, ex.toString());
         }
     }
 

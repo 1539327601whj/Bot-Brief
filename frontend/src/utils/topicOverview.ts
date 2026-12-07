@@ -1,9 +1,11 @@
 const AI_TECH = 'AI科技'
 const ETF = '纳指标普沪深300ETF'
+const MARKET_PULSE = 'ETF消息面'
 
 const PRESET_OVERVIEWS: Record<string, string> = {
   [AI_TECH]: '默认覆盖 AI、芯片、互联网、航天等科技要闻，生成全站科技早晚报原文。',
   [ETF]: '默认覆盖纳指、标普、沪深300 ETF 的行情与估值，生成市场观察原文。只能订傍晚，默认 18:00。',
+  [MARKET_PULSE]: '每日收盘后汇总大盘点位、两市量能、7x24 重点财经快讯及 15 只核心主流 ETF 的利好/利空/震荡等待研判与新闻原文链接。默认 15:40。',
   AI大模型: '默认覆盖大模型发布、评测、接口与开源动态。',
   Web开发: '默认覆盖前端、后端、浏览器与常见 Web 框架动态。',
   移动端: '默认覆盖 iOS、Android、跨端框架与应用发布。',
@@ -19,6 +21,7 @@ const PRESET_OVERVIEWS: Record<string, string> = {
 const PRESET_HINTS: Record<string, string> = {
   [AI_TECH]: '例如：只要芯片和航天，不要消费电子。不填则生成全站科技原文。',
   [ETF]: '例如：只要溢折价和资金流向。不填则生成 ETF 原文。',
+  [MARKET_PULSE]: '默认推送当日全量大盘与核心 ETF 消息面利好/利空/震荡等待汇总简报。',
   AI大模型: '例如：只要评测和开源权重，不要融资传闻。',
   Web开发: '例如：只要框架大版本和浏览器 API，不要招聘信息。',
   移动端: '例如：只要系统版本和应用上架，不要股价涨跌。',

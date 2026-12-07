@@ -27,6 +27,8 @@ public final class ChatReportRanker {
             "相关", "信息", "内容", "这个", "那个", "如何", "能否", "可否", "告诉", "我"
     );
 
+    private static final Pattern CODE_6 = Pattern.compile("(?<!\\d)(?:00|15|30|39|51|56|58|60|68|89)\\d{4}(?!\\d)");
+
     private static final String[] TECH_HINTS = {
             "ai", "gpt", "openai", "claude", "gemini", "deepseek", "llm", "rag", "agent",
             "大模型", "科技", "早报", "晚报", "开源", "芯片", "英伟达", "智谱", "通义",
@@ -34,8 +36,18 @@ public final class ChatReportRanker {
     };
 
     private static final String[] MARKET_HINTS = {
-            "etf", "估值", "沪深", "纳指", "溢价", "行情", "仓位", "510300", "513100",
-            "a股", "指数", "pe分位", "分位", "少买", "多买"
+            "etf", "估值", "沪深", "纳指", "标普", "恒生", "创业板", "科创", "北证", "中证",
+            "红利", "黄金etf", "半导体etf", "人工智能etf", "芯片etf", "溢价", "折价", "行情",
+            "仓位", "510300", "513100", "513500", "512480", "515070", "513180", "512890",
+            "a股", "大盘", "指数", "股票", "个股", "pe分位", "分位", "少买", "多买",
+            "消息面", "利好", "利空", "震荡", "主力资金", "净流入", "成交额", "放量", "缩量",
+            "涨跌", "宽基", "低估", "回撤", "年化"
+    };
+
+    /** 显式证券/盘面信号：出现时即便科技词更多，也不得单边判为纯 TECH 屏蔽市场简报。 */
+    private static final String[] MARKET_ANCHORS = {
+            "etf", "a股", "大盘", "股票", "个股", "消息面", "估值", "利好", "利空",
+            "主力资金", "涨跌幅", "涨跌家数", "溢价", "仓位", "pe分位", "净流入"
     };
 
     private static final String[] TECH_KEYWORDS = {
@@ -46,8 +58,9 @@ public final class ChatReportRanker {
     };
 
     private static final String[] MARKET_KEYWORDS = {
-            "etf", "估值", "沪深", "纳指", "溢价", "行情", "仓位", "510300", "513100",
-            "a股", "指数", "分位"
+            "etf", "估值", "沪深", "纳指", "标普", "恒生", "创业板", "科创", "北证", "红利",
+            "溢价", "行情", "仓位", "510300", "513100", "513500", "512480", "515070",
+            "a股", "大盘", "指数", "分位", "消息面", "利好", "利空", "主力资金", "成交额"
     };
 
     private ChatReportRanker() {
@@ -57,9 +70,15 @@ public final class ChatReportRanker {
         String text = normalize(question);
         int tech = countHints(text, TECH_HINTS);
         int market = countHints(text, MARKET_HINTS);
-        if (tech > market && tech > 0) return Intent.TECH;
+        boolean hasMarketAnchor = countHints(text, MARKET_ANCHORS) > 0 || CODE_6.matcher(text).find();
         if (market > tech && market > 0) return Intent.MARKET;
-        return Intent.GENERAL;
+        if (market == tech && market > 0) {
+            return hasMarketAnchor ? Intent.MARKET : Intent.GENERAL;
+        }
+        if (tech > market && tech > 0) {
+            return hasMarketAnchor ? Intent.GENERAL : Intent.TECH;
+        }
+        return hasMarketAnchor ? Intent.MARKET : Intent.GENERAL;
     }
 
     public static List<String> extractKeywords(String question) {

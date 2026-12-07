@@ -27,12 +27,14 @@ from ..sources.csindex import (
     CsindexClient,
 )
 from ..sources.danjuan import SOURCE_ESTIMATE, DanjuanClient
+from ..sources.eastmoney import SOURCE_FUND_HOLDINGS, EastmoneyClient
 from . import SyncOutcome, combine
 
 logger = logging.getLogger(__name__)
 
 SOURCE_CSINDEX_PROFILE = "csindex"
 SOURCE_DANJUAN_PROFILE = SOURCE_ESTIMATE
+SOURCE_ETF_HOLDINGS_PROFILE = SOURCE_FUND_HOLDINGS
 
 PROFILE_COLUMNS = (
     "index_code",
@@ -85,7 +87,7 @@ def _profile_row(index_code: str, as_of, source: str, fetched_at: datetime, **fi
 
 
 def _constituent_rows(index_code: str, as_of, rows: Sequence[dict],
-                      fetched_at: datetime) -> list[dict]:
+                      fetched_at: datetime, source: str = SOURCE_TOP10) -> list[dict]:
     result = []
     for item in rows:
         if not item.get("stock_code"):
@@ -94,7 +96,7 @@ def _constituent_rows(index_code: str, as_of, rows: Sequence[dict],
         row.update({
             "index_code": index_code,
             "as_of": as_of,
-            "source": SOURCE_TOP10,
+            "source": source,
             "fetched_at": fetched_at,
         })
         result.append(row)
@@ -221,6 +223,45 @@ def sync_danjuan_profile(
     return SyncOutcome("OK", rows=1, source=SOURCE_DANJUAN_PROFILE)
 
 
+def sync_etf_holdings_top10(
+    db: WarehouseDb,
+    eastmoney: EastmoneyClient,
+    index_code: str,
+    etf_code: str,
+    *,
+    index_name: str | None = None,
+    fetched_at: datetime | None = None,
+) -> SyncOutcome:
+    """对无中证官网成分股接口的 A 股指数（如创业板、央视 50），采用代表 ETF 最新季报前十大持仓回填。"""
+    stamp = fetched_at or now_beijing()
+    holdings = eastmoney.fetch_fund_top10_holdings(etf_code)
+    as_of = holdings.get("as_of")
+    raw_rows = holdings.get("rows") or []
+    if as_of is None or not raw_rows:
+        return SyncOutcome(
+            "EMPTY",
+            source=SOURCE_FUND_HOLDINGS,
+            error=f"代表 ETF {etf_code} 未解析到有效的 A 股前十大持仓",
+        )
+    rows = _constituent_rows(index_code, as_of, raw_rows, stamp, source=SOURCE_FUND_HOLDINGS)
+    written = db.upsert(
+        "md_index_constituent",
+        rows,
+        ["index_code", "as_of", "stock_code", "source"],
+    ) if rows else 0
+    if holdings.get("top10_weight") is not None:
+        profile = _profile_row(
+            index_code,
+            as_of,
+            SOURCE_ETF_HOLDINGS_PROFILE,
+            stamp,
+            name=index_name,
+            top10_weight=holdings.get("top10_weight"),
+        )
+        db.upsert("md_index_profile", [profile], ["index_code", "as_of", "source"])
+    return SyncOutcome("OK" if rows else "EMPTY", rows=written, source=SOURCE_FUND_HOLDINGS)
+
+
 def sync_index_detail(
     db: WarehouseDb,
     csindex: CsindexClient,
@@ -229,6 +270,10 @@ def sync_index_detail(
     index_code: str,
     csindex_code: str | None,
     danjuan_code: str | None,
+    eastmoney: EastmoneyClient | None = None,
+    etf_code: str | None = None,
+    category: str | None = None,
+    index_name: str | None = None,
     fetched_at: datetime | None = None,
 ) -> SyncOutcome:
     parts: dict[str, SyncOutcome] = {}
@@ -246,6 +291,22 @@ def sync_index_detail(
             raise
         except Exception as exc:  # noqa: BLE001 - 蛋卷失败不影响中证部分
             parts["danjuan"] = SyncOutcome("FAILED", source=SOURCE_ESTIMATE, error=str(exc))
+    if not csindex_code and etf_code and category != "overseas" and eastmoney is not None:
+        try:
+            parts["etfHoldings"] = sync_etf_holdings_top10(
+                db,
+                eastmoney,
+                index_code,
+                etf_code,
+                index_name=index_name,
+                fetched_at=fetched_at,
+            )
+        except (RateLimited, SourceCooling):
+            raise
+        except Exception as exc:  # noqa: BLE001 - 季报持仓抓取异常不拖垮蛋卷估值画像
+            parts["etfHoldings"] = SyncOutcome(
+                "FAILED", source=SOURCE_FUND_HOLDINGS, error=str(exc)
+            )
     if not parts:
         return SyncOutcome("SKIPPED", error="该指数没有可用的估值/权重来源")
     return combine(f"INDEX_DETAIL:{index_code}", parts)
@@ -257,7 +318,9 @@ __all__ = [
     "PROFILE_COLUMNS",
     "SOURCE_CSINDEX_PROFILE",
     "SOURCE_DANJUAN_PROFILE",
+    "SOURCE_ETF_HOLDINGS_PROFILE",
     "sync_csindex_detail",
     "sync_danjuan_profile",
+    "sync_etf_holdings_top10",
     "sync_index_detail",
 ]

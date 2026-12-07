@@ -1150,3 +1150,143 @@
     grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
   }
 }
+
+/* ---------------- 行业经营截面、阈值雷达、PK 对比篮与历史回看 ---------------- */
+
+.stockpick-compare-dock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(var(--accent-rgb), 0.45);
+  background: rgba(var(--accent-rgb), 0.1);
+}
+
+.stockpick-compare-dock-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.stockpick-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stockpick-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.stockpick-radar-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.stockpick-radar-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.stockpick-radar-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.stockpick-radar-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stockpick-radar-item-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: auto;
+}
+
+.stockpick-radar-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.stockpick-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.stockpick-radar-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.stockpick-radar-table th,
+.stockpick-radar-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.stockpick-radar-table th {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.stockpick-review-wrap {
+  display: inline-block;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.stockpick-review-box {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.stockpick-review-bench {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.sp-up {
+  color: var(--up-red);
+  font-weight: 600;
+}
+
+.sp-down {
+  color: var(--down-green);
+  font-weight: 600;
+}

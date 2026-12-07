@@ -25,6 +25,8 @@ export interface QuoteView {
   pb: number | null
   dividendYield: number | null
   asOf: string | null
+  iopv?: number | null
+  premiumRatePct?: number | null
 }
 
 export interface ValuationView {

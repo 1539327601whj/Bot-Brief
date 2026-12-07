@@ -114,7 +114,7 @@ TENCENT_KLINE_URLS = (
     "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
     "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get",
 )
-PRICE_CACHE_QUERY_LIMIT = 800
+PRICE_CACHE_QUERY_LIMIT = 1600
 PRICE_INGEST_BATCH_SIZE = 250
 VALUATION_HISTORY_LIMIT = 800
 PRICE_MAX_STALENESS_DAYS = 15
@@ -493,19 +493,26 @@ def _extract_tencent_rows(body: Any, code: str) -> list[Any]:
     return rows if isinstance(rows, list) else []
 
 
-def fetch_etf_daily_prices_from_tencent(etf: dict[str, str]) -> list[dict[str, Any]]:
-    """腾讯前复权日线。**`qfq` 参数下没有复权事件的标的回的是 `day`**，见 `_extract_tencent_rows`。
+def fetch_etf_daily_prices_from_tencent(
+    etf: dict[str, str],
+    end_date: Optional[str] = None,
+    limit: int = PRICE_HISTORY_LIMIT,
+) -> list[dict[str, Any]]:
+    """腾讯前复权日线，依次尝试主域名与备用域名。
 
-    主域名被 WAF 拦时换同接口的备用域名再试一次。**这是同一个源、同一条口径**，
+    ``qfq`` 参数下没有复权事件的标的回的是 ``day``，见 ``_extract_tencent_rows``。
     不是换源：两个入口的参数和返回结构完全一致，只是域名不同。
+    支持可选 ``end_date``（``YYYY-MM-DD``）往前翻旧页补齐 5 年长历史。
     """
     symbol = etf["sina_code"]
+    end_part = str(end_date or "").strip()
+    param = f"{symbol},day,,{end_part},{limit},qfq"
     errors: list[str] = []
     for url in TENCENT_KLINE_URLS:
         try:
             resp = http_get(
                 url,
-                params={"param": f"{symbol},day,,,{PRICE_HISTORY_LIMIT},qfq"},
+                params={"param": param},
                 timeout=(5, 15),
                 headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
             )
@@ -523,6 +530,8 @@ def fetch_etf_daily_prices_from_tencent(etf: dict[str, str]) -> list[dict[str, A
                         "adjustmentType": PRICE_ADJUSTMENT_TYPE,
                     })
             prices = normalize_daily_prices(raw_items)
+            if end_part:
+                return prices
             if len(prices) < 20 or not is_fresh_date(
                 prices[-1]["date"], now_beijing().date(), PRICE_MAX_STALENESS_DAYS
             ):

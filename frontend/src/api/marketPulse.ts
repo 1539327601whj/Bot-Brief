@@ -1,0 +1,222 @@
+import api from '../utils/api'
+import type { AssetGroup } from '../pages/codeLookup/portfolio'
+
+export type PulseSignal = 'BULLISH' | 'BEARISH' | 'WAIT'
+export type NewsTier = 'L1' | 'L2' | 'L3'
+
+export interface IndexCard {
+  symbol: string
+  code: string
+  name: string
+  price: number | null
+  changeAmount: number | null
+  pctChange: number | null
+  amountYi: number | null
+  quoteTime: string | null
+}
+
+export interface GlobalBenchmarkCard {
+  symbol: string
+  name: string
+  regionTag: string
+  price: number | null
+  pctChange: number | null
+  quoteTime: string | null
+}
+
+export interface BreadthView {
+  upCount: number | null
+  downCount: number | null
+  flatCount: number | null
+  upRatioPct: number | null
+  downRatioPct: number | null
+  note: string | null
+}
+
+export interface TurnoverView {
+  totalAmountYi: number | null
+  prevAmountYi: number | null
+  changeVsPrevYi: number | null
+  changeDirection: 'EXPAND' | 'SHRINK' | 'FLAT' | 'UNKNOWN'
+  changeLabel: string | null
+  intradayEstimated: boolean
+}
+
+export interface StyleCompareView {
+  largeLabel: string
+  largePctChange: number | null
+  smallLabel: string
+  smallPctChange: number | null
+  verdictLabel: string
+}
+
+export interface PulseNewsItem {
+  id: string
+  title: string
+  content: string
+  publishedAt: string
+  source: string
+  url: string | null
+  tags: string[]
+  polarity: 'BULLISH' | 'BEARISH' | 'NEUTRAL'
+  polarityLabel: string
+  tier: NewsTier
+  tierLabel: string
+  important: boolean
+  impactNote: string
+}
+
+export interface MarketOverview {
+  indices: IndexCard[]
+  globalBenchmarks: GlobalBenchmarkCard[]
+  breadth: BreadthView
+  turnover: TurnoverView
+  netInflowYi: number | null
+  styleCompare: StyleCompareView
+  marketHeadline: string
+  spotlightNews: PulseNewsItem[]
+}
+
+export interface SignalSummary {
+  totalCount: number
+  bullishCount: number
+  bearishCount: number
+  waitCount: number
+}
+
+export interface ValuationQuadrantView {
+  quadrantCode: 'LOW_BULLISH' | 'LOW_ACCUMULATE' | 'HIGH_HARVEST' | 'HIGH_DEFEND' | 'MID_OBSERVE' | 'UNAVAILABLE'
+  quadrantLabel: string
+  valuationZone: 'LOW' | 'MID' | 'HIGH' | 'UNKNOWN'
+  peTtm: number | null
+  pePercentile: number | null
+  valuationSource: string | null
+  pricePercentile1Y: number | null
+  actionHint: string
+}
+
+export interface PremiumRiskView {
+  iopv: number | null
+  premiumRatePct: number | null
+  level: 'DANGER' | 'WARN' | 'DISCOUNT' | 'NORMAL' | 'UNKNOWN'
+  label: string
+  advice: string
+}
+
+export interface PriceVolumeVerifyView {
+  verifyCode: 'FADE_WARNING' | 'CONFIRMED_STRONG' | 'PANIC_SELLING' | 'LOW_VOLUME_HOLD' | 'NORMAL_TAPE' | 'UNAVAILABLE'
+  verifyLabel: string
+  volumeRatio: number | null
+  intradayRetainPct: number | null
+  detail: string
+}
+
+export interface SignalBucketStats {
+  signal: string
+  triggerCount: number
+  settledT1Count: number
+  t1PositiveRatePct: number | null
+  t1MedianReturnPct: number | null
+  settledT3Count: number
+  t3MedianReturnPct: number | null
+  settledT5Count: number
+  t5MedianReturnPct: number | null
+}
+
+export interface SignalTrackRecordView {
+  totalRecordedDays: number
+  bullishStats: SignalBucketStats
+  bearishStats: SignalBucketStats
+  summaryNote: string
+}
+
+export interface SentinelStatusView {
+  enabled: boolean
+  todayTriggeredCount: number
+  dailyLimit: number
+  lastAlertTime: string | null
+  lastAlertTitle: string | null
+}
+
+export interface EtfPulseCard {
+  code: string
+  symbol: string
+  name: string
+  fullName: string
+  category: 'BROAD' | 'TECH' | 'SECTOR' | 'DIVIDEND' | 'OVERSEAS_GOLD' | 'CUSTOM'
+  categoryLabel: string
+  assetGroup: AssetGroup | null
+  custom: boolean
+  qdii: boolean
+  price: number | null
+  changeAmount: number | null
+  pctChange: number | null
+  amountYi: number | null
+  scaleYi: number | null
+  signal: PulseSignal
+  signalLabel: string
+  sentimentScore: number
+  headline: string
+  rationale: string
+  catalysts: string[]
+  quadrant: ValuationQuadrantView | null
+  premiumRisk: PremiumRiskView | null
+  tapeVerify: PriceVolumeVerifyView | null
+  trackRecord: SignalTrackRecordView | null
+  news: PulseNewsItem[]
+}
+
+export interface PulseSnapshot {
+  generatedAt: string
+  marketDate: string
+  weekdayLabel: string
+  marketStatus: string
+  marketStatusLabel: string
+  analysisMode: 'AI_ENHANCED' | 'RULE_BASED'
+  fromCache: boolean
+  overview: MarketOverview
+  signalSummary: SignalSummary
+  etfs: EtfPulseCard[]
+  liveFeed: PulseNewsItem[]
+  sentinelStatus: SentinelStatusView | null
+  degradations: string[]
+  disclaimer: string
+}
+
+export interface EtfSearchCandidate {
+  instrumentCode: string
+  code: string
+  name: string | null
+  assetType: 'STOCK' | 'ETF' | 'INDEX'
+  market: string | null
+}
+
+export async function fetchMarketPulse(customCodes: string[] = []) {
+  const params = customCodes.length > 0 ? { codes: customCodes.join(',') } : undefined
+  const res = await api.get<{ code: number; message?: string; data?: PulseSnapshot }>('/market-pulse', { params })
+  return res.data
+}
+
+export async function refreshMarketPulse(customCodes: string[] = []) {
+  const res = await api.post<{ code: number; message?: string; data?: PulseSnapshot }>('/market-pulse/refresh', {
+    codes: customCodes,
+  })
+  return res.data
+}
+
+export async function archiveDailyMarketPulse() {
+  const res = await api.post<{ code: number; message?: string; data?: { saved: boolean; edition: string } }>(
+    '/market-pulse/archive',
+  )
+  return res.data
+}
+
+export async function searchEtfCandidates(query: string) {
+  const res = await api.get<{ code: number; data?: EtfSearchCandidate[] }>('/code-lookup/v2/search', {
+    params: { q: query },
+  })
+  if (res.data?.code === 200 && Array.isArray(res.data.data)) {
+    return res.data.data.filter(item => item.assetType === 'ETF' && /^(5|1)\d{5}$/.test(item.code))
+  }
+  return []
+}

@@ -94,27 +94,54 @@ public class WarehouseRepository {
         return rows.stream().findFirst();
     }
 
-    /** 返回**按日期升序**的日线；内部先倒序取最近 N 根再反转。 */
+    /** 查询该标的在 {@code md_price_daily} 已锁定的单一来源列表（与 Python {@code existing_sources} 对齐，严禁跨源混写）。 */
+    public List<String> existingPriceSources(String instrumentCode, String adjType) {
+        return jdbcTemplate.query(
+                "SELECT DISTINCT source FROM md_price_daily WHERE instrument_code = ? AND adj_type = ?",
+                (rs, rowNum) -> rs.getString("source"), instrumentCode, adjType)
+                .stream()
+                .filter(s -> s != null && !s.isBlank())
+                .toList();
+    }
+
+    /** 返回**按日期升序**的同源日线；内部先倒序取最近 N 根，锁定最新一根的单一 source 再反转，防止跨源重复日期。 */
     public List<WarehouseRows.PriceBar> latestPrices(String instrumentCode, String adjType, int limit) {
         int safeLimit = clampLimit(limit, 3000);
         List<WarehouseRows.PriceBar> rows = new ArrayList<>(jdbcTemplate.query(
                 "SELECT instrument_code, trade_date, adj_type, open_price, high_price, low_price, "
                         + "close_price, volume, amount, turnover_rate, pct_change, source, fetched_at "
                         + "FROM md_price_daily WHERE instrument_code = ? AND adj_type = ? "
-                        + "ORDER BY trade_date DESC LIMIT " + safeLimit,
+                        + "ORDER BY trade_date DESC, fetched_at DESC LIMIT " + safeLimit,
                 (rs, rowNum) -> priceBar(rs), instrumentCode, adjType));
+        if (rows.isEmpty()) {
+            return rows;
+        }
+        String lockedSource = rows.get(0).source();
+        if (lockedSource != null && !lockedSource.isBlank()) {
+            rows.removeIf(r -> r.source() != null && !lockedSource.equals(r.source()));
+        }
         Collections.reverse(rows);
         return rows;
     }
 
     public List<WarehouseRows.PriceBar> pricesBetween(String instrumentCode, String adjType,
                                                       LocalDate from, LocalDate to) {
-        return jdbcTemplate.query(
+        List<WarehouseRows.PriceBar> rows = jdbcTemplate.query(
                 "SELECT instrument_code, trade_date, adj_type, open_price, high_price, low_price, "
                         + "close_price, volume, amount, turnover_rate, pct_change, source, fetched_at "
                         + "FROM md_price_daily WHERE instrument_code = ? AND adj_type = ? "
-                        + "AND trade_date BETWEEN ? AND ? ORDER BY trade_date ASC",
+                        + "AND trade_date BETWEEN ? AND ? ORDER BY trade_date ASC, fetched_at DESC",
                 (rs, rowNum) -> priceBar(rs), instrumentCode, adjType, from, to);
+        if (rows.size() <= 1) {
+            return rows;
+        }
+        String lockedSource = rows.get(rows.size() - 1).source();
+        if (lockedSource == null || lockedSource.isBlank()) {
+            return rows;
+        }
+        return rows.stream()
+                .filter(r -> r.source() == null || lockedSource.equals(r.source()))
+                .toList();
     }
 
     /** 批量按起始日读取多只标的的前复权日线（升序），供指数池等批量场景零外呼复用长历史。 */

@@ -39,6 +39,7 @@ public final class ReportWindows {
     public static LocalTime publicDisplayTime(String edition) {
         if ("morning".equals(edition)) return LocalTime.of(8, 0);
         if ("evening".equals(edition)) return LocalTime.of(20, 0);
+        if ("market_watch_pulse".equals(edition)) return LocalTime.of(15, 30);
         if (edition != null && edition.startsWith("market_watch")) return LocalTime.of(18, 0);
         return LocalTime.of(0, 0);
     }

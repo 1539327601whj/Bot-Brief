@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { EtfResearchView } from './codeLookup/types'
+import {
+  CardQuickActions,
+  CompareDockStrip,
+  HistoryReviewTrigger,
+  ScreenerRadarPanel,
+} from './stockPick/ScreenerInsightsPanel'
 import { useAuth } from '../context/AuthContext'
 import api from '../utils/api'
 import './MarketWatch.css'
@@ -823,6 +829,7 @@ function StockCandidate({ item, rank }: { item: Selected; rank: number }) {
         <Link className="stockpick-detail-link" to={`/code-lookup?code=${encodeURIComponent(r.code)}`}>
           去代码查询查看六维深度诊断、完整历史分位与参考区间 →
         </Link>
+        <CardQuickActions code={r.code} name={r.name} assetType="STOCK" />
       </div>
     </article>
   )
@@ -962,6 +969,7 @@ function EtfPickCard({ item, rank }: { item: IndexFundItem; rank: number }) {
           <Link className="stockpick-detail-link" to={`/code-lookup?code=${encodeURIComponent(item.etfCode)}`}>
             去代码查询查看走势、参考区间与组合仓位 →
           </Link>
+          <CardQuickActions code={item.etfCode} name={item.etfName || item.indexName} assetType="ETF" />
         </div>
       )}
     </article>
@@ -1104,6 +1112,14 @@ function IndexFundCard({ item }: { item: IndexFundItem }) {
       )}
 
       <List title="说明与缺口" items={item.notes} tone="risk" />
+      {item.etfCode && (
+        <div className="stockpick-card-foot">
+          <Link className="stockpick-detail-link" to={`/code-lookup?code=${encodeURIComponent(item.etfCode)}`}>
+            去代码查询 →
+          </Link>
+          <CardQuickActions code={item.etfCode} name={item.etfName || item.indexName} assetType="ETF" />
+        </div>
+      )}
     </article>
   )
 }
@@ -1401,6 +1417,13 @@ export default function StockPick() {
         </div>
         <div className="market-watch-risk-badge">风险提示优先</div>
       </header>
+
+      <CompareDockStrip />
+
+      <ScreenerRadarPanel
+        excludedIndustries={form.excludedIndustries}
+        onExcludeIndustries={next => patch({ excludedIndustries: next })}
+      />
 
       <section className="stockpick-panel">
         <div className="stockpick-panel-row">
@@ -1968,6 +1991,7 @@ export default function StockPick() {
                       onClick={() => replay(h.id)}>
                       恢复这次结果
                     </button>
+                    <HistoryReviewTrigger historyId={h.id} />
                   </div>
                 </li>
               ))}
