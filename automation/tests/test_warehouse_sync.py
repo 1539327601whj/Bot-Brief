@@ -659,6 +659,27 @@ class TopStockFundamentalsSyncTest(unittest.TestCase):
         self.assertEqual(east.val_called, ["600519"])
         self.assertEqual(east.val_limits, [("600519", 40)])
 
+    def test_drip_feed_falls_back_to_md_instrument_when_screener_table_denied(self):
+        from warehouse.db import WarehouseDbError
+
+        class DeniedFirstFakeDb(FakeDb):
+            def __init__(self):
+                super().__init__(query_results=[[{"stock_code": "600519", "need_fin": 1, "need_val": 0}]])
+                self.calls = 0
+
+            def query_all(self, sql, params=()):
+                self.calls += 1
+                if self.calls == 1:
+                    raise WarehouseDbError("OperationalError: (1142, \"SELECT command denied for table 'screener_universe_stock'\")")
+                return super().query_all(sql, params)
+
+        db = DeniedFirstFakeDb()
+        east = self.FakeEast()
+        outcome = sync_top_stock_fundamentals(db, east, limit=5, today=date(2026, 12, 12))
+        self.assertEqual(outcome.status, "OK")
+        self.assertEqual(db.calls, 2)
+        self.assertEqual(east.fin_called, ["600519"])
+
 
 if __name__ == "__main__":
     unittest.main()

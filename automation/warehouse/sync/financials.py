@@ -14,7 +14,7 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Sequence
 
-from ..db import WarehouseDb
+from ..db import WarehouseDb, WarehouseDbError
 from ..normalize import asset_instrument_code, guess_market, now_beijing, parse_date
 from ..rate_limit import RateLimited, SourceCooling
 from ..sources.eastmoney import SOURCE_FINANCIAL, SOURCE_VALUATION, EastmoneyClient
@@ -254,32 +254,67 @@ def sync_top_stock_fundamentals(
         SOURCE_VALUATION, as_of,
         safe_limit,
     )
-    rows = db.query_all(
-        f"""
-        WITH latest_snap AS (
-            SELECT MAX(snapshot_trade_date) AS trade_date FROM screener_universe_stock
+    try:
+        rows = db.query_all(
+            f"""
+            WITH latest_snap AS (
+                SELECT MAX(snapshot_trade_date) AS trade_date FROM screener_universe_stock
+            )
+            SELECT s.stock_code,
+                   CASE WHEN NOT ({fin_exists_sql}) THEN 1 ELSE 0 END AS need_fin,
+                   CASE WHEN NOT ({val_fresh_sql}) THEN 1 ELSE 0 END AS need_val,
+                   (SELECT COUNT(*) FROM md_valuation_daily vc
+                    WHERE vc.instrument_code = CONCAT('STOCK:', s.stock_code)
+                      AND vc.source = %s) AS val_count,
+                   (SELECT MAX(vm.trade_date) FROM md_valuation_daily vm
+                    WHERE vm.instrument_code = CONCAT('STOCK:', s.stock_code)
+                      AND vm.source = %s) AS val_latest_date
+            FROM screener_universe_stock s
+            JOIN latest_snap ls ON ls.trade_date = s.snapshot_trade_date
+            WHERE s.is_etf = 0
+              AND s.stock_code REGEXP '^(00|30|60|68|43|83|87|92)[0-9]{{4}}$'
+              AND COALESCE(s.total_market_cap, s.float_market_cap, 0) > 0
+              AND COALESCE(s.stock_name, '') NOT REGEXP '^(ST|\\*ST)|退'
+              AND (NOT ({fin_exists_sql}) OR NOT ({val_fresh_sql}))
+            ORDER BY COALESCE(s.total_market_cap, s.float_market_cap, 0) DESC, s.stock_code ASC
+            LIMIT %s
+            """,
+            query_params,
         )
-        SELECT s.stock_code,
-               CASE WHEN NOT ({fin_exists_sql}) THEN 1 ELSE 0 END AS need_fin,
-               CASE WHEN NOT ({val_fresh_sql}) THEN 1 ELSE 0 END AS need_val,
-               (SELECT COUNT(*) FROM md_valuation_daily vc
-                WHERE vc.instrument_code = CONCAT('STOCK:', s.stock_code)
-                  AND vc.source = %s) AS val_count,
-               (SELECT MAX(vm.trade_date) FROM md_valuation_daily vm
-                WHERE vm.instrument_code = CONCAT('STOCK:', s.stock_code)
-                  AND vm.source = %s) AS val_latest_date
-        FROM screener_universe_stock s
-        JOIN latest_snap ls ON ls.trade_date = s.snapshot_trade_date
-        WHERE s.is_etf = 0
-          AND s.stock_code REGEXP '^(00|30|60|68|43|83|87|92)[0-9]{{4}}$'
-          AND COALESCE(s.total_market_cap, s.float_market_cap, 0) > 0
-          AND COALESCE(s.stock_name, '') NOT REGEXP '^(ST|\\*ST)|退'
-          AND (NOT ({fin_exists_sql}) OR NOT ({val_fresh_sql}))
-        ORDER BY COALESCE(s.total_market_cap, s.float_market_cap, 0) DESC, s.stock_code ASC
-        LIMIT %s
-        """,
-        query_params,
-    )
+    except WarehouseDbError as exc:
+        err_msg = str(exc).lower()
+        if "1142" not in err_msg and "denied" not in err_msg and "doesn't exist" not in err_msg:
+            raise
+        logger.warning(
+            "无权读取 screener_universe_stock，降级为按 md_instrument 滴灌补齐（如需按市值降序优先，"
+            "请以管理员身份执行 GRANT SELECT ON ai_daily.screener_universe_stock TO 'warehouse'@'%%'）: %s",
+            exc,
+        )
+        rows = db.query_all(
+            f"""
+            SELECT s.stock_code,
+                   CASE WHEN NOT ({fin_exists_sql}) THEN 1 ELSE 0 END AS need_fin,
+                   CASE WHEN NOT ({val_fresh_sql}) THEN 1 ELSE 0 END AS need_val,
+                   (SELECT COUNT(*) FROM md_valuation_daily vc
+                    WHERE vc.instrument_code = CONCAT('STOCK:', s.stock_code)
+                      AND vc.source = %s) AS val_count,
+                   (SELECT MAX(vm.trade_date) FROM md_valuation_daily vm
+                    WHERE vm.instrument_code = CONCAT('STOCK:', s.stock_code)
+                      AND vm.source = %s) AS val_latest_date
+            FROM (
+                SELECT raw_code AS stock_code, name AS stock_name, updated_at
+                FROM md_instrument
+                WHERE asset_type = 'STOCK'
+                  AND status = 'ACTIVE'
+                  AND raw_code REGEXP '^(00|30|60|68|43|83|87|92)[0-9]{{4}}$'
+                  AND COALESCE(name, '') NOT REGEXP '^(ST|\\*ST)|退'
+            ) s
+            WHERE (NOT ({fin_exists_sql}) OR NOT ({val_fresh_sql}))
+            ORDER BY s.updated_at DESC, s.stock_code ASC
+            LIMIT %s
+            """,
+            query_params,
+        )
     if not rows:
         return SyncOutcome("EMPTY", detail={"reason": "暂无待补齐的高市值候选个股财报/估值历史"})
 

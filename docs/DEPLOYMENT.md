@@ -71,6 +71,8 @@ GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_analysis_cache` TO 'warehouse'@'%
 GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_sync_job` TO 'warehouse'@'%';
 GRANT SELECT, INSERT, UPDATE ON `ai_daily`.`md_source_state` TO 'warehouse'@'%';
 GRANT SELECT ON `ai_daily`.`market_valuation_history` TO 'warehouse'@'%';
+-- 可选（推荐）：允许每日高市值个股财报滴灌按总市值降序选股；未授时自动降级读取 md_instrument
+GRANT SELECT ON `ai_daily`.`screener_universe_stock` TO 'warehouse'@'%';
 FLUSH PRIVILEGES;
 ```
 
