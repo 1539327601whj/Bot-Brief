@@ -3,6 +3,8 @@ package com.ai.daily.backtest;
 import com.ai.daily.backtest.StrategyBacktestDTO.AiGenerateRequest;
 import com.ai.daily.backtest.StrategyBacktestDTO.AiGenerateResponse;
 import com.ai.daily.backtest.StrategyBacktestDTO.BootstrapView;
+import com.ai.daily.backtest.StrategyBacktestDTO.PaperTradingStateView;
+import com.ai.daily.backtest.StrategyBacktestDTO.PortfolioEtfItem;
 import com.ai.daily.backtest.StrategyBacktestDTO.RunBacktestRequest;
 import com.ai.daily.backtest.StrategyBacktestDTO.RunDetail;
 import com.ai.daily.backtest.StrategyBacktestDTO.RunSummary;
@@ -20,6 +22,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -46,6 +49,7 @@ import java.util.Map;
 public class StrategyBacktestController {
 
     private final StrategyBacktestService backtestService;
+    private final PaperTradingService paperTradingService;
 
     @GetMapping("/bootstrap")
     public Result<BootstrapView> bootstrap() {
@@ -183,6 +187,50 @@ public class StrategyBacktestController {
         } catch (RuntimeException e) {
             log.error("AI 生成回测策略代码异常", e);
             return Result.error(500, "AI 生成策略代码失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/portfolio-etfs")
+    public Result<List<PortfolioEtfItem>> listPortfolioEtfs() {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "无权访问持仓 ETF 列表");
+        }
+        if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
+            return Result.ok(List.of());
+        }
+        return Result.ok(paperTradingService.listUserPortfolioEtfs(SecurityUtils.requireUserId()));
+    }
+
+    @PutMapping("/strategies/{id}/paper-toggle")
+    public Result<StrategyDetail> togglePaperTrading(
+            @PathVariable("id") Long id,
+            @RequestParam("enabled") boolean enabled) {
+        if (!SecurityUtils.isAdmin()) {
+            return Result.error(403, "仅管理员可切换策略模拟盘自动跟踪开关");
+        }
+        try {
+            return Result.ok(paperTradingService.togglePaperTrading(SecurityUtils.requireUserId(), id, enabled));
+        } catch (IllegalArgumentException e) {
+            return Result.error(404, e.getMessage());
+        }
+    }
+
+    @PostMapping("/strategies/{id}/paper-run")
+    public Result<PaperTradingStateView> runPaperCheck(
+            @PathVariable("id") Long id,
+            @RequestParam(value = "push", defaultValue = "false") boolean push) {
+        if (!SecurityUtils.isAdmin()) {
+            return Result.error(403, "仅管理员可触发策略模拟盘信号核算");
+        }
+        try {
+            return Result.ok(paperTradingService.runPaperCheck(SecurityUtils.requireUserId(), id, push));
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            return Result.error(429, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return Result.error(404, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("运行模拟盘信号核算失败 id={}", id, e);
+            return Result.error(500, "运行模拟盘信号核算失败：" + e.getMessage());
         }
     }
 }

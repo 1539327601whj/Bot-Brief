@@ -161,7 +161,7 @@ class StrategyBacktestServiceAndControllerTest {
                     FeeConfig.defaults(), demo ? DemoBacktestFixtures.buildSampleRun(null) : null);
         });
 
-        StrategyBacktestController controller = new StrategyBacktestController(service);
+        StrategyBacktestController controller = new StrategyBacktestController(service, mock(PaperTradingService.class));
 
         // 1. 普通非管理员账号完全不可访问投研回测实验室
         setPrincipal(10L, "USER", User.ACCOUNT_NORMAL);
@@ -182,6 +182,8 @@ class StrategyBacktestServiceAndControllerTest {
         assertThat(controller.saveStrategy(mock(SaveStrategyRequest.class)).getCode()).isEqualTo(403);
         assertThat(controller.deleteStrategy(1L).getCode()).isEqualTo(403);
         assertThat(controller.aiGenerate(new AiGenerateRequest("test", null, null)).getCode()).isEqualTo(403);
+        assertThat(controller.togglePaperTrading(1L, true).getCode()).isEqualTo(403);
+        assertThat(controller.runPaperCheck(1L, false).getCode()).isEqualTo(403);
         verify(service, never()).runBacktest(anyLong(), any());
         verify(service, never()).validateCode(anyString());
 

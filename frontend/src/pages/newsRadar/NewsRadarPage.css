@@ -1629,3 +1629,60 @@
   font-size: 13px;
   color: var(--text);
 }
+
+/* 全市场 A 股个股搜索匹配区 & 新闻 T+1 / T+3 事后真实兑现徽章（ADR-029） */
+.nr-stock-results-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.nr-etf-chip.is-stock {
+  border-color: rgba(var(--accent-rgb), 0.36);
+  background: rgba(var(--accent-rgb), 0.08);
+}
+
+.nr-etf-chip.is-stock.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.nr-track-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: rgba(var(--surface-2-rgb), 0.85);
+  color: var(--text-muted);
+}
+
+.nr-track-val.is-up {
+  color: var(--up-red);
+  font-weight: 700;
+}
+
+.nr-track-val.is-down {
+  color: var(--down-green);
+  font-weight: 700;
+}
+
+.nr-modal-track-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: rgba(var(--surface-2-rgb), 0.72);
+  font-size: 12.5px;
+  color: var(--text-body-2);
+}

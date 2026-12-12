@@ -104,6 +104,8 @@ public final class StrategyBacktestDTO {
             boolean paperTradingEnabled,
             Long latestRunId,
             Map<String, Object> latestMetrics,
+            String lastSignalDate,
+            Map<String, Object> paperState,
             String updatedAt
     ) {}
 
@@ -121,8 +123,54 @@ public final class StrategyBacktestDTO {
             boolean paperTradingEnabled,
             Long latestRunId,
             Map<String, Object> latestMetrics,
+            String lastSignalDate,
+            Map<String, Object> paperState,
             String createdAt,
             String updatedAt
+    ) {}
+
+    public record PortfolioEtfItem(
+            String code,
+            String name,
+            String assetGroup,
+            long shares,
+            double weightPct
+    ) {}
+
+    public record PaperPositionItem(
+            String code,
+            String name,
+            double weightPct,
+            long shares,
+            double marketValue,
+            double unrealizedPnlPct
+    ) {}
+
+    public record PaperSignalAction(
+            String code,
+            String name,
+            String action,
+            String targetInfo,
+            String reason,
+            String signalDate
+    ) {}
+
+    public record PaperTradingStateView(
+            Long strategyId,
+            String strategyName,
+            boolean enabled,
+            String lastSignalDate,
+            String runAt,
+            double nav,
+            double periodReturnPct,
+            double maxDrawdownPct,
+            boolean hasActionSignal,
+            String signalHeadline,
+            List<PaperPositionItem> targetPositions,
+            List<PaperSignalAction> recentSignals,
+            boolean pushed,
+            int pushedChannels,
+            String errorMessage
     ) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)

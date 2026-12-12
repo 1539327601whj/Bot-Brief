@@ -44,6 +44,9 @@ public class BacktestRepository {
             Long latestRunId,
             String latestMetricsJson,
             boolean paperTradingEnabled,
+            String pushChannelIdsJson,
+            String paperStateJson,
+            LocalDate lastSignalDate,
             LocalDateTime createdAt,
             LocalDateTime updatedAt
     ) {}
@@ -141,7 +144,8 @@ public class BacktestRepository {
         return jdbcTemplate.query("""
                 SELECT id, user_id, name, description, strategy_type, '' AS code_content, code_sha256,
                        symbols_json, benchmark_code, params_json, fee_config_json, status,
-                       latest_run_id, latest_metrics_json, paper_trading_enabled, created_at, updated_at
+                       latest_run_id, latest_metrics_json, paper_trading_enabled,
+                       push_channel_ids_json, paper_state_json, last_signal_date, created_at, updated_at
                 FROM quant_strategy
                 WHERE user_id = ?
                 ORDER BY updated_at DESC, id DESC
@@ -152,11 +156,46 @@ public class BacktestRepository {
         List<StrategyRow> rows = jdbcTemplate.query("""
                 SELECT id, user_id, name, description, strategy_type, code_content, code_sha256,
                        symbols_json, benchmark_code, params_json, fee_config_json, status,
-                       latest_run_id, latest_metrics_json, paper_trading_enabled, created_at, updated_at
+                       latest_run_id, latest_metrics_json, paper_trading_enabled,
+                       push_channel_ids_json, paper_state_json, last_signal_date, created_at, updated_at
                 FROM quant_strategy
                 WHERE id = ? AND user_id = ?
                 """, (rs, rowNum) -> mapStrategy(rs), id, userId);
         return rows.stream().findFirst();
+    }
+
+    public List<StrategyRow> findPaperEnabledStrategies() {
+        return jdbcTemplate.query("""
+                SELECT id, user_id, name, description, strategy_type, code_content, code_sha256,
+                       symbols_json, benchmark_code, params_json, fee_config_json, status,
+                       latest_run_id, latest_metrics_json, paper_trading_enabled,
+                       push_channel_ids_json, paper_state_json, last_signal_date, created_at, updated_at
+                FROM quant_strategy
+                WHERE paper_trading_enabled = 1
+                ORDER BY id ASC
+                """, (rs, rowNum) -> mapStrategy(rs));
+    }
+
+    public int updatePaperTradingToggle(Long id, Long userId, boolean enabled) {
+        return jdbcTemplate.update("""
+                UPDATE quant_strategy
+                SET paper_trading_enabled = ?,
+                    status = CASE WHEN ? = 1 THEN 'PAPER_ACTIVE' ELSE 'VERIFIED' END
+                WHERE id = ? AND user_id = ?
+                """, enabled ? 1 : 0, enabled ? 1 : 0, id, userId);
+    }
+
+    public int updatePaperState(Long id, Long userId, LocalDate lastSignalDate, String paperStateJson) {
+        return jdbcTemplate.update("""
+                UPDATE quant_strategy
+                SET last_signal_date = ?,
+                    paper_state_json = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                lastSignalDate == null ? null : Date.valueOf(lastSignalDate),
+                paperStateJson,
+                id,
+                userId);
     }
 
     public int deleteStrategyByIdAndUser(Long id, Long userId) {
@@ -254,6 +293,7 @@ public class BacktestRepository {
     private static StrategyRow mapStrategy(ResultSet rs) throws SQLException {
         long latestId = rs.getLong("latest_run_id");
         Long latestRunId = rs.wasNull() ? null : latestId;
+        Date lastSigDate = rs.getDate("last_signal_date");
         Timestamp createdTs = rs.getTimestamp("created_at");
         Timestamp updatedTs = rs.getTimestamp("updated_at");
         return new StrategyRow(
@@ -272,6 +312,9 @@ public class BacktestRepository {
                 latestRunId,
                 rs.getString("latest_metrics_json"),
                 rs.getInt("paper_trading_enabled") != 0,
+                rs.getString("push_channel_ids_json"),
+                rs.getString("paper_state_json"),
+                lastSigDate == null ? null : lastSigDate.toLocalDate(),
                 createdTs == null ? null : createdTs.toLocalDateTime(),
                 updatedTs == null ? null : updatedTs.toLocalDateTime()
         );

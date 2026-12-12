@@ -212,4 +212,11 @@ public final class NewsRadarDTO {
             int holdingHitCount,
             String note
     ) {}
+
+    /** L1/L2 新闻事后 T+1 / T+3 真实涨跌幅回填结果（ADR-029）。 */
+    public record TrackBackfillResponse(
+            int scannedCount,
+            int updatedCount,
+            String message
+    ) {}
 }

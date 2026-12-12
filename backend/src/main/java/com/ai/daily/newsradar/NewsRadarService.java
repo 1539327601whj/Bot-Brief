@@ -23,6 +23,8 @@ import com.ai.daily.portfolio.PortfolioRepository;
 import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
 import com.ai.daily.service.AiClientService;
 import com.ai.daily.service.AiClientService.AiMessage;
+import com.ai.daily.warehouse.WarehouseRepository;
+import com.ai.daily.warehouse.WarehouseRows;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -76,6 +78,8 @@ public class NewsRadarService {
     private final NewsRadarBreakingAlertService breakingAlertService;
     @Nullable
     private final MacroCalendarService macroCalendarService;
+    @Nullable
+    private final WarehouseRepository warehouseRepository;
     private final Clock clock;
     private final boolean schedulerEnabled;
     private final int aiTimeoutMs;
@@ -98,10 +102,11 @@ public class NewsRadarService {
             @Nullable NewsRadarAiRefiner aiRefiner,
             @Nullable NewsRadarBreakingAlertService breakingAlertService,
             @Nullable MacroCalendarService macroCalendarService,
+            @Nullable WarehouseRepository warehouseRepository,
             @Value("${news.radar.scheduler-enabled:true}") boolean schedulerEnabled,
             @Value("${news.radar.ai-timeout-ms:20000}") int aiTimeoutMs) {
         this(crawlerClient, repository, portfolioRepository, aiClientService,
-                aiRefiner, breakingAlertService, macroCalendarService,
+                aiRefiner, breakingAlertService, macroCalendarService, warehouseRepository,
                 Clock.system(SHANGHAI), schedulerEnabled, aiTimeoutMs);
     }
 
@@ -116,6 +121,23 @@ public class NewsRadarService {
             Clock clock,
             boolean schedulerEnabled,
             int aiTimeoutMs) {
+        this(crawlerClient, repository, portfolioRepository, aiClientService,
+                aiRefiner, breakingAlertService, macroCalendarService, null,
+                clock, schedulerEnabled, aiTimeoutMs);
+    }
+
+    NewsRadarService(
+            NewsRadarCrawlerClient crawlerClient,
+            NewsRadarRepository repository,
+            PortfolioRepository portfolioRepository,
+            AiClientService aiClientService,
+            @Nullable NewsRadarAiRefiner aiRefiner,
+            @Nullable NewsRadarBreakingAlertService breakingAlertService,
+            @Nullable MacroCalendarService macroCalendarService,
+            @Nullable WarehouseRepository warehouseRepository,
+            Clock clock,
+            boolean schedulerEnabled,
+            int aiTimeoutMs) {
         this.crawlerClient = crawlerClient;
         this.repository = repository;
         this.portfolioRepository = portfolioRepository;
@@ -123,6 +145,7 @@ public class NewsRadarService {
         this.aiRefiner = aiRefiner;
         this.breakingAlertService = breakingAlertService;
         this.macroCalendarService = macroCalendarService;
+        this.warehouseRepository = warehouseRepository;
         this.clock = clock;
         this.schedulerEnabled = schedulerEnabled;
         this.aiTimeoutMs = Math.max(4000, aiTimeoutMs);
@@ -191,11 +214,18 @@ public class NewsRadarService {
             List<SourceFetchBatch> batches = new ArrayList<>(crawlerClient.fetchAllSources(deepPages));
             String focusLabel = null;
             if (focusTargetCode != null && !focusTargetCode.isBlank()) {
-                TargetSpec spec = NewsRadarRuleEngine.findTarget(focusTargetCode.trim());
+                String cleanFocus = focusTargetCode.trim();
+                TargetSpec spec = NewsRadarRuleEngine.findTarget(cleanFocus);
+                String resolvedName = null;
+                if (spec == null && warehouseRepository != null) {
+                    resolvedName = resolveInstrumentName(cleanFocus);
+                }
                 String keyword = spec != null && !spec.directKeywords().isEmpty()
                         ? spec.directKeywords().get(0)
-                        : focusTargetCode.trim();
-                focusLabel = spec != null ? (spec.name() + "（" + spec.code() + "）") : focusTargetCode.trim();
+                        : (resolvedName != null ? resolvedName : cleanFocus);
+                focusLabel = spec != null
+                        ? (spec.name() + "（" + spec.code() + "）")
+                        : (resolvedName != null ? (resolvedName + "（" + cleanFocus + "）") : cleanFocus);
                 batches.add(crawlerClient.fetchTargetedEastMoney(keyword, 15));
             }
 
@@ -261,6 +291,36 @@ public class NewsRadarService {
             return new AiRefineResponse(0, 0, 0, "AI 精标服务未启用");
         }
         return aiRefiner.refinePendingBatch(batchSize);
+    }
+
+    /** 检索本地 5,000+ 全市场 A 股与 ETF 标的库，支持在实时资讯里聚焦任意一只 A 股个股（ADR-029）。 */
+    public List<TargetCatalogItem> searchStocks(Long userId, boolean demoReadOnly, String query, int limit) {
+        if (warehouseRepository == null || query == null || query.isBlank()) {
+            return List.of();
+        }
+        Map<String, String> userHoldings = loadUserHoldingsMap(userId, demoReadOnly);
+        int safeLim = Math.max(1, Math.min(20, limit));
+        List<WarehouseRows.Instrument> found = warehouseRepository.searchInstruments(query.trim(), safeLim);
+        List<TargetCatalogItem> out = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (WarehouseRows.Instrument inst : found) {
+            if (inst == null || inst.rawCode() == null || inst.rawCode().isBlank()) continue;
+            if (!"STOCK".equalsIgnoreCase(inst.assetType()) && !"ETF".equalsIgnoreCase(inst.assetType())) continue;
+            String code = inst.rawCode().trim();
+            if (!seen.add(code)) continue;
+            String name = inst.name() != null && !inst.name().isBlank() ? inst.name().trim() : code;
+            boolean inPortfolio = userHoldings.containsKey(code);
+            String groupKey = "STOCK".equalsIgnoreCase(inst.assetType()) ? "stock" : "etf";
+            String groupLabel = "STOCK".equalsIgnoreCase(inst.assetType())
+                    ? (inst.industry() != null && !inst.industry().isBlank() ? inst.industry() : "A股个股")
+                    : "场内ETF";
+            String canon = NewsRadarRuleEngine.canonicalTargetCode(code, name);
+            out.add(new TargetCatalogItem(
+                    code, name, groupKey, groupLabel,
+                    inPortfolio, inPortfolio ? userHoldings.get(code) : null,
+                    "STOCK".equalsIgnoreCase(inst.assetType()) ? code : canon));
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------
@@ -479,6 +539,10 @@ public class NewsRadarService {
                     if (holdingName != null && holdingName.length() >= 2) {
                         selectedRawKeywords.add(holdingName);
                     }
+                    String instName = resolveInstrumentName(t);
+                    if (instName != null && instName.length() >= 2) {
+                        selectedRawKeywords.add(instName);
+                    }
                 }
             }
         }
@@ -617,7 +681,22 @@ public class NewsRadarService {
         }
     }
 
-    private static String buildScopeLabel(LocalDate exactDate, AiSummaryRequest r) {
+    private String resolveInstrumentName(String rawCode) {
+        if (warehouseRepository == null || rawCode == null || !rawCode.matches("\\d{6}")) {
+            return null;
+        }
+        try {
+            return warehouseRepository.findInstrumentByRaw("STOCK", rawCode)
+                    .or(() -> warehouseRepository.findInstrumentByRaw("ETF", rawCode))
+                    .map(WarehouseRows.Instrument::name)
+                    .filter(n -> n != null && !n.isBlank())
+                    .orElse(null);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String buildScopeLabel(LocalDate exactDate, AiSummaryRequest r) {
         List<String> parts = new ArrayList<>();
         if (exactDate != null) {
             parts.add(exactDate.toString());
@@ -634,7 +713,9 @@ public class NewsRadarService {
         if (r.targets() != null && !r.targets().isEmpty()) {
             List<String> names = r.targets().stream().map(c -> {
                 TargetSpec s = NewsRadarRuleEngine.findTarget(c);
-                return s != null ? s.name() : c;
+                if (s != null) return s.name();
+                String resolved = resolveInstrumentName(c);
+                return resolved != null ? (resolved + "(" + c + ")") : c;
             }).toList();
             parts.add(String.join(" + ", names));
         }

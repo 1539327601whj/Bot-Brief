@@ -41,7 +41,8 @@ class StockScreenerControllerTest {
         historyService = mock(ScreenerHistoryService.class);
         marketCallMetrics = new MarketCallMetrics();
         screenerCache = new ScreenerCache(15, 20, 60, 10);
-        controller = new StockScreenerController(service, historyService, marketCallMetrics, screenerCache);
+        controller = new StockScreenerController(
+                service, historyService, marketCallMetrics, screenerCache, mock(ScreenerAiCompareService.class));
     }
 
     /** 真的 DTO，不是 mock：写历史失败那条路要在它上面挂降级说明。 */

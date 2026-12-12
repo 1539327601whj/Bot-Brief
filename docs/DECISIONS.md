@@ -363,3 +363,43 @@
   5. **侧边栏独立入口与前端体验**：在 `App.tsx`「投研与行情」分组中于「我的持仓」与「策略回测」之间新增 `/news-radar`（「实时资讯」），配套 `IconNewsRadar`、`api/newsRadar.ts`、`NewsRadarPage.tsx` 与 `NewsRadarPage.css`（100% 复用 `index.css` 语义 Token，0 硬编码色值），支持 60s 自动无感刷新与全量详情/传导理由弹窗。
 - 取舍：为防止外部媒体站点反爬，仅选用无需登录/无滑块的稳定公开 JSON 快讯接口并按独立冷却桶限流；历史跨天筛选依赖系统入库沉淀（首启及手动点击自动多页补抓近期底库，单选特定 ETF 时支持按需定向深挖）。
 - 回退：配置 `news.radar.scheduler-enabled=false` 即可关闭定时后台抓取，新表与路由独立解耦，不影响既有任何行情与持仓模块。
+
+## ADR-027 跨模块多源实时资讯打通、L1 DeepSeek 异步精标、节假日门禁与未来 7 天重磅财经日历
+
+- 日期：2026-12-12
+- 状态：已采纳
+- 背景：系统此前已建成 `market_news_item` 三源 7×24 实时资讯库，但「我的持仓三时段研判」「代码查询」「AI 对话」仍各自读零散单源或缺失近 7 天消息上下文；L1 重磅快讯纯规则打标在复杂语境下容易误判；定时任务未拦截中国 A 股法定节假日；且缺乏「事前预告」的未来 7 天重磅财经日程。
+- 决策：
+  1. **增量扩展表字段与自动补列**：新增 `V21__news_radar_ai_and_calendar.sql`（同步 `init.sql`），更新 `NewsRadarSchemaRepair` / `NewsRadarSchemaRepairRunner` 幂等为 `market_news_item` 补齐 `ai_refined`、`ai_note`、`stock_codes`、`lead_etf_code`、`t1_return_pct`、`t3_return_pct` 六列。
+  2. **跨模块零外呼统一接入多源库**：`PortfolioBriefingService`（盘前拉取完整隔夜 15:00 至早盘三源重磅、午间拉上午增量）、`ChatMarketFactsRetriever`（对提及标的自动注入近 7 天多源新闻）、`LivePulseStrip.tsx`（在 `/code-lookup` 同时支持 ETF 与 A 股透出近 7 天热点并一键直达 `/news-radar?target=CODE`）统一消费 `market_news_item`。
+  3. **DeepSeek L1 重磅异步精标**：新增 `NewsRadarAiRefiner`（每次最多 6 条、每日限额 40 条、严格违规词拦截），入库后异步或通过 `POST /api/news-radar/ai-refine` 手动触发，精准校正方向、传导逻辑与有效时长，前端打上 `✦ AI 精标` 徽章并展示传导精解。
+  4. **中国 A 股法定节假日门禁 + 持仓 L1 突发即时直推**：新增 `ChinaTradingCalendar`（覆盖 2025–2027 法定节假日与周末门禁）接入 `PortfolioMonitorScheduler` 与 `MarketPulseService`；新增 `NewsRadarBreakingAlertService`（L1 + 非中性 + 多源印证≥2 或分值≥82 + 2 小时内 + 命中用户持仓 + 单用户每日上限 3 条防重）。
+  5. **未来 7 天重磅宏观财经日历**：新增 `MacroCalendarService`（对接华尔街见闻公开宏观日程接口，30 分钟缓存，自动映射受影响 ETF 与用户持仓）及 `GET /api/news-radar/calendar`，同步呈现于 `/news-radar` 顶部与盘前早报 48 小时预警。
+- 取舍：AI 精标严控每日 40 条高权重 L1/标红配额，确保 API 成本极低且不拖慢常规快讯 0 延迟入库。
+- 回退：可通过 `news.radar.ai-refine-enabled=false`、`news.radar.breaking-push-enabled=false` 独立关闭精标与突发直推。
+
+## ADR-028 实盘持仓复盘与风控深度升级（净值曲线对比沪深300、自动 diff 记账、条件预警与调仓沙盘推演）
+
+- 日期：2026-12-12
+- 状态：已采纳
+- 背景：个人持仓此前仅展示静态当前盈亏快照，无法回溯每日净值走势与是否跑赢大盘，每次重新同步同花顺也缺少自动交易流水记录，且缺乏单标的价格/估值条件闹钟与调仓前的风控相关性试算工具。
+- 决策：
+  1. **三张复盘与风控新表 + 自动补建**：新增 `V22__portfolio_analytics_and_alerts.sql`（同步 `init.sql`）并扩展 `PortfolioSchemaRepair` / `PortfolioSchemaRepairRunner` 幂等补建 `user_portfolio_daily_snapshot`（每日收盘账户净值快照）、`user_portfolio_trade_log`（同花顺同步/编辑自动 diff 交易流水）与 `user_portfolio_price_alert`（单标的条件预警闹钟），持仓云端表体系扩至 7 张。
+  2. **每日净值曲线 vs 沪深300 & 盈亏归因**：交易日 15:20 自动拍下收盘净值快照，零外呼对比本地 `510300`（沪深 300ETF）同区间收益率与动态最大回撤，并计算单只持仓盈亏贡献排行。
+  3. **同花顺同步自动记账与单标的条件预警**：在 `PortfolioService`（导入确认/新增修改/删除）中自动与旧持仓比对记录 `BUY_NEW` / `ADD` / `REDUCE` / `SELL_ALL` 及成本变化；支持设定价格上下穿、PE 历史分位低估、ETF 溢价超限四类条件预警，并在交易日盘中巡检自动推送（同日同规则防重）。
+  4. **调仓沙盘推演（What-If）**：新增 `POST /api/portfolio/what-if`，零外呼基于本地 60 日前复权日线即时对比「调仓前 vs 调仓后」的组合健康分、攻守风格权重与高相关性持仓对变化。
+  5. **前端复盘分析中心**：新增 `PortfolioAnalyticsSection.tsx`（四 Tab 嵌入 `/portfolio`，使用主题自适应 `<EChart>` 与 100% 语义 Token 样式）。
+- 取舍：净值曲线随每日收盘快照自然累积，首日即可看到当日基准与完整归因，持续使用越久曲线越具参考价值。
+- 回退：新增三张表与接口完全向后兼容，停用定时任务即可关闭快照与预警推送。
+
+## ADR-029 量化与选股深度闭环（策略回测二期模拟盘、任意 A 股资讯与 T+N 兑现验证、低估精选 AI 横向排雷）
+
+- 日期：2026-12-12
+- 状态：已采纳
+- 背景：为完整闭环「选股 → 看资讯 → 管实盘 → 跑回测 → 每日收信号」投研工作流，需要落地策略回测实验室二期预留的模拟盘自动跟踪与持仓一键导入、把实时资讯从 30 只主流 ETF 扩展至 5,000+ 任意 A 股个股并自动事后验证 L1/L2 新闻的 T+1/T+3 真实涨跌幅，同时在低估精选页支持一键横向排雷对比前 8 只候选。
+- 决策：
+  1. **策略回测二期模拟盘自动跟踪 + 实盘持仓一键导入**：复用 `quant_strategy` 已预留字段（`paper_trading_enabled`、`paper_state_json`、`last_signal_date`），新增 `PaperTradingService` 与 `/portfolio-etfs`、`/strategies/{id}/paper-toggle`、`/strategies/{id}/paper-run` 三个端点；每个交易日 15:25（经法定节假日门禁）复用无凭据 Python 沙箱自动核算最新调仓信号与目标权重变动，触发调仓即经 `PushDispatcher` 推送；`/strategy-lab` 标的池支持「一键导入我的实盘持仓 ETF」。
+  2. **任意 A 股个股实时资讯 + L1/L2 新闻 T+1/T+3 事后兑现回填**：`NewsRadarService` 注入本地 `WarehouseRepository` 开放 `GET /api/news-radar/search-stocks`（支持检索 5,000+ 本地 A 股并按 `stock_codes` + 名称严格聚焦）；新增 `NewsRadarTrackBackfillService` 与 `POST /api/news-radar/backfill-tracks`，每个交易日 15:30 零外呼利用本地同源前复权日线回填 L1/L2 新闻发布后的 T+1 / T+3 真实涨跌幅（区分盘中与盘后基准收盘价），在卡片、时间线与详情弹窗显式展示。
+  3. **低估精选一键 DeepSeek 前 8 只横向排雷对比**：新增 `ScreenerAiCompareService` 与 `POST /api/stock-screener/ai-compare`，零外呼融合多期财报质量指标（3年 CAGR、OCF/净利、商誉/应收占比、估值分位）与本地 `market_news_item` 近 7 日多源新闻，在 `/stock-pick` 一键输出结构化横向对比矩阵 + DeepSeek 深度排雷报告（Demo/异常自动降级纯规则版，全量零违规词）。
+- 取舍：模拟盘核算复用只读沙箱通道，不向 `quant_backtest_run` 写入每日噪音行；新闻事后验证严守本地同源前复权日线，不触发额外外部行情请求。
+- 回退：通过 `strategy.paper-trading.scheduler-enabled=false` 与 `news.radar.track-backfill-enabled=false` 可独立关闭新增定时任务。

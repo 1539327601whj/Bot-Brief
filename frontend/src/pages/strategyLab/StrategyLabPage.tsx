@@ -4,19 +4,23 @@ import { Link } from 'react-router-dom'
 import {
   deleteSavedStrategyApi,
   fetchBacktestBootstrap,
+  fetchPortfolioEtfs,
   generateStrategyWithAi,
   getBacktestRun,
   getSavedStrategy,
   listBacktestRuns,
   listSavedStrategies,
+  runPaperTradingNowApi,
   runStrategyBacktest,
   saveStrategyApi,
   searchEtfCandidates,
+  togglePaperTradingApi,
   validateStrategyCode,
   type BacktestRunDetail,
   type BacktestRunSummary,
   type EtfSearchCandidate,
   type FeeConfig,
+  type PaperTradingStateView,
   type RecommendedEtfOption,
   type SavedStrategySummary,
   type StrategyTemplateItem,
@@ -118,10 +122,16 @@ export default function StrategyLabPage() {
   const [aiGenerating, setAiGenerating] = useState(false)
   const [aiExplanation, setAiExplanation] = useState('')
 
-  // ETF 搜索
+  // ETF 搜索与实盘持仓导入
   const [etfQuery, setEtfQuery] = useState('')
   const [etfCandidates, setEtfCandidates] = useState<EtfSearchCandidate[]>([])
   const [searchingEtf, setSearchingEtf] = useState(false)
+  const [importingPortfolio, setImportingPortfolio] = useState(false)
+  const [portfolioNameMap, setPortfolioNameMap] = useState<Record<string, string>>({})
+
+  // 二期模拟盘跟踪交互状态
+  const [paperBusyId, setPaperBusyId] = useState<number | null>(null)
+  const [paperResultOverride, setPaperResultOverride] = useState<Record<number, PaperTradingStateView>>({})
 
   // 报告区 Tab 状态
   const [chartTab, setChartTab] = useState<'equity' | 'trades_on_price' | 'yearly'>('equity')
@@ -138,13 +148,16 @@ export default function StrategyLabPage() {
     for (const item of recommendedEtfs) {
       m.set(item.code, item.name)
     }
+    for (const [k, v] of Object.entries(portfolioNameMap)) {
+      if (v) m.set(k, v)
+    }
     if (currentRun?.report?.symbolSeries) {
       for (const [k, v] of Object.entries(currentRun.report.symbolSeries)) {
         if (v?.name) m.set(k, v.name)
       }
     }
     return m
-  }, [recommendedEtfs, currentRun])
+  }, [recommendedEtfs, portfolioNameMap, currentRun])
 
   const syncParamsState = useCallback((nextParams: Record<string, unknown>) => {
     setParamsObj(nextParams)
@@ -622,6 +635,92 @@ export default function StrategyLabPage() {
     setSymbols(prev => prev.filter(c => c !== target))
   }
 
+  const handleImportPortfolioEtfs = async () => {
+    if (demoReadOnly) return
+    setImportingPortfolio(true)
+    try {
+      const res = await fetchPortfolioEtfs()
+      if (res.code !== 200 || !Array.isArray(res.data)) {
+        setBanner({ kind: 'error', text: res.message || '读取实盘持仓 ETF 失败' })
+        return
+      }
+      if (res.data.length === 0) {
+        setBanner({
+          kind: 'warn',
+          text: '当前「我的持仓」中尚未同步沪深场内 ETF（请先前往「我的持仓」导入同花顺/银河持仓）。',
+        })
+        return
+      }
+      const importedCodes = res.data.slice(0, 15).map(item => item.code)
+      const nextNameMap: Record<string, string> = { ...portfolioNameMap }
+      for (const item of res.data) {
+        if (item.name) nextNameMap[item.code] = item.name
+      }
+      setPortfolioNameMap(nextNameMap)
+      setSymbols(importedCodes)
+      setBanner({
+        kind: 'ok',
+        text: `已一键导入您实盘持仓中的 ${importedCodes.length} 只 ETF 到回测池（按持仓占比排序），现在可直接点击「运行沙箱回测」检验过去 1~10 年的轮动或再平衡表现！`,
+      })
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '请求失败'
+      setBanner({ kind: 'error', text: `导入实盘持仓 ETF 失败：${msg}` })
+    } finally {
+      setImportingPortfolio(false)
+    }
+  }
+
+  const handleTogglePaperTrading = async (id: number, nextEnabled: boolean, name: string) => {
+    setPaperBusyId(id)
+    try {
+      const res = await togglePaperTradingApi(id, nextEnabled)
+      if (res.code === 200) {
+        setBanner({
+          kind: 'ok',
+          text: nextEnabled
+            ? `已开启「${name}」每日收盘模拟盘自动跟踪（交易日 15:25 自动核算信号，触发调仓自动推送）`
+            : `已暂停「${name}」每日收盘模拟盘自动跟踪`,
+        })
+        if (currentStrategyId === id) {
+          setPaperCandidate(nextEnabled)
+        }
+        await refreshSavedLists()
+      } else {
+        setBanner({ kind: 'error', text: res.message || '切换模拟盘状态失败' })
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '请求异常'
+      setBanner({ kind: 'error', text: `切换模拟盘状态失败：${msg}` })
+    } finally {
+      setPaperBusyId(null)
+    }
+  }
+
+  const handleRunPaperNow = async (id: number, name: string, push: boolean) => {
+    setPaperBusyId(id)
+    try {
+      const res = await runPaperTradingNowApi(id, push)
+      if (res.code === 200 && res.data) {
+        const st = res.data
+        setPaperResultOverride(prev => ({ ...prev, [id]: st }))
+        setBanner({
+          kind: st.errorMessage ? 'error' : 'ok',
+          text: st.errorMessage
+            ? `「${name}」模拟盘运算失败：${st.errorMessage}`
+            : `「${name}」模拟盘信号已核算（${st.lastSignalDate || '最新交易日'}）：${st.signalHeadline}${st.pushed ? ` · 已推送至 ${st.pushedChannels} 个渠道` : ''}`,
+        })
+        await refreshSavedLists()
+      } else {
+        setBanner({ kind: 'error', text: res.message || '执行模拟盘核算失败' })
+      }
+    } catch (err: unknown) {
+      const anyErr = err as { response?: { data?: { message?: string } }; message?: string }
+      setBanner({ kind: 'error', text: anyErr?.response?.data?.message || anyErr?.message || '模拟盘核算超时或失败' })
+    } finally {
+      setPaperBusyId(null)
+    }
+  }
+
   const handleQuickRange = (tag: '1y' | '3y' | '5y' | '10y') => {
     const years = tag === '1y' ? 1 : tag === '3y' ? 3 : tag === '5y' ? 5 : 10
     setActiveRangeTag(tag)
@@ -900,6 +999,114 @@ export default function StrategyLabPage() {
         )}
       </section>
 
+      {/* 二期模拟盘每日收盘跟踪与调仓信号面板 */}
+      {canExecute && savedStrategies.length > 0 && (
+        <section className="sl-paper-panel">
+          <div className="sl-card-head">
+            <div className="sl-card-title">
+              <span>模拟盘每日收盘自动跟踪（二期）</span>
+              <span className="sl-badge sl-badge-ok">
+                已开启 {savedStrategies.filter(s => s.paperTradingEnabled).length} / {savedStrategies.length}
+              </span>
+            </div>
+            <span className="sl-field-hint">
+              交易日 15:25 按最新前复权收盘价自动核算；若出现待执行调仓信号或仓位切换，自动通过已绑定的推送渠道提醒
+            </span>
+          </div>
+          <div className="sl-paper-grid">
+            {savedStrategies.map(s => {
+              const pState = paperResultOverride[s.id] || s.paperState || null
+              const busy = paperBusyId === s.id
+              return (
+                <div
+                  key={s.id}
+                  className={`sl-paper-card ${s.paperTradingEnabled ? 'is-enabled' : ''}`}
+                >
+                  <div className="sl-paper-head">
+                    <span
+                      className="sl-paper-name"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => void handleLoadSavedStrategy(s.id)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') void handleLoadSavedStrategy(s.id)
+                      }}
+                    >
+                      {s.name}
+                    </span>
+                    <span className={`sl-badge ${s.paperTradingEnabled ? 'sl-badge-ok' : ''}`}>
+                      {s.paperTradingEnabled ? '模拟盘运行中' : '未开启跟踪'}
+                    </span>
+                  </div>
+
+                  <div className="sl-field-hint">
+                    标的池：{s.symbols.slice(0, 6).join(', ')}
+                    {s.symbols.length > 6 ? ` 等 ${s.symbols.length} 只` : ''}
+                    {pState?.lastSignalDate || s.lastSignalDate
+                      ? ` · 最近核算日 ${pState?.lastSignalDate || s.lastSignalDate}`
+                      : ' · 尚未执行收盘核算'}
+                  </div>
+
+                  {pState && (
+                    <>
+                      <div className={`sl-paper-headline ${pState.hasActionSignal ? 'is-alert' : ''}`}>
+                        {pState.signalHeadline}
+                      </div>
+                      {Array.isArray(pState.targetPositions) && pState.targetPositions.length > 0 && (
+                        <div className="sl-paper-pos-row">
+                          {pState.targetPositions.slice(0, 5).map(pos => (
+                            <span key={pos.code} className="sl-paper-pos-chip">
+                              {pos.code} {pos.name} · {pos.weightPct.toFixed(1)}%
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {Array.isArray(pState.recentSignals) && pState.recentSignals.length > 0 && (
+                        <div className="sl-field-hint">
+                          最新信号：
+                          {pState.recentSignals
+                            .slice(0, 2)
+                            .map(sig => `${sig.action} ${sig.code} (${sig.targetInfo})`)
+                            .join('；')}
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  <div className="sl-paper-actions">
+                    <button
+                      type="button"
+                      className={`sl-mini-pill ${s.paperTradingEnabled ? 'is-active' : ''}`}
+                      disabled={busy}
+                      onClick={() => void handleTogglePaperTrading(s.id, !s.paperTradingEnabled, s.name)}
+                    >
+                      {s.paperTradingEnabled ? '暂停每日跟踪' : '开启每日跟踪'}
+                    </button>
+                    <button
+                      type="button"
+                      className="sl-mini-pill"
+                      disabled={busy}
+                      onClick={() => void handleRunPaperNow(s.id, s.name, false)}
+                    >
+                      {busy ? '核算中...' : '立即算今日信号'}
+                    </button>
+                    <button
+                      type="button"
+                      className="sl-mini-pill"
+                      disabled={busy}
+                      onClick={() => void handleRunPaperNow(s.id, s.name, true)}
+                      title="立即按最新收盘价运行一次并将结果推送到您的微信/飞书/邮箱渠道"
+                    >
+                      核算并推送
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
       {/* 双栏核心工作区：左代码编辑器 + 右回测参数台 */}
       <div className="sl-workbench">
         {/* 左栏：Python 策略代码 */}
@@ -1021,13 +1228,13 @@ export default function StrategyLabPage() {
               提示：支持直接将 <code>.py</code> 文件拖入上方编辑框；按 <code>Tab</code> 插入 4 空格缩进。沙箱仅开放 <code>math / statistics / datetime / collections / numpy</code> 纯计算库。
             </span>
             {canExecute && (
-              <label className="sl-checkbox-row" title="二期模拟盘上线后，勾选的策略将支持每日收盘自动算信号并推送到企微/飞书">
+              <label className="sl-checkbox-row" title="勾选保存后，系统将在每个中国 A 股交易日 15:25 自动按最新收盘价核算调仓信号，并在触发换仓时推送到您的推送渠道">
                 <input
                   type="checkbox"
                   checked={paperCandidate}
                   onChange={e => setPaperCandidate(e.target.checked)}
                 />
-                <span>标记为实盘/模拟盘候选策略（预留）</span>
+                <span>开启每日收盘模拟盘自动跟踪（15:25 自动算信号，调仓即推送）</span>
               </label>
             )}
           </div>
@@ -1044,7 +1251,20 @@ export default function StrategyLabPage() {
           <div className="sl-field">
             <div className="sl-field-label">
               <span>回测 ETF 标的池（{symbols.length}/15）</span>
-              <span className="sl-field-hint">通过 ctx.symbols 传入策略</span>
+              <div className="sl-range-pills">
+                {!demoReadOnly && (
+                  <button
+                    type="button"
+                    className="sl-btn-portfolio"
+                    disabled={importingPortfolio}
+                    onClick={() => void handleImportPortfolioEtfs()}
+                    title="直接读取您在「我的持仓」中持有的沪深场内 ETF，一键载入回测池检验历史回撤与再平衡效果"
+                  >
+                    {importingPortfolio ? '读取持仓中...' : '一键导入我的实盘持仓 ETF'}
+                  </button>
+                )}
+                <span className="sl-field-hint">ctx.symbols</span>
+              </div>
             </div>
             <div className="sl-symbol-tags">
               {symbols.map(sym => (

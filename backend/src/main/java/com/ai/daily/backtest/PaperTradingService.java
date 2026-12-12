@@ -1,0 +1,543 @@
+package com.ai.daily.backtest;
+
+import com.ai.daily.backtest.BacktestRepository.StrategyRow;
+import com.ai.daily.backtest.StrategyBacktestDTO.PaperPositionItem;
+import com.ai.daily.backtest.StrategyBacktestDTO.PaperSignalAction;
+import com.ai.daily.backtest.StrategyBacktestDTO.PaperTradingStateView;
+import com.ai.daily.backtest.StrategyBacktestDTO.PortfolioEtfItem;
+import com.ai.daily.backtest.StrategyBacktestDTO.StrategyDetail;
+import com.ai.daily.backtest.StrategyBacktestService.PaperSandboxResult;
+import com.ai.daily.entity.PushChannel;
+import com.ai.daily.entity.Report;
+import com.ai.daily.portfolio.PortfolioDTO;
+import com.ai.daily.portfolio.PortfolioRepository;
+import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
+import com.ai.daily.screener.ChinaTradingCalendar;
+import com.ai.daily.service.PushChannelService;
+import com.ai.daily.service.push.PushDispatcher;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * 策略回测二期服务（ADR-029）：
+ * <ol>
+ *   <li>每日收盘（15:25，经中国 A 股法定节假日门禁）自动按最新前复权收盘价运行开启模拟盘的策略；</li>
+ *   <li>对比当日最新调仓信号（{@code pendingSignals} / 最近成交 / 目标持仓权重变化），落库 {@code paper_state_json} 并按需推送到用户推送渠道；</li>
+ *   <li>提供「一键导入我的实盘持仓 ETF」接口，把个人实盘持有 ETF 直接送入回测池验证。</li>
+ * </ol>
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class PaperTradingService {
+
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final Pattern ETF_CODE_PATTERN = Pattern.compile("^(5|1)\\d{5}$");
+    private static final int PAPER_LOOKBACK_CALENDAR_DAYS = 270;
+    private static final int MAX_PORTFOLIO_ETFS = 15;
+
+    private final BacktestRepository backtestRepository;
+    private final StrategyBacktestService backtestService;
+    private final PortfolioRepository portfolioRepository;
+    private final PushChannelService pushChannelService;
+    private final PushDispatcher pushDispatcher;
+    private final ObjectMapper objectMapper;
+
+    @Value("${strategy.paper-trading.scheduler-enabled:true}")
+    private boolean schedulerEnabled;
+
+    /**
+     * 读取当前用户实盘持仓中的沪深场内 ETF（按市值占比降序，最多 15 只），用于一键导入策略回测池。
+     */
+    public List<PortfolioEtfItem> listUserPortfolioEtfs(Long userId) {
+        List<HoldingRow> holdings = portfolioRepository.listHoldings(userId);
+        if (holdings == null || holdings.isEmpty()) {
+            return List.of();
+        }
+        List<HoldingRow> etfHoldings = new ArrayList<>();
+        double totalVal = 0.0;
+        for (HoldingRow h : holdings) {
+            if (h.shares() <= 0 || h.rawCode() == null) continue;
+            String code = h.rawCode().trim();
+            boolean isEtf = "ETF".equalsIgnoreCase(h.assetType()) || ETF_CODE_PATTERN.matcher(code).matches();
+            if (!isEtf || !ETF_CODE_PATTERN.matcher(code).matches()) continue;
+            etfHoldings.add(h);
+            totalVal += estimateHoldingValue(h);
+        }
+        if (etfHoldings.isEmpty()) {
+            return List.of();
+        }
+        final double denom = totalVal > 0 ? totalVal : 1.0;
+        return etfHoldings.stream()
+                .map(h -> {
+                    double val = estimateHoldingValue(h);
+                    double weight = round2(val / denom * 100.0);
+                    return new PortfolioEtfItem(
+                            h.rawCode().trim(),
+                            h.name() != null && !h.name().isBlank() ? h.name().trim() : h.rawCode().trim(),
+                            h.assetGroup() != null ? h.assetGroup() : "宽基/其他",
+                            h.shares(),
+                            weight
+                    );
+                })
+                .sorted(Comparator.comparingDouble(PortfolioEtfItem::weightPct).reversed())
+                .limit(MAX_PORTFOLIO_ETFS)
+                .toList();
+    }
+
+    /**
+     * 开启/关闭指定已保存策略的每日收盘模拟盘自动跟踪。
+     */
+    public StrategyDetail togglePaperTrading(Long userId, Long strategyId, boolean enabled) {
+        int updated = backtestRepository.updatePaperTradingToggle(strategyId, userId, enabled);
+        if (updated == 0) {
+            throw new IllegalArgumentException("未找到该策略或无权操作（id=" + strategyId + "）");
+        }
+        return backtestService.getStrategy(userId, strategyId);
+    }
+
+    /**
+     * 立即执行一次模拟盘收盘信号核算，更新 {@code paper_state_json}，并在存在调仓信号或显式要求时推送。
+     */
+    public PaperTradingStateView runPaperCheck(Long userId, Long strategyId, boolean forcePush) {
+        StrategyRow row = backtestRepository.findStrategyByIdAndUser(strategyId, userId)
+                .orElseThrow(() -> new IllegalArgumentException("未找到该策略或无权操作（id=" + strategyId + "）"));
+        return executeAndPersistPaperStep(row, forcePush);
+    }
+
+    /**
+     * 每个中国 A 股交易日 15:25 自动核算所有已开启模拟盘的策略，触发调仓信号即推送提醒。
+     */
+    @Scheduled(cron = "0 25 15 * * MON-FRI", zone = "Asia/Shanghai")
+    public void scheduledDailyPaperTracking() {
+        if (!schedulerEnabled) return;
+        LocalDate today = LocalDate.now(SHANGHAI);
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            log.debug("今日 {} 为非交易日，跳过模拟盘收盘信号核算", today);
+            return;
+        }
+        List<StrategyRow> enabledList = backtestRepository.findPaperEnabledStrategies();
+        if (enabledList.isEmpty()) return;
+        log.info("开始执行每日收盘模拟盘信号核算（共 {} 个开启策略）", enabledList.size());
+        for (StrategyRow row : enabledList) {
+            try {
+                PaperTradingStateView state = executeAndPersistPaperStep(row, false);
+                log.info("模拟盘核算完成 strategyId={} name={} signalDate={} hasAction={} pushed={}",
+                        row.id(), row.name(), state.lastSignalDate(), state.hasActionSignal(), state.pushed());
+            } catch (Exception e) {
+                log.warn("模拟盘定时核算策略失败 strategyId={} name={}: {}", row.id(), row.name(), e.getMessage());
+            }
+        }
+    }
+
+    PaperTradingStateView executeAndPersistPaperStep(StrategyRow row, boolean forcePush) {
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        LocalDate today = now.toLocalDate();
+        LocalDate startDate = today.minusDays(PAPER_LOOKBACK_CALENDAR_DAYS);
+
+        PaperSandboxResult res = backtestService.executeForPaperTracking(row, startDate, today);
+        if (!res.ok()) {
+            PaperTradingStateView failed = new PaperTradingStateView(
+                    row.id(), row.name(), row.paperTradingEnabled(),
+                    row.lastSignalDate() == null ? null : row.lastSignalDate().toString(),
+                    TS_FMT.format(now), 1.0, 0.0, 0.0, false,
+                    "模拟盘沙箱运算未通过：" + res.errorMessage(),
+                    List.of(), List.of(), false, 0, res.errorMessage()
+            );
+            persistState(row.id(), row.userId(), row.lastSignalDate(), failed);
+            return failed;
+        }
+
+        PaperTradingStateView computed = buildPaperStateFromReport(
+                row, res.report(), res.metrics(), now, row.paperStateJson());
+
+        boolean alreadyProcessedToday = row.lastSignalDate() != null
+                && computed.lastSignalDate() != null
+                && row.lastSignalDate().toString().equals(computed.lastSignalDate());
+
+        boolean shouldPush = forcePush || (row.paperTradingEnabled() && computed.hasActionSignal() && !alreadyProcessedToday);
+        int pushedChannels = 0;
+        if (shouldPush) {
+            pushedChannels = pushPaperSignal(row, computed, now);
+        }
+
+        PaperTradingStateView finalState = new PaperTradingStateView(
+                computed.strategyId(),
+                computed.strategyName(),
+                computed.enabled(),
+                computed.lastSignalDate(),
+                computed.runAt(),
+                computed.nav(),
+                computed.periodReturnPct(),
+                computed.maxDrawdownPct(),
+                computed.hasActionSignal(),
+                computed.signalHeadline(),
+                computed.targetPositions(),
+                computed.recentSignals(),
+                pushedChannels > 0,
+                pushedChannels,
+                null
+        );
+
+        LocalDate sigDate = parseDateQuiet(finalState.lastSignalDate(), today);
+        persistState(row.id(), row.userId(), sigDate, finalState);
+        return finalState;
+    }
+
+    /**
+     * 纯函数解析沙箱回测报告 + 上次状态快照，生成结构化模拟盘信号摘要（便于单测直接验证）。
+     */
+    static PaperTradingStateView buildPaperStateFromReport(
+            StrategyRow row,
+            Map<String, Object> report,
+            Map<String, Object> metrics,
+            LocalDateTime now,
+            String previousStateJson) {
+        String actualEndDate = report.get("endDate") != null
+                ? String.valueOf(report.get("endDate"))
+                : now.toLocalDate().toString();
+
+        double totalReturnPct = toDouble(metrics.get("totalReturnPct"), 0.0);
+        double maxDrawdownPct = toDouble(metrics.get("maxDrawdownPct"), 0.0);
+        double nav = round4(1.0 + totalReturnPct / 100.0);
+
+        List<PaperPositionItem> targetPositions = extractPositions(report.get("finalPositions"));
+        List<PaperSignalAction> recentSignals = new ArrayList<>();
+
+        // 1. 提取期末最新交易日收盘发出的待执行调仓信号（pendingSignals）
+        List<PaperSignalAction> pending = extractPendingSignals(report.get("pendingSignals"), actualEndDate);
+        recentSignals.addAll(pending);
+
+        // 2. 提取最新 1~2 个交易日内实际发生的成交信号（如 SAME_CLOSE 或最新开盘刚成交的轮动）
+        List<PaperSignalAction> latestTrades = extractRecentTrades(report.get("trades"), actualEndDate);
+        if (pending.isEmpty()) {
+            recentSignals.addAll(latestTrades);
+        } else {
+            for (PaperSignalAction tr : latestTrades) {
+                if (recentSignals.size() < 8) recentSignals.add(tr);
+            }
+        }
+
+        // 3. 对比上一次保存的模拟盘持仓权重，检测组合是否发生明显换仓（≥5%）
+        boolean holdingsChanged = detectHoldingsDrift(previousStateJson, targetPositions);
+        boolean hasAction = !pending.isEmpty() || !latestTrades.isEmpty() || holdingsChanged;
+
+        String headline = buildHeadline(actualEndDate, totalReturnPct, targetPositions, pending, latestTrades, holdingsChanged);
+
+        return new PaperTradingStateView(
+                row.id(),
+                row.name(),
+                row.paperTradingEnabled(),
+                actualEndDate,
+                TS_FMT.format(now),
+                nav,
+                round2(totalReturnPct),
+                round2(maxDrawdownPct),
+                hasAction,
+                headline,
+                targetPositions,
+                recentSignals,
+                false,
+                0,
+                null
+        );
+    }
+
+    private int pushPaperSignal(StrategyRow row, PaperTradingStateView state, LocalDateTime now) {
+        List<PushChannel> channels = resolveChannels(row.userId(), row.pushChannelIdsJson());
+        if (channels.isEmpty()) return 0;
+
+        String title = (state.hasActionSignal() ? "⚡【模拟盘调仓信号】" : "📌【模拟盘收盘追踪】")
+                + row.name() + " · " + state.lastSignalDate();
+        String md = buildPushMarkdown(state);
+
+        Report virtualReport = new Report();
+        virtualReport.setId(0L);
+        virtualReport.setEdition("strategy_paper_signal");
+        virtualReport.setReportDate(now.toLocalDate());
+        virtualReport.setDisplayTime(now.toLocalTime().withSecond(0).withNano(0));
+        virtualReport.setTitle(title);
+        virtualReport.setSummary(state.signalHeadline());
+        virtualReport.setContent(md);
+        virtualReport.setCreatedAt(now);
+
+        int ok = 0;
+        for (PushChannel ch : channels) {
+            try {
+                pushDispatcher.sendOne(ch, virtualReport);
+                ok++;
+            } catch (Exception e) {
+                log.debug("模拟盘信号推送跳过 channelId={}: {}", ch.getId(), e.getMessage());
+            }
+        }
+        return ok;
+    }
+
+    private List<PushChannel> resolveChannels(Long userId, String channelIdsJson) {
+        List<PushChannel> all = pushChannelService.listEnabledByUser(userId);
+        if (all == null || all.isEmpty()) return List.of();
+        if (channelIdsJson == null || channelIdsJson.isBlank()) return all;
+        try {
+            List<Long> ids = objectMapper.readValue(channelIdsJson, new TypeReference<>() {});
+            if (ids == null || ids.isEmpty()) return all;
+            return all.stream().filter(c -> ids.contains(c.getId())).toList();
+        } catch (Exception e) {
+            return all;
+        }
+    }
+
+    static String buildPushMarkdown(PaperTradingStateView state) {
+        StringBuilder md = new StringBuilder();
+        md.append("### 模拟盘跟踪：").append(state.strategyName()).append("\n\n");
+        md.append("- **核算交易日**：").append(state.lastSignalDate()).append("\n");
+        md.append("- **最新结论**：").append(state.signalHeadline()).append("\n");
+        md.append("- **近半年区间绩效**：累计 ")
+                .append(state.periodReturnPct() >= 0 ? "+" : "").append(state.periodReturnPct())
+                .append("% · 最大回撤 -").append(state.maxDrawdownPct()).append("%\n\n");
+
+        if (!state.recentSignals().isEmpty()) {
+            md.append("**最新调仓 / 信号明细**：\n");
+            for (PaperSignalAction sig : state.recentSignals()) {
+                md.append("- **").append(sig.action()).append("** ").append(sig.code())
+                        .append(" ").append(sig.name()).append("（").append(sig.targetInfo()).append("）：")
+                        .append(sig.reason()).append("\n");
+            }
+            md.append("\n");
+        }
+
+        md.append("**当前模拟目标持仓**：\n");
+        if (state.targetPositions().isEmpty()) {
+            md.append("- 空仓持币避险（仓位 0%）\n");
+        } else {
+            for (PaperPositionItem pos : state.targetPositions()) {
+                md.append("- ").append(pos.code()).append(" ").append(pos.name())
+                        .append("：目标权重 **").append(pos.weightPct()).append("%**")
+                        .append("（浮盈 ").append(pos.unrealizedPnlPct() >= 0 ? "+" : "")
+                        .append(pos.unrealizedPnlPct()).append("%）\n");
+            }
+        }
+        md.append("\n> ").append(PortfolioDTO.DISCLAIMER);
+        return md.toString();
+    }
+
+    private void persistState(Long strategyId, Long userId, LocalDate lastSignalDate, PaperTradingStateView view) {
+        try {
+            String json = objectMapper.writeValueAsString(view);
+            backtestRepository.updatePaperState(strategyId, userId, lastSignalDate, json);
+        } catch (Exception e) {
+            log.warn("写入模拟盘状态失败 strategyId={}: {}", strategyId, e.getMessage());
+        }
+    }
+
+    private static List<PaperPositionItem> extractPositions(Object raw) {
+        if (!(raw instanceof List<?> list)) return List.of();
+        List<PaperPositionItem> out = new ArrayList<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> m)) continue;
+            String code = str(m.get("code"));
+            if (code.isBlank()) continue;
+            double weight = toDouble(m.get("weight"), 0.0);
+            double weightPct = weight <= 1.01 ? round2(weight * 100.0) : round2(weight);
+            double uPct = toDouble(m.get("unrealized_pnl_pct"), 0.0);
+            double uPctDisplay = Math.abs(uPct) <= 2.0 ? round2(uPct * 100.0) : round2(uPct);
+            out.add(new PaperPositionItem(
+                    code,
+                    strOr(m.get("name"), code),
+                    weightPct,
+                    Math.round(toDouble(m.get("shares"), 0.0)),
+                    round2(toDouble(m.get("market_value"), 0.0)),
+                    uPctDisplay
+            ));
+        }
+        out.sort(Comparator.comparingDouble(PaperPositionItem::weightPct).reversed());
+        return out;
+    }
+
+    private static List<PaperSignalAction> extractPendingSignals(Object raw, String fallbackDate) {
+        if (!(raw instanceof List<?> list)) return List.of();
+        List<PaperSignalAction> out = new ArrayList<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> m)) continue;
+            String code = str(m.get("code"));
+            if (code.isBlank()) continue;
+            String kind = str(m.get("kind"));
+            double val = toDouble(m.get("value"), 0.0);
+            String actionLabel = switch (kind) {
+                case "ORDER_TARGET_PERCENT" -> val <= 0.001 ? "次日计划清仓" : "次日目标调仓";
+                case "BUY" -> "次日计划买入";
+                case "SELL" -> "次日计划卖出";
+                default -> "次日待执行信号";
+            };
+            String targetInfo = "ORDER_TARGET_PERCENT".equals(kind)
+                    ? "目标仓位 " + round2(val * 100.0) + "%"
+                    : "目标值 " + round2(val);
+            out.add(new PaperSignalAction(
+                    code,
+                    strOr(m.get("name"), code),
+                    actionLabel,
+                    targetInfo,
+                    strOr(m.get("reason"), "策略收盘触发"),
+                    strOr(m.get("signalDate"), fallbackDate)
+            ));
+        }
+        return out;
+    }
+
+    private static List<PaperSignalAction> extractRecentTrades(Object raw, String endDateStr) {
+        if (!(raw instanceof List<?> list) || list.isEmpty()) return List.of();
+        LocalDate endDate = parseDateQuiet(endDateStr, null);
+        LocalDate cutoff = endDate != null ? endDate.minusDays(3) : null;
+        List<PaperSignalAction> out = new ArrayList<>();
+        for (int i = list.size() - 1; i >= 0 && out.size() < 6; i--) {
+            Object item = list.get(i);
+            if (!(item instanceof Map<?, ?> m)) continue;
+            String tradeDateStr = str(m.get("date"));
+            LocalDate td = parseDateQuiet(tradeDateStr, null);
+            if (cutoff != null && td != null && td.isBefore(cutoff)) {
+                break;
+            }
+            String side = str(m.get("side"));
+            String action = "BUY".equalsIgnoreCase(side) ? "近期模拟买入" : "近期模拟卖出";
+            double weightAfter = round2(toDouble(m.get("positionWeightAfterPct"), 0.0));
+            out.add(new PaperSignalAction(
+                    str(m.get("code")),
+                    strOr(m.get("name"), str(m.get("code"))),
+                    action,
+                    "操作后仓位 " + weightAfter + "%",
+                    strOr(m.get("reason"), "策略规则触发"),
+                    tradeDateStr
+            ));
+        }
+        return out;
+    }
+
+    private static boolean detectHoldingsDrift(String previousStateJson, List<PaperPositionItem> current) {
+        if (previousStateJson == null || previousStateJson.isBlank()) return false;
+        try {
+            ObjectMapper om = new ObjectMapper();
+            Map<String, Object> prev = om.readValue(previousStateJson, new TypeReference<>() {});
+            Object prevRaw = prev.get("targetPositions");
+            if (!(prevRaw instanceof List<?> prevList)) return false;
+            Map<String, Double> prevMap = new LinkedHashMap<>();
+            for (Object o : prevList) {
+                if (o instanceof Map<?, ?> m) {
+                    String c = str(m.get("code"));
+                    if (!c.isBlank()) prevMap.put(c, toDouble(m.get("weightPct"), 0.0));
+                }
+            }
+            Map<String, Double> currMap = new LinkedHashMap<>();
+            for (PaperPositionItem p : current) {
+                currMap.put(p.code(), p.weightPct());
+            }
+            if (!prevMap.keySet().equals(currMap.keySet())) return true;
+            for (Map.Entry<String, Double> e : currMap.entrySet()) {
+                double diff = Math.abs(e.getValue() - prevMap.getOrDefault(e.getKey(), 0.0));
+                if (diff >= 5.0) return true;
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String buildHeadline(
+            String endDate,
+            double periodReturnPct,
+            List<PaperPositionItem> positions,
+            List<PaperSignalAction> pending,
+            List<PaperSignalAction> recentTrades,
+            boolean holdingsChanged) {
+        if (!pending.isEmpty()) {
+            PaperSignalAction first = pending.get(0);
+            return "⚡ 触发次日待执行调仓（共 " + pending.size() + " 条）："
+                    + first.code() + " " + first.name() + " → " + first.targetInfo();
+        }
+        if (!recentTrades.isEmpty()) {
+            PaperSignalAction first = recentTrades.get(0);
+            return "🔄 最新交易日附近有调仓：" + first.action() + " " + first.code() + " " + first.name();
+        }
+        if (holdingsChanged) {
+            return "⚖ 组合目标持仓权重已变更，请核对最新模拟目标仓位";
+        }
+        if (positions.isEmpty()) {
+            return "🛡 当前处于空仓避险状态（" + endDate + " · 近半年区间 " + formatSignedPct(periodReturnPct) + "）";
+        }
+        PaperPositionItem top = positions.get(0);
+        return "✅ 维持当前模拟持仓：首位 " + top.code() + " " + top.name()
+                + "（" + top.weightPct() + "%，近半年 " + formatSignedPct(periodReturnPct) + "）";
+    }
+
+    private static double estimateHoldingValue(HoldingRow h) {
+        if (h.brokerMarketValue() != null && h.brokerMarketValue().compareTo(BigDecimal.ZERO) > 0) {
+            return h.brokerMarketValue().doubleValue();
+        }
+        if (h.totalCost() != null && h.totalCost().compareTo(BigDecimal.ZERO) > 0) {
+            return h.totalCost().doubleValue();
+        }
+        if (h.avgCost() != null && h.avgCost().compareTo(BigDecimal.ZERO) > 0) {
+            return h.avgCost().doubleValue() * h.shares();
+        }
+        return h.shares();
+    }
+
+    private static String formatSignedPct(double v) {
+        return (v >= 0 ? "+" : "") + round2(v) + "%";
+    }
+
+    private static double toDouble(Object v, double fallback) {
+        if (v instanceof Number n) return n.doubleValue();
+        if (v instanceof String s) {
+            try {
+                return Double.parseDouble(s.trim());
+            } catch (Exception ignored) {}
+        }
+        return fallback;
+    }
+
+    private static String str(Object v) {
+        return v == null ? "" : String.valueOf(v).trim();
+    }
+
+    private static String strOr(Object v, String fallback) {
+        String s = str(v);
+        return s.isEmpty() ? fallback : s;
+    }
+
+    private static LocalDate parseDateQuiet(String raw, LocalDate fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            return LocalDate.parse(raw.trim());
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static double round2(double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) return 0.0;
+        return BigDecimal.valueOf(v).setScale(2, RoundingMode.HALF_UP).doubleValue();
+    }
+
+    private static double round4(double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) return 1.0;
+        return BigDecimal.valueOf(v).setScale(4, RoundingMode.HALF_UP).doubleValue();
+    }
+}

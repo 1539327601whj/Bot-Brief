@@ -44,6 +44,7 @@ public class StockScreenerController {
     private final ScreenerHistoryService historyService;
     private final MarketCallMetrics marketCallMetrics;
     private final ScreenerCache screenerCache;
+    private final ScreenerAiCompareService aiCompareService;
 
     /** 「换一批」回看最近几次历史：只排除最近一次的话，第三次点击又会回到第一批。 */
     private static final int ROTATE_LOOKBACK_SCANS = 3;
@@ -184,6 +185,27 @@ public class StockScreenerController {
         } catch (RuntimeException e) {
             log.error("读取低估精选历史详情失败 id={}", id, e);
             return Result.error(500, "读取该次筛选历史失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 一键 DeepSeek 前 8 只候选横向排雷对比（ADR-029）：
+     * 零外呼融合前端多期财报质量指标与本地近 7 天多源新闻，管理员走 DeepSeek，Demo 自动返回零消耗确定性规则版。
+     */
+    @PostMapping("/ai-compare")
+    public Result<ScreenerAiCompareService.CompareResponse> aiCompare(
+            @RequestBody ScreenerAiCompareService.CompareRequest request) {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "低估精选横向对比仅管理员和 Demo 可用");
+        }
+        try {
+            boolean demoReadOnly = SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
+            return Result.ok(aiCompareService.compareTopCandidates(request, demoReadOnly));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("低估精选前8只横向排雷对比失败", e);
+            return Result.error(500, "生成横向排雷对比失败：" + e.getMessage());
         }
     }
 

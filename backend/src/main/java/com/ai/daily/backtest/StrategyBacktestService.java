@@ -501,6 +501,8 @@ public class StrategyBacktestService {
                 row.paperTradingEnabled(),
                 row.latestRunId(),
                 readMap(row.latestMetricsJson()),
+                row.lastSignalDate() == null ? null : row.lastSignalDate().toString(),
+                readMap(row.paperStateJson()),
                 formatTs(row.updatedAt())
         );
     }
@@ -520,9 +522,64 @@ public class StrategyBacktestService {
                 row.paperTradingEnabled(),
                 row.latestRunId(),
                 readMap(row.latestMetricsJson()),
+                row.lastSignalDate() == null ? null : row.lastSignalDate().toString(),
+                readMap(row.paperStateJson()),
                 formatTs(row.createdAt()),
                 formatTs(row.updatedAt())
         );
+    }
+
+    /**
+     * 供二期模拟盘跟踪复用的只读沙箱执行（复用 100% 相同的 AST 校验、前复权数据准备与防未来函数撮合引擎，不污染手工回测记录表）。
+     */
+    record PaperSandboxResult(
+            boolean ok,
+            Map<String, Object> report,
+            Map<String, Object> metrics,
+            String errorMessage
+    ) {}
+
+    PaperSandboxResult executeForPaperTracking(StrategyRow row, LocalDate startDate, LocalDate endDate) {
+        ValidateResult validation = validateCode(row.codeContent());
+        if (!validation.valid()) {
+            return new PaperSandboxResult(false, Map.of(), Map.of(), validation.error());
+        }
+        List<String> symbols = resolveSymbols(readStringList(row.symbolsJson()), validation.meta());
+        String benchmark = resolveBenchmark(row.benchmarkCode(), validation.meta(), symbols);
+        FeeConfig fee = readFeeConfig(row.feeConfigJson());
+        Map<String, Object> params = new LinkedHashMap<>(extractMetaParams(validation.meta()));
+        Map<String, Object> savedParams = readMap(row.paramsJson());
+        if (savedParams != null) {
+            params.putAll(savedParams);
+        }
+
+        BacktestDataService.PreparedMarketData prepared = dataService.prepare(
+                symbols, benchmark, startDate, endDate);
+
+        Map<String, Object> sandboxPayload = new LinkedHashMap<>();
+        sandboxPayload.put("strategyName", row.name());
+        sandboxPayload.put("code", row.codeContent());
+        sandboxPayload.put("symbols", symbols);
+        sandboxPayload.put("benchmark", benchmark);
+        sandboxPayload.put("startDate", startDate.toString());
+        sandboxPayload.put("endDate", endDate.toString());
+        sandboxPayload.put("initialCapital", BigDecimal.valueOf(100_000));
+        sandboxPayload.put("executionMode", "NEXT_OPEN");
+        sandboxPayload.put("params", params);
+        sandboxPayload.put("feeConfig", fee);
+        sandboxPayload.put("marketData", prepared.marketData());
+
+        SandboxResponse resp = sandboxExecutor.runBacktest(sandboxPayload);
+        if (!resp.ok() || resp.data() == null) {
+            return new PaperSandboxResult(false, Map.of(), Map.of(),
+                    resp.error() != null ? resp.error() : "模拟盘沙箱运算失败");
+        }
+        Map<String, Object> report = new LinkedHashMap<>(resp.data());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> metrics = (report.get("metrics") instanceof Map<?, ?> m)
+                ? (Map<String, Object>) m
+                : Map.of();
+        return new PaperSandboxResult(true, report, metrics, null);
     }
 
     private static List<String> resolveSymbols(List<String> requested, Map<String, Object> meta) {

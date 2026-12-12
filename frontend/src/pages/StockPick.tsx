@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import ReactMarkdown from 'react-markdown'
 import type { EtfResearchView } from './codeLookup/types'
 import {
   CardQuickActions,
@@ -252,6 +253,30 @@ interface HistoryPage {
   pages: number
   current: number
   size: number
+}
+
+interface AiCompareBrief {
+  code: string
+  name: string
+  industry: string
+  bucketLabel: string
+  valuationTag: string
+  growthTag: string
+  qualityTag: string
+  recentNewsCount: number
+  recentNewsHeadline: string
+  redFlags: string[]
+}
+
+interface AiCompareResponse {
+  scopeLabel: string
+  candidateCount: number
+  aiGenerated: boolean
+  newsMatchedCount: number
+  briefs: AiCompareBrief[]
+  markdown: string
+  generatedAt: string
+  disclaimer: string
 }
 
 /** 类别顺序。**顺序在这里写死**，不按数据里出现的先后——那会随池子内容变来变去。 */
@@ -1161,10 +1186,65 @@ export default function StockPick() {
   const [replayedId, setReplayedId] = useState<number | null>(null)
   const scanSeq = useRef(0)
 
+  // DeepSeek 前 8 只候选横向排雷对比状态（ADR-029）
+  const [aiCompareLoading, setAiCompareLoading] = useState(false)
+  const [aiCompareError, setAiCompareError] = useState<string | null>(null)
+  const [aiCompareData, setAiCompareData] = useState<AiCompareResponse | null>(null)
+
   const resetResultFilters = useCallback(() => {
     setCategoryFilter('all')
     setEarningsOnly(false)
+    setAiCompareData(null)
+    setAiCompareError(null)
   }, [])
+
+  const runAiCompare = useCallback(
+    async (scopeLabel: string, list: Selected[]) => {
+      const top = list.slice(0, 8)
+      if (top.length === 0) return
+      setAiCompareLoading(true)
+      setAiCompareError(null)
+      try {
+        const candidates = top.map(s => ({
+          code: s.row.code,
+          name: s.row.name,
+          industry: s.row.industry,
+          bucket: s.bucket,
+          price: s.row.price,
+          peTtm: s.row.peTtm,
+          pb: s.row.pb,
+          pePercentile: s.prospect?.pePercentile ?? null,
+          pricePercentile: s.position?.pricePercentile ?? null,
+          roe: s.row.roe,
+          revenueGrowth: s.row.revenueGrowth,
+          profitGrowth: s.row.profitGrowth,
+          debtRatio: s.row.debtRatio,
+          dividendYield: s.row.dividendYield,
+          prospectScore: s.prospect?.score ?? null,
+          prospectLabel: s.prospect?.verdictLabel ?? null,
+          revenueCagr3y: s.prospect?.revenueCagr3y ?? null,
+          profitCagr3y: s.prospect?.profitCagr3y ?? null,
+          ocfToNetProfit: s.prospect?.ocfToNetProfit ?? null,
+          goodwillRatio: s.prospect?.goodwillRatio ?? null,
+          receivableRatio: s.prospect?.receivableRatio ?? null,
+          highlights: s.prospect?.highlights ?? s.reasons ?? [],
+          warnings: [...(s.prospect?.warnings ?? []), ...(s.risks ?? [])].slice(0, 4),
+        }))
+        const res = await api.post('/stock-screener/ai-compare', { scopeLabel, candidates }, { timeout: 60000 })
+        if (res.data?.code === 200 && res.data.data) {
+          setAiCompareData(res.data.data as AiCompareResponse)
+        } else {
+          setAiCompareError(res.data?.message || '生成横向排雷对比失败')
+        }
+      } catch (e: unknown) {
+        const err = e as { response?: { data?: { message?: string } }; message?: string }
+        setAiCompareError(err?.response?.data?.message || err?.message || '请求超时或服务繁忙')
+      } finally {
+        setAiCompareLoading(false)
+      }
+    },
+    [],
+  )
 
   const run = useCallback(async (payload: Record<string, unknown>) => {
     // 双保险：按钮已经置灰了，但这里再挡一次。真正生效的那道在服务端
@@ -1831,6 +1911,140 @@ export default function StockPick() {
                   </div>
                 )
               })}
+            </section>
+          )}
+
+          {(result.steadyStocks.length > 0 || result.growthStocks.length > 0) && (
+            <section className="market-watch-section stockpick-ai-compare-section">
+              <div className="market-watch-section-header">
+                <h3>✦ DeepSeek 前 8 只候选横向排雷对比</h3>
+                <div className="stockpick-header-tools">
+                  <span>零外呼融合多期财报（现金流/商誉/应收/3年CAGR）与近 7 日实时多源新闻</span>
+                  <div className="stockpick-ai-compare-btns">
+                    <button
+                      type="button"
+                      className="stockpick-ai-compare-btn"
+                      disabled={aiCompareLoading}
+                      onClick={() => {
+                        const combined = [
+                          ...sortStocks(result.steadyStocks, stockSort).slice(0, 4),
+                          ...sortStocks(result.growthStocks, stockSort).slice(0, 4),
+                        ]
+                        const fallbackList = combined.length < 8
+                          ? [
+                              ...sortStocks(result.steadyStocks, stockSort),
+                              ...sortStocks(result.growthStocks, stockSort),
+                            ].slice(0, 8)
+                          : combined
+                        void runAiCompare('稳健 + 成长前 8 只候选', fallbackList)
+                      }}
+                    >
+                      {aiCompareLoading ? '正在融合财报与近7日新闻排雷…' : '✦ 一键对比前 8 只候选'}
+                    </button>
+                    {result.steadyStocks.length > 0 && (
+                      <button
+                        type="button"
+                        className="stockpick-filter-chip"
+                        disabled={aiCompareLoading}
+                        onClick={() => void runAiCompare('稳健低估前 8 只', sortStocks(result.steadyStocks, stockSort))}
+                      >
+                        仅比稳健档
+                      </button>
+                    )}
+                    {result.growthStocks.length > 0 && (
+                      <button
+                        type="button"
+                        className="stockpick-filter-chip"
+                        disabled={aiCompareLoading}
+                        onClick={() => void runAiCompare('低估成长前 8 只', sortStocks(result.growthStocks, stockSort))}
+                      >
+                        仅比成长档
+                      </button>
+                    )}
+                    {aiCompareData && (
+                      <button
+                        type="button"
+                        className="stockpick-filter-chip"
+                        onClick={() => setAiCompareData(null)}
+                      >
+                        收起
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {aiCompareError && <p className="stockpick-history-error">{aiCompareError}</p>}
+
+              {aiCompareData && (
+                <div className="stockpick-ai-compare-body">
+                  <div className="stockpick-ai-compare-meta">
+                    <span className="stockpick-badge stockpick-role-badge">
+                      {aiCompareData.aiGenerated ? '✦ DeepSeek 深度排雷' : '确定性规则排雷版'}
+                    </span>
+                    <span>范围：{aiCompareData.scopeLabel}（{aiCompareData.candidateCount} 只）</span>
+                    <span>近 7 日多源新闻命中：{aiCompareData.newsMatchedCount} 条</span>
+                    <span>生成于 {aiCompareData.generatedAt}</span>
+                  </div>
+
+                  {/* 横向结构化速览矩阵 */}
+                  <div className="stockpick-table-scroll">
+                    <table className="stockpick-radar-table">
+                      <thead>
+                        <tr>
+                          <th>标的</th>
+                          <th>档位 / 行业</th>
+                          <th>估值位置</th>
+                          <th>营收 / 净利同比</th>
+                          <th>财务排雷状态</th>
+                          <th>近 7 日实时快讯</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {aiCompareData.briefs.map(b => (
+                          <tr key={b.code}>
+                            <td>
+                              <Link
+                                to={`/code-lookup?code=${encodeURIComponent(b.code)}`}
+                                className="stockpick-detail-link"
+                              >
+                                <b>{b.name}</b> ({b.code})
+                              </Link>
+                            </td>
+                            <td>{b.bucketLabel} · {b.industry}</td>
+                            <td>{b.valuationTag}</td>
+                            <td>{b.growthTag}</td>
+                            <td>
+                              <span className={`stockpick-badge ${b.redFlags.length > 0 ? 'stage-caution' : 'stage-low'}`}>
+                                {b.qualityTag}
+                              </span>
+                              {b.redFlags.length > 0 && (
+                                <div className="stockpick-ai-flags-sub">{b.redFlags.join('；')}</div>
+                              )}
+                            </td>
+                            <td>
+                              <Link
+                                to={`/news-radar?target=${encodeURIComponent(b.code)}`}
+                                className="stockpick-ai-news-link"
+                                title="前往实时资讯查看该股全部关联快讯"
+                              >
+                                {b.recentNewsCount > 0 ? `(${b.recentNewsCount}条) ` : ''}
+                                {b.recentNewsHeadline}
+                              </Link>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* DeepSeek Markdown 深度研判 */}
+                  <div className="stockpick-ai-markdown">
+                    <ReactMarkdown>{aiCompareData.markdown}</ReactMarkdown>
+                  </div>
+                  <p className="stockpick-note">{aiCompareData.disclaimer}</p>
+                </div>
+              )}
             </section>
           )}
 

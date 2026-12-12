@@ -4,9 +4,15 @@
 
 ## 当前阶段
 
-已完成「个人实盘持仓监控中心与同花顺零风控打通（方案 A / ADR-024）」全栈落地（云端三表自动补建、同花顺 PC 多格式 CSV/TSV/HTML-XLS/标准 XLSX + 手机无代码截图文字按本地标的库名称反查导入、单次批量腾讯行情与零外呼数仓估值/IOPV 溢价/消息面四象限体检、0–100 组合健康分与再平衡核算、工作日 15:15 盘后体检及盘中高门槛异动自动推送、独立 `/portfolio` 页面与旧本地仓位一键迁移），连同第一/二站量化升级与防风控减负（ADR-023）全栈测试与打包全绿。
+已完成股票与 ETF 投研全链路十大优化升级（三批落地：ADR-027 / ADR-028 / ADR-029），涵盖多源实时资讯跨模块统一、L1 DeepSeek 异步精标、中国 A 股法定节假日门禁、持仓 L1 突发直推与未来 7 天重磅财经日历、实盘每日净值曲线对比沪深 300 与盈亏归因、同花顺同步自动 diff 交易流水与单标的条件预警、调仓沙盘推演、策略回测二期每日模拟盘自动跟踪与实盘持仓一键导入、任意 A 股实时资讯检索与 L1/L2 新闻 T+1/T+3 事后涨跌幅自动回填验证，以及低估精选一键 DeepSeek 前 8 只横向排雷对比。
 
 ## 已完成
+
+- 2026-12-12：完成股票与 ETF 投研全链路十大优化升级（三批落地：ADR-027 / ADR-028 / ADR-029）：
+  - **第一批（ADR-027 · 信息孤岛打通与全天候预警）**：新增 `V21__news_radar_ai_and_calendar.sql`（同步 `init.sql`）与启动自动补列；`ChinaTradingCalendar` 接入 2025–2027 中国 A 股法定节假日门禁；`PortfolioBriefingService`、`ChatMarketFactsRetriever` 与 `/code-lookup` `LivePulseStrip` 全面接入三源持久化库 `market_news_item`（支持跳转 `/news-radar?target=CODE`）；新增 `NewsRadarAiRefiner`（每日 40 条 L1/标红 DeepSeek 语义精标）、`NewsRadarBreakingAlertService`（持仓 L1 突发高门槛即时直推）与 `MacroCalendarService`（未来 7 天重磅财经日历 + 盘前 48h 预警）。
+  - **第二批（ADR-028 · 实盘复盘与风控中心）**：新增 `V22__portfolio_analytics_and_alerts.sql`（同步 `init.sql`）与 `PortfolioSchemaRepair` 补建三张分析表（每日净值快照、自动 diff 交易流水、单标的条件预警，总计 7 张持仓表）；新增 `PortfolioAnalyticsService` / `PortfolioAnalyticsRepository` 与 `/api/portfolio/analytics`、`/alerts`、`/what-if`；在 `PortfolioService` 导入/改仓时自动 diff 记账，交易日 15:20 自动拍收盘净值快照、盘中自动触发条件预警推送；新增前端四 Tab 复盘区 `PortfolioAnalyticsSection.tsx`（含个人净值 vs 沪深 300 `<EChart>` 与调仓沙盘相关性对比）。
+  - **第三批（ADR-029 · 量化模拟盘、任意 A 股资讯与 AI 横向排雷）**：新增 `PaperTradingService` 与 `/strategy-backtest/portfolio-etfs`、`paper-toggle`、`paper-run`，交易日 15:25 自动运行模拟盘信号并推送调仓提醒，`/strategy-lab` 新增模拟盘看板与「一键导入我的实盘持仓 ETF」；`NewsRadarService` 接入 5,000+ 本地 A 股库开放 `/news-radar/search-stocks`，新增 `NewsRadarTrackBackfillService` 在 15:30 零外呼回填 L1/L2 新闻 T+1/T+3 真实涨跌幅并在卡片/时间线/弹窗展示；新增 `ScreenerAiCompareService` 与 `/stock-screener/ai-compare`，在 `/stock-pick` 实现一键融合多期财报与近 7 日多源新闻的 DeepSeek 前 8 只横向排雷对比。
+  - **验证**：新增 `Batch1IntegrationUnitTest`、`PortfolioAnalyticsServiceTest`、`PaperTradingServiceTest`、`NewsRadarTrackBackfillServiceTest`、`ScreenerAiCompareServiceTest`，核心三批及安全测试全绿；前端 `tsc --noEmit`、`vite build`、CSS 硬编码色值扫描与投研合规禁止词扫描全绿。
 
 - 2026-12-12：完成侧边栏独立「实时资讯雷达（`/news-radar`）」全栈落地（ADR-026）：
   - **多源 7×24 实时抓取与持久化库**：新增 `V20__realtime_news_radar.sql`（同步 `init.sql`）与启动幂等补表 `NewsRadarSchemaRepair` / `NewsRadarSchemaRepairRunner`，建表 `market_news_item`（30 天滚动留存）；新增 `com.ai.daily.newsradar` 包（`NewsRadarDTO`、`NewsRadarCrawlerClient`、`NewsRadarRuleEngine`、`NewsRadarRepository`、`NewsRadarService`、`NewsRadarController`），隔离接入新浪财经 7×24、同花顺 7×24 快讯、华尔街见闻 7×24 三大低风控实时源（`MarketProviders` 增设 `ths-7x24` / `wscn-7x24` 独立冷却桶），支持定时每 3 分钟自动抓取、跨源 3-gram 去重与多源印证提权，以及单选 ETF 时的按需定向深挖。

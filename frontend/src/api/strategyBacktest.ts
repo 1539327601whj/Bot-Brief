@@ -238,6 +238,50 @@ export interface ValidateStrategyResult {
   line: number | null
 }
 
+export interface PortfolioEtfItem {
+  code: string
+  name: string
+  assetGroup: string
+  shares: number
+  weightPct: number
+}
+
+export interface PaperPositionItem {
+  code: string
+  name: string
+  weightPct: number
+  shares: number
+  marketValue: number
+  unrealizedPnlPct: number
+}
+
+export interface PaperSignalAction {
+  code: string
+  name: string
+  action: string
+  targetInfo: string
+  reason: string
+  signalDate: string
+}
+
+export interface PaperTradingStateView {
+  strategyId: number
+  strategyName: string
+  enabled: boolean
+  lastSignalDate: string | null
+  runAt: string | null
+  nav: number
+  periodReturnPct: number
+  maxDrawdownPct: number
+  hasActionSignal: boolean
+  signalHeadline: string
+  targetPositions: PaperPositionItem[]
+  recentSignals: PaperSignalAction[]
+  pushed: boolean
+  pushedChannels: number
+  errorMessage: string | null
+}
+
 export interface SavedStrategySummary {
   id: number
   name: string
@@ -250,6 +294,8 @@ export interface SavedStrategySummary {
   paperTradingEnabled: boolean
   latestRunId: number | null
   latestMetrics: BacktestMetrics | null
+  lastSignalDate?: string | null
+  paperState?: PaperTradingStateView | null
   updatedAt: string | null
 }
 
@@ -347,6 +393,29 @@ export async function generateStrategyWithAi(prompt: string, currentCode?: strin
     '/strategy-backtest/ai-generate',
     { prompt, currentCode, symbols },
     { timeout: 90000 },
+  )
+  return res.data
+}
+
+export async function fetchPortfolioEtfs() {
+  const res = await api.get<ApiEnvelope<PortfolioEtfItem[]>>('/strategy-backtest/portfolio-etfs')
+  return res.data
+}
+
+export async function togglePaperTradingApi(id: number, enabled: boolean) {
+  const res = await api.put<ApiEnvelope<SavedStrategyDetail>>(
+    `/strategy-backtest/strategies/${id}/paper-toggle`,
+    null,
+    { params: { enabled } },
+  )
+  return res.data
+}
+
+export async function runPaperTradingNowApi(id: number, push = false) {
+  const res = await api.post<ApiEnvelope<PaperTradingStateView>>(
+    `/strategy-backtest/strategies/${id}/paper-run`,
+    null,
+    { params: { push }, timeout: 90000 },
   )
   return res.data
 }

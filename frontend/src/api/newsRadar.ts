@@ -192,6 +192,12 @@ export interface MacroCalendarResponse {
   note: string | null
 }
 
+export interface TrackBackfillResponse {
+  scannedCount: number
+  updatedCount: number
+  message: string
+}
+
 export interface FeedQueryParams {
   date?: string
   range?: DateRangePreset
@@ -250,4 +256,16 @@ export async function fetchMacroCalendar(days = 7): Promise<MacroCalendarRespons
 export async function triggerNewsAiRefine(batch = 6): Promise<AiRefineResponse> {
   const resp = await api.post<ApiEnvelope<AiRefineResponse>>(`/news-radar/ai-refine?batch=${batch}`, {}, { timeout: 45_000 })
   return unwrap(resp, '触发 L1 新闻 AI 精标失败')
+}
+
+export async function searchNewsRadarStocks(q: string, limit = 12): Promise<TargetCatalogItem[]> {
+  if (!q.trim()) return []
+  const qs = new URLSearchParams({ q: q.trim(), limit: String(limit) })
+  const resp = await api.get<ApiEnvelope<TargetCatalogItem[]>>(`/news-radar/search-stocks?${qs.toString()}`)
+  return unwrap(resp, '搜索全市场个股失败')
+}
+
+export async function triggerNewsTrackBackfill(days = 14): Promise<TrackBackfillResponse> {
+  const resp = await api.post<ApiEnvelope<TrackBackfillResponse>>(`/news-radar/backfill-tracks?days=${days}`, {}, { timeout: 30_000 })
+  return unwrap(resp, '回填新闻事后涨跌幅失败')
 }

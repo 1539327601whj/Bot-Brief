@@ -6,8 +6,10 @@ import {
   fetchNewsRadarAiSummary,
   fetchNewsRadarCatalog,
   fetchNewsRadarFeed,
+  searchNewsRadarStocks,
   triggerNewsAiRefine,
   triggerNewsRadarCrawl,
+  triggerNewsTrackBackfill,
   type AiSummaryResponse,
   type CatalogResponse,
   type DateRangePreset,
@@ -79,6 +81,10 @@ function polaritySymbol(polarity: string): string {
   return '●'
 }
 
+function fmtSignedPct(v: number): string {
+  return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
+}
+
 function prioritizeImpacts(impacts: ImpactTarget[], selectedCodes: string[]): ImpactTarget[] {
   if (!selectedCodes.length || impacts.length <= 1) return impacts
   const set = new Set(selectedCodes)
@@ -113,12 +119,16 @@ export default function NewsRadarPage() {
   const [appliedKeyword, setAppliedKeyword] = useState<string>('')
   const [targetSearch, setTargetSearch] = useState<string>('')
   const [activeGroupTab, setActiveGroupTab] = useState<string>('popular')
+  const [stockResults, setStockResults] = useState<TargetCatalogItem[]>([])
+  const [searchingStocks, setSearchingStocks] = useState<boolean>(false)
+  const [extraTargetNames, setExtraTargetNames] = useState<Record<string, string>>({})
 
   // 交互状态
   const [loading, setLoading] = useState<boolean>(true)
   const [loadingMore, setLoadingMore] = useState<boolean>(false)
   const [crawling, setCrawling] = useState<boolean>(false)
   const [refining, setRefining] = useState<boolean>(false)
+  const [backfilling, setBackfilling] = useState<boolean>(false)
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true)
   const [notice, setNotice] = useState<string>('')
   const [errorMsg, setErrorMsg] = useState<string>('')
@@ -218,13 +228,43 @@ export default function NewsRadarPage() {
     return () => window.removeEventListener('keydown', onKey)
   }, [activeDetail])
 
-  // 标的目录按名称查表
+  // 标的目录按名称查表（合并标准 ETF 池 + 个人持仓 + 已搜索的任意 A 股个股）
   const targetNameByCode = useMemo(() => {
     const map = new Map<string, string>()
     for (const t of catalog?.targets ?? []) map.set(t.code, t.name)
     for (const h of catalog?.userHoldings ?? []) map.set(h.code, h.name)
+    for (const [c, n] of Object.entries(extraTargetNames)) map.set(c, n)
     return map
-  }, [catalog])
+  }, [catalog, extraTargetNames])
+
+  // 全市场 A 股个股实时防抖联想（支持搜 5,000+ 本地股票与 ETF）
+  useEffect(() => {
+    const q = targetSearch.trim()
+    if (!q) {
+      setStockResults([])
+      setSearchingStocks(false)
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      setSearchingStocks(true)
+      try {
+        const list = await searchNewsRadarStocks(q, 12)
+        if (!cancelled) {
+          const etfCodeSet = new Set((catalog?.targets ?? []).map((t) => t.code))
+          setStockResults(list.filter((item) => !etfCodeSet.has(item.code)))
+        }
+      } catch {
+        if (!cancelled) setStockResults([])
+      } finally {
+        if (!cancelled) setSearchingStocks(false)
+      }
+    }, 260)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [targetSearch, catalog])
 
   // 当前分组/搜索展示的可选 ETF 芯片
   const visibleCatalogTargets = useMemo<TargetCatalogItem[]>(() => {
@@ -312,6 +352,26 @@ export default function NewsRadarPage() {
     }
   }
 
+  async function handleBackfillTracks() {
+    setBackfilling(true)
+    setErrorMsg('')
+    setNotice('')
+    try {
+      const res = await triggerNewsTrackBackfill(14)
+      setNotice(res.message)
+      await loadFeed({ silent: true })
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '事后涨跌幅回填失败')
+    } finally {
+      setBackfilling(false)
+    }
+  }
+
+  function handleSelectStockResult(item: TargetCatalogItem) {
+    setExtraTargetNames((prev) => ({ ...prev, [item.code]: item.name }))
+    toggleTarget(item.code)
+  }
+
   async function handleAiSummary() {
     setAiLoading(true)
     setErrorMsg('')
@@ -391,6 +451,15 @@ export default function NewsRadarPage() {
             />
             <span>60s 自动刷新</span>
           </label>
+          <button
+            type="button"
+            className="nr-btn"
+            onClick={handleBackfillTracks}
+            disabled={backfilling || loading || Boolean(feed?.readOnlyDemo)}
+            title="利用本地同源前复权日线，自动回填近 14 天 L1/L2 重磅新闻发布后的 T+1 / T+3 真实涨跌幅"
+          >
+            {backfilling ? '回填验证中…' : '回填 T+N 兑现度'}
+          </button>
           <button
             type="button"
             className="nr-btn"
@@ -677,7 +746,7 @@ export default function NewsRadarPage() {
             <input
               type="text"
               className="nr-target-search"
-              placeholder="快找标的（如 沪深300 / 510300 / 黄金）"
+              placeholder="搜任意 A 股或 ETF（如 茅台 / 600519 / 沪深300）"
               value={targetSearch}
               onChange={(e) => setTargetSearch(e.target.value)}
             />
@@ -724,10 +793,33 @@ export default function NewsRadarPage() {
                 </button>
               )
             })}
-            {visibleCatalogTargets.length === 0 && (
+            {visibleCatalogTargets.length === 0 && stockResults.length === 0 && !searchingStocks && (
               <span className="nr-empty-inline">未找到匹配标的，可直接用上方关键词框全文检索。</span>
             )}
           </div>
+
+          {/* 任意 A 股全市场检索匹配行（输入个股名称/代码即时浮现） */}
+          {targetSearch.trim() && (searchingStocks || stockResults.length > 0) && (
+            <div className="nr-stock-results-row">
+              <span className="nr-sub-label">全市场 A 股个股：</span>
+              {searchingStocks && <span className="nr-empty-inline">正在检索 5,000+ 本地 A 股库…</span>}
+              {stockResults.map((st) => {
+                const active = selectedTargets.includes(st.code)
+                return (
+                  <button
+                    key={st.code}
+                    type="button"
+                    className={`nr-etf-chip is-stock ${active ? 'active' : ''}`}
+                    onClick={() => handleSelectStockResult(st)}
+                    title={`点击精准聚焦「${st.name}（${st.code} · ${st.groupLabel}）」相关新闻`}
+                  >
+                    <span>{st.name}</span>
+                    <em className="tabular-nums">{st.code}</em>
+                  </button>
+                )
+              })}
+            </div>
+          )}
 
           {/* 已激活筛选状态条 */}
           {hasActiveFilters && (
@@ -909,6 +1001,24 @@ export default function NewsRadarPage() {
                         {item.hitsUserHolding && (
                           <span className="nr-hold-badge">
                             命中持仓：{item.matchedHoldingNames.slice(0, 2).join('、')}
+                          </span>
+                        )}
+                        {(item.t1ReturnPct != null || item.t3ReturnPct != null) && (
+                          <span
+                            className="nr-track-badge tabular-nums"
+                            title={`主关联标的 ${item.leadEtfCode || ''} 发布后真实涨跌幅事后验证`}
+                          >
+                            <span>事后验证</span>
+                            {item.t1ReturnPct != null && (
+                              <span className={`nr-track-val ${item.t1ReturnPct >= 0 ? 'is-up' : 'is-down'}`}>
+                                T+1 {fmtSignedPct(item.t1ReturnPct)}
+                              </span>
+                            )}
+                            {item.t3ReturnPct != null && (
+                              <span className={`nr-track-val ${item.t3ReturnPct >= 0 ? 'is-up' : 'is-down'}`}>
+                                T+3 {fmtSignedPct(item.t3ReturnPct)}
+                              </span>
+                            )}
                           </span>
                         )}
                       </div>
@@ -1099,6 +1209,21 @@ export default function NewsRadarPage() {
                                 命中持仓：{item.matchedHoldingNames.join('、')}
                               </span>
                             )}
+                            {(item.t1ReturnPct != null || item.t3ReturnPct != null) && (
+                              <span className="nr-track-badge tabular-nums">
+                                <span>兑现({item.leadEtfCode || 'ETF'})</span>
+                                {item.t1ReturnPct != null && (
+                                  <span className={`nr-track-val ${item.t1ReturnPct >= 0 ? 'is-up' : 'is-down'}`}>
+                                    T+1 {fmtSignedPct(item.t1ReturnPct)}
+                                  </span>
+                                )}
+                                {item.t3ReturnPct != null && (
+                                  <span className={`nr-track-val ${item.t3ReturnPct >= 0 ? 'is-up' : 'is-down'}`}>
+                                    T+3 {fmtSignedPct(item.t3ReturnPct)}
+                                  </span>
+                                )}
+                              </span>
+                            )}
                             <button
                               type="button"
                               className="nr-link-btn"
@@ -1194,6 +1319,21 @@ export default function NewsRadarPage() {
               <div className="nr-modal-ai-note">
                 <strong>✦ DeepSeek 传导逻辑精解：</strong>
                 <span>{activeDetail.aiNote}</span>
+              </div>
+            )}
+            {(activeDetail.t1ReturnPct != null || activeDetail.t3ReturnPct != null) && (
+              <div className="nr-modal-track-box tabular-nums">
+                <strong>📈 事后市场真实兑现验证（主关联标的 {activeDetail.leadEtfCode || 'ETF'}）：</strong>
+                {activeDetail.t1ReturnPct != null && (
+                  <span className={`nr-track-val ${activeDetail.t1ReturnPct >= 0 ? 'is-up' : 'is-down'}`}>
+                    T+1 收盘 {fmtSignedPct(activeDetail.t1ReturnPct)}
+                  </span>
+                )}
+                {activeDetail.t3ReturnPct != null && (
+                  <span className={`nr-track-val ${activeDetail.t3ReturnPct >= 0 ? 'is-up' : 'is-down'}`}>
+                    T+3 收盘 {fmtSignedPct(activeDetail.t3ReturnPct)}
+                  </span>
+                )}
               </div>
             )}
             {activeDetail.polarityReason && (

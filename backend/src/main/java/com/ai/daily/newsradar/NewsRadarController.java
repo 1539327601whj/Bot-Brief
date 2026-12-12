@@ -8,6 +8,8 @@ import com.ai.daily.newsradar.NewsRadarDTO.CatalogResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.CrawlResultResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.MacroCalendarResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.NewsRadarFeedResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.TargetCatalogItem;
+import com.ai.daily.newsradar.NewsRadarDTO.TrackBackfillResponse;
 import com.ai.daily.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,6 +33,7 @@ import java.util.List;
 public class NewsRadarController {
 
     private final NewsRadarService newsRadarService;
+    private final NewsRadarTrackBackfillService trackBackfillService;
 
     @GetMapping("/catalog")
     public Result<CatalogResponse> catalog() {
@@ -121,6 +124,34 @@ public class NewsRadarController {
         } catch (RuntimeException e) {
             log.error("生成实时资讯 AI 总结失败", e);
             return Result.error(500, "生成 AI 总结失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/search-stocks")
+    public Result<List<TargetCatalogItem>> searchStocks(
+            @RequestParam(name = "q", defaultValue = "") String q,
+            @RequestParam(name = "limit", defaultValue = "12") int limit) {
+        try {
+            boolean demo = SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
+            Long userId = demo ? null : SecurityUtils.requireUserId();
+            return Result.ok(newsRadarService.searchStocks(userId, demo, q, limit));
+        } catch (RuntimeException e) {
+            log.warn("搜索全市场 A 股标的失败: {}", e.getMessage());
+            return Result.ok(List.of());
+        }
+    }
+
+    @PostMapping("/backfill-tracks")
+    public Result<TrackBackfillResponse> backfillTracks(
+            @RequestParam(name = "days", defaultValue = "14") int days) {
+        if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
+            return Result.error(403, "公开 Demo 账户为只读演示，登录正式账户后可触发事后涨跌幅回填。");
+        }
+        try {
+            return Result.ok(trackBackfillService.backfillRecentTracks(days, 150));
+        } catch (RuntimeException e) {
+            log.error("手动回填新闻 T+1/T+3 涨跌幅失败", e);
+            return Result.error(500, "事后验证回填失败：" + e.getMessage());
         }
     }
 
