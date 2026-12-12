@@ -760,3 +760,149 @@
   color: var(--text);
   cursor: pointer;
 }
+
+/* AI 深度诊断与 60 日相关性矩阵 */
+.pf-style-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.72);
+}
+
+.pf-style-track {
+  display: flex;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(var(--fill-muted-rgb), 0.4);
+}
+
+.pf-style-seg-growth {
+  background: var(--accent);
+}
+
+.pf-style-seg-balanced {
+  background: var(--warning);
+}
+
+.pf-style-seg-defense {
+  background: var(--teal);
+}
+
+.pf-style-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.pf-corr-pairs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.pf-corr-pair-card {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  padding: 10px 12px;
+  background: rgba(var(--panel-soft-rgb), 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pf-corr-pair-HIGH {
+  border-color: rgba(var(--danger-rgb), 0.45);
+  background: rgba(var(--danger-rgb), 0.08);
+}
+
+.pf-corr-pair-MEDIUM {
+  border-color: rgba(var(--warning-rgb), 0.42);
+  background: rgba(var(--warning-rgb), 0.07);
+}
+
+.pf-corr-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.pf-corr-table th,
+.pf-corr-table td {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pf-corr-table th {
+  color: var(--text-muted);
+  background: rgba(var(--surface-1-rgb), 0.75);
+}
+
+.pf-corr-cell-self {
+  color: var(--text-subtle);
+  background: rgba(var(--surface-2-rgb), 0.45);
+}
+
+.pf-corr-cell-high {
+  color: var(--danger);
+  font-weight: 700;
+  background: rgba(var(--danger-rgb), 0.16);
+}
+
+.pf-corr-cell-med {
+  color: var(--warning);
+  font-weight: 600;
+  background: rgba(var(--warning-rgb), 0.14);
+}
+
+.pf-corr-cell-low {
+  color: var(--teal);
+  background: rgba(var(--teal-rgb), 0.08);
+}
+
+.pf-ai-markdown {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.72);
+  padding: 16px 20px;
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--text);
+}
+
+.pf-ai-markdown h3 {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--teal);
+  margin: 14px 0 6px;
+}
+
+.pf-ai-markdown h3:first-child {
+  margin-top: 0;
+}
+
+.pf-ai-markdown ul,
+.pf-ai-markdown ol {
+  margin: 4px 0 10px;
+  padding-left: 20px;
+}
+
+.pf-ai-markdown p {
+  margin: 6px 0;
+}
+
+.pf-detail-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--text);
+  line-height: 1.55;
+}

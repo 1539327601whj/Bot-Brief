@@ -671,44 +671,57 @@ public final class TonghuashunHoldingsParser {
     }
 
     public static String inferAssetGroup(String assetType, String rawCode, String name) {
-        String text = (name == null ? "" : name) + " " + (rawCode == null ? "" : rawCode);
-        if (text.contains("国债") || text.contains("城投债") || text.contains("信用债")
-                || text.contains("短融") || text.contains("货币") || text.contains("银华日利")
-                || text.contains("华宝添益") || text.contains("债ETF") || text.contains("债券")) {
+        String text = ((name == null ? "" : name) + " " + (rawCode == null ? "" : rawCode))
+                .toUpperCase(Locale.ROOT);
+        if (containsAny(text, "国债", "城投债", "信用债", "短融", "货币", "银华日利", "华宝添益", "债ETF", "债券", "可转债")) {
             return "bond";
         }
-        if ((text.contains("黄金") || text.contains("上海金") || text.contains("豆粕") || text.contains("有色"))
-                && !text.contains("黄金股") && !text.contains("黄金产业") && !text.contains("金矿")) {
+        if (containsAny(text, "黄金", "上海金", "豆粕", "商品")
+                && !containsAny(text, "黄金股", "黄金产业", "金矿")) {
             if (InstrumentCode.ETF.equals(assetType) || text.contains("ETF") || text.contains("LOF")) {
                 return "gold";
             }
         }
-        if (text.contains("纳指") || text.contains("纳斯达克") || text.contains("标普") || text.contains("恒生")
-                || text.contains("中概") || text.contains("港股") || text.contains("德国") || text.contains("日经")
-                || text.contains("印度") || text.contains("QDII") || text.contains("香港")) {
+        if (containsAny(text, "纳指", "纳斯达克", "标普", "恒生", "恒科", "中概", "港股", "德国", "日经",
+                "印度", "沙特", "东南亚", "QDII", "香港", "道琼斯", "美股")) {
             return "overseas";
         }
-        if (text.contains("红利") || text.contains("低波") || text.contains("高股息")) {
+        if (containsAny(text, "红利", "低波", "高股息", "自由现金流")) {
             return "dividend";
         }
-        if (text.contains("创业板") || text.contains("科创") || text.contains("双创")) {
-            return "chinext";
-        }
-        if (text.contains("沪深300") || text.contains("中证500") || text.contains("中证1000")
-                || text.contains("A500") || text.contains("上证50") || text.contains("宽基")) {
-            return "csi300";
-        }
         if (InstrumentCode.ETF.equals(assetType)) {
-            if (text.contains("科技") || text.contains("半导体") || text.contains("芯片")
-                    || text.contains("人工智能") || text.contains("AI") || text.contains("机器人")
-                    || text.contains("通信") || text.contains("算力") || text.contains("软件")
-                    || text.contains("新能源") || text.contains("光伏") || text.contains("军工")
-                    || text.contains("医药") || text.contains("消费")) {
+            if (containsAny(text, "消费", "白酒", "食品", "饮料", "养殖", "农业", "畜牧", "医药", "医疗",
+                    "创新药", "中药", "生物", "旅游", "家电", "酿酒", "农牧")) {
+                return "consumer";
+            }
+            if (containsAny(text, "卫星", "军工", "航空", "航天", "国防", "新能源", "光伏", "电池", "锂电",
+                    "汽车", "电动车", "智能车", "机械", "电网", "储能", "工业母机", "低空", "高端装备")) {
+                return "manufacturing";
+            }
+            if (containsAny(text, "地产", "房地产", "煤炭", "有色", "钢铁", "化工", "石油", "油气", "稀土",
+                    "建材", "基建", "券商", "证券", "银行", "保险", "金融", "黄金股", "资源", "电力", "公用")) {
+                return "cycle";
+            }
+            if (containsAny(text, "半导体", "芯片", "半导", "人工智能", "AI", "机器人", "通信", "算力",
+                    "软件", "计算机", "电子", "传媒", "游戏", "大数据", "云计算", "信创", "5G", "科技", "信息", "互联网")) {
                 return "technology";
+            }
+            if (containsAny(text, "创业板", "创业", "科创", "双创")) {
+                return "chinext";
+            }
+            if (containsAny(text, "沪深300", "中证500", "中证1000", "中证2000", "A500", "A50", "上证50", "宽基")) {
+                return "csi300";
             }
             return "csi300";
         }
         return "stock_core";
+    }
+
+    private static boolean containsAny(String text, String... keywords) {
+        for (String kw : keywords) {
+            if (text.contains(kw)) return true;
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------

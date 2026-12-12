@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import * as echarts from 'echarts'
+import ReactMarkdown from 'react-markdown'
 import {
+  backfillPortfolioHistory,
   confirmPortfolioImport,
   deletePortfolioHolding,
   fetchPortfolioOverview,
   fetchUserPushChannels,
   pushPortfolioReportNow,
+  reclassifyPortfolioHoldings,
+  runPortfolioAiDiagnosis,
   updatePortfolioSettings,
   upsertPortfolioHolding,
   type HoldingView,
+  type PortfolioAiDiagnosisResponse,
   type PortfolioOverviewView,
   type UserPushChannelOption,
 } from '../../api/portfolio'
@@ -145,6 +150,12 @@ export default function PortfolioPage() {
   const [pushPreview, setPushPreview] = useState<string | null>(null)
   const [channels, setChannels] = useState<UserPushChannelOption[]>([])
   const [showLogs, setShowLogs] = useState(false)
+  const [backfilling, setBackfilling] = useState(false)
+  const [reclassifying, setReclassifying] = useState(false)
+  const [actionDetails, setActionDetails] = useState<string[]>([])
+  const [aiLoading, setAiLoading] = useState(false)
+  const [aiReport, setAiReport] = useState<PortfolioAiDiagnosisResponse | null>(null)
+  const [showCorrMatrix, setShowCorrMatrix] = useState(false)
 
   // 手动添加/编辑表单状态
   const [formCode, setFormCode] = useState('')
@@ -354,6 +365,7 @@ export default function PortfolioPage() {
   async function handlePushNow() {
     setError('')
     setMessage('')
+    setActionDetails([])
     setPushPreview(null)
     setPushing(true)
     try {
@@ -366,6 +378,70 @@ export default function PortfolioPage() {
       setError(err instanceof Error ? err.message : '发送体检报告失败')
     } finally {
       setPushing(false)
+    }
+  }
+
+  async function handleBackfillHistory() {
+    setError('')
+    setMessage('')
+    setActionDetails([])
+    setBackfilling(true)
+    try {
+      const res = await backfillPortfolioHistory()
+      setOverview(res.overview)
+      setActionDetails(res.details)
+      setMessage(
+        `历史数据核查完成：共 ${res.totalChecked} 只持仓，本次新补齐 ${res.backfilledCount} 只，原本已齐全 ${res.alreadyReadyCount} 只` +
+          (res.skippedOrFailedCount > 0 ? `，未补齐 ${res.skippedOrFailedCount} 只` : ''),
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '补齐持仓历史数据失败')
+    } finally {
+      setBackfilling(false)
+    }
+  }
+
+  async function handleReclassify() {
+    setError('')
+    setMessage('')
+    setActionDetails([])
+    setReclassifying(true)
+    try {
+      const res = await reclassifyPortfolioHoldings()
+      setOverview(res.overview)
+      setActionDetails(res.details)
+      setMessage(
+        res.updatedCount > 0
+          ? `已按最新细分行业规则校准 ${res.updatedCount} 只持仓的资产分类`
+          : '当前所有持仓均已匹配最新行业分类，无需调整',
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '智能校准分类失败')
+    } finally {
+      setReclassifying(false)
+    }
+  }
+
+  async function handleAiDiagnosis() {
+    setError('')
+    setAiLoading(true)
+    try {
+      const res = await runPortfolioAiDiagnosis()
+      setAiReport(res)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '执行组合深度诊断失败')
+    } finally {
+      setAiLoading(false)
+    }
+  }
+
+  async function handleCopyAiReport() {
+    if (!aiReport?.markdownReport) return
+    try {
+      await navigator.clipboard.writeText(aiReport.markdownReport)
+      setMessage('已复制组合深度诊断报告（Markdown）到剪贴板')
+    } catch {
+      setError('当前浏览器不允许自动复制，请手动选中文本复制')
     }
   }
 
@@ -432,6 +508,14 @@ export default function PortfolioPage() {
           <button
             type="button"
             className="pf-btn pf-btn-accent"
+            disabled={aiLoading || overview.totalCount === 0}
+            onClick={handleAiDiagnosis}
+          >
+            {aiLoading ? 'DeepSeek 诊断中...' : 'AI 组合深度诊断'}
+          </button>
+          <button
+            type="button"
+            className="pf-btn"
             disabled={overview.readOnly || pushing || overview.totalCount === 0}
             onClick={handlePushNow}
           >
@@ -467,7 +551,25 @@ export default function PortfolioPage() {
         </div>
       )}
 
-      {message && <div className="pf-banner pf-banner-ok">{message}</div>}
+      {message && (
+        <div className="pf-banner pf-banner-ok" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
+          <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <span>{message}</span>
+            {actionDetails.length > 0 && (
+              <button type="button" className="pf-btn pf-btn-sm" onClick={() => setActionDetails([])}>
+                收起明细
+              </button>
+            )}
+          </div>
+          {actionDetails.length > 0 && (
+            <ul className="pf-detail-list">
+              {actionDetails.map((d, idx) => (
+                <li key={idx}>{d}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {error && <div className="pf-banner pf-banner-err">{error}</div>}
 
       {/* 六宫格核心资产 KPI */}
@@ -603,7 +705,36 @@ export default function PortfolioPage() {
             <span className="pf-card-sub">支持 A 股个股与 ETF 混排；点击标的名称直达「代码查询」查看完整六维评分与深度研报</span>
           </div>
           {!overview.readOnly && (
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {(() => {
+                const missingPosCount = overview.holdings.filter(
+                  h => !h.diagnosis || h.diagnosis.positionKey === 'UNKNOWN',
+                ).length
+                return (
+                  <button
+                    type="button"
+                    className={`pf-btn pf-btn-sm ${missingPosCount > 0 ? 'pf-btn-accent' : ''}`}
+                    disabled={backfilling || overview.totalCount === 0}
+                    onClick={handleBackfillHistory}
+                    title="为本地暂无历史日线的持仓 ETF/股票温和补齐前复权日线以计算 1 年分位与均线趋势"
+                  >
+                    {backfilling
+                      ? '正在补齐日线...'
+                      : missingPosCount > 0
+                        ? `一键补齐缺失分位（${missingPosCount} 只）`
+                        : '检查补齐历史分位'}
+                  </button>
+                )
+              })()}
+              <button
+                type="button"
+                className="pf-btn pf-btn-sm"
+                disabled={reclassifying || overview.totalCount === 0}
+                onClick={handleReclassify}
+                title="按细分行业规则自动将消费/养殖/地产/半导体/军工卫星等持仓重新归入对应类别"
+              >
+                {reclassifying ? '校准中...' : '智能校准行业分类'}
+              </button>
               <button type="button" className="pf-btn pf-btn-sm pf-btn-primary" onClick={() => setImportOpen(true)}>
                 更新同花顺持仓
               </button>
@@ -809,6 +940,163 @@ export default function PortfolioPage() {
             </table>
           </div>
         </div>
+      </section>
+
+      {/* AI 组合深度诊断与近 60 日相关性体检 */}
+      <section className="pf-card">
+        <div className="pf-card-head">
+          <div>
+            <h3 className="pf-card-title">DeepSeek 组合深度诊断 & 近 60 交易日相关性体检</h3>
+            <span className="pf-card-sub">
+              量化隐藏的「同涨同跌」重叠持仓对与成长/防守风格占比，结合 DeepSeek 输出人话版组合体检与复核清单
+            </span>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {aiReport && (
+              <button type="button" className="pf-btn pf-btn-sm" onClick={handleCopyAiReport}>
+                复制诊断报告
+              </button>
+            )}
+            <button
+              type="button"
+              className="pf-btn pf-btn-sm pf-btn-accent"
+              disabled={aiLoading || overview.totalCount === 0}
+              onClick={handleAiDiagnosis}
+            >
+              {aiLoading ? 'DeepSeek 正在综合诊断（约 10–25 秒）...' : aiReport ? '重新生成深度诊断' : '一键生成组合深度诊断'}
+            </button>
+          </div>
+        </div>
+
+        {!aiReport ? (
+          <div className="pf-empty">
+            <span>
+              点击「一键生成组合深度诊断」，系统将先基于本地日线算出你所有持仓间的 <strong>近 60 日收益率相关系数</strong>（识别看似分散实则高度联动的标的组合）与 <strong>攻守风格占比</strong>，再调用 DeepSeek 生成针对你当前实盘的深度体检。
+            </span>
+            <span className="pf-card-sub">提示：若尚有持仓显示「待补历史分位」，建议先点上方「一键补齐缺失分位」再生成诊断，相关性覆盖会更完整。</span>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {aiReport.fallbackNote && <div className="pf-banner pf-banner-info">{aiReport.fallbackNote}</div>}
+
+            {/* 攻守风格暴露条 */}
+            <div className="pf-style-bar-wrap">
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, fontSize: 13 }}>
+                <strong>组合风格画像：{aiReport.styleExposure.styleLabel}</strong>
+                <span className="pf-card-sub">
+                  生成时间：{aiReport.generatedAt} · {aiReport.aiGenerated ? 'DeepSeek 深度研判' : '本地量化规则版'}
+                </span>
+              </div>
+              <div className="pf-style-track" aria-label="成长/均衡/防守风格占比">
+                <div
+                  className="pf-style-seg-growth"
+                  style={{ width: `${aiReport.styleExposure.growthPct}%` }}
+                  title={`成长弹性 ${aiReport.styleExposure.growthPct}%`}
+                />
+                <div
+                  className="pf-style-seg-balanced"
+                  style={{ width: `${aiReport.styleExposure.balancedPct}%` }}
+                  title={`均衡消费周期 ${aiReport.styleExposure.balancedPct}%`}
+                />
+                <div
+                  className="pf-style-seg-defense"
+                  style={{ width: `${aiReport.styleExposure.defensePct}%` }}
+                  title={`防守缓冲 ${aiReport.styleExposure.defensePct}%`}
+                />
+              </div>
+              <div className="pf-style-legend">
+                <span>成长/弹性（科技/创业/海外/制造）：<strong>{aiReport.styleExposure.growthPct}%</strong></span>
+                <span>均衡/顺周期（宽基/消费医药/地产金融/个股）：<strong>{aiReport.styleExposure.balancedPct}%</strong></span>
+                <span>防守缓冲（红利/黄金/固收/现金）：<strong>{aiReport.styleExposure.defensePct}%</strong></span>
+              </div>
+            </div>
+
+            {/* 高相关性持仓对 */}
+            {aiReport.highCorrelationPairs.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <strong style={{ fontSize: 13.5 }}>
+                    检出 {aiReport.highCorrelationPairs.length} 组显著同涨同跌持仓对（近 60 日相关系数 ≥ 0.55）
+                  </strong>
+                  {aiReport.matrixCodes.length >= 2 && (
+                    <button
+                      type="button"
+                      className="pf-btn pf-btn-sm"
+                      onClick={() => setShowCorrMatrix(v => !v)}
+                    >
+                      {showCorrMatrix ? '收起完整相关系数矩阵' : '展开完整相关系数矩阵'}
+                    </button>
+                  )}
+                </div>
+                <div className="pf-corr-pairs">
+                  {aiReport.highCorrelationPairs.slice(0, 6).map(p => (
+                    <div key={`${p.codeA}-${p.codeB}`} className={`pf-corr-pair-card pf-corr-pair-${p.riskLevel}`}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <strong style={{ fontSize: 13 }}>
+                          {p.nameA} × {p.nameB}
+                        </strong>
+                        <span className={`pf-tag ${p.riskLevel === 'HIGH' ? 'pf-tag-high' : 'pf-tag-warn'}`}>
+                          相关系数 {p.correlation.toFixed(2)}
+                        </span>
+                      </div>
+                      <span className="pf-card-sub">
+                        近 {p.overlapDays} 个交易日同步统计 ·{' '}
+                        {p.riskLevel === 'HIGH' ? '高度共振，建议合并核算仓位风险' : '中高度联动，波动易叠加'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 完整 60 日相关系数热力表（可展开） */}
+            {showCorrMatrix && aiReport.matrixCodes.length >= 2 && (
+              <div className="pf-table-wrap">
+                <table className="pf-corr-table">
+                  <thead>
+                    <tr>
+                      <th>标的</th>
+                      {aiReport.matrixNames.map((n, idx) => (
+                        <th key={aiReport.matrixCodes[idx]}>{n}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {aiReport.matrixNames.map((rowName, i) => (
+                      <tr key={aiReport.matrixCodes[i]}>
+                        <th style={{ textAlign: 'left' }}>{rowName}</th>
+                        {aiReport.correlationMatrix[i]?.map((val, j) => {
+                          const cls =
+                            i === j
+                              ? 'pf-corr-cell-self'
+                              : val == null
+                                ? ''
+                                : val >= 0.75
+                                  ? 'pf-corr-cell-high'
+                                  : val >= 0.55
+                                    ? 'pf-corr-cell-med'
+                                    : val <= 0.2
+                                      ? 'pf-corr-cell-low'
+                                      : ''
+                          return (
+                            <td key={`${i}-${j}`} className={cls}>
+                              {val == null ? '--' : val.toFixed(2)}
+                            </td>
+                          )
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* DeepSeek Markdown 诊断正文 */}
+            <div className="pf-ai-markdown">
+              <ReactMarkdown>{aiReport.markdownReport}</ReactMarkdown>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 手动推送预览（如果有） */}

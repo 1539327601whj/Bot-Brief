@@ -5,18 +5,23 @@ import com.ai.daily.entity.MarketValuationHistory;
 import com.ai.daily.entity.PushChannel;
 import com.ai.daily.entity.Report;
 import com.ai.daily.portfolio.PortfolioDTO.AccountSettingsView;
+import com.ai.daily.portfolio.PortfolioDTO.BackfillHistoryResponse;
 import com.ai.daily.portfolio.PortfolioDTO.HoldingView;
 import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmRequest;
 import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmResponse;
 import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmRow;
 import com.ai.daily.portfolio.PortfolioDTO.ImportPreviewResponse;
+import com.ai.daily.portfolio.PortfolioDTO.PortfolioAiDiagnosisResponse;
 import com.ai.daily.portfolio.PortfolioDTO.PortfolioAlertView;
 import com.ai.daily.portfolio.PortfolioDTO.PortfolioOverviewView;
 import com.ai.daily.portfolio.PortfolioDTO.PushReportResponse;
+import com.ai.daily.portfolio.PortfolioDTO.ReclassifyResponse;
+import com.ai.daily.portfolio.PortfolioDTO.StyleExposureView;
 import com.ai.daily.portfolio.PortfolioDTO.SyncLogView;
 import com.ai.daily.portfolio.PortfolioDTO.UpdateSettingsRequest;
 import com.ai.daily.portfolio.PortfolioDTO.UpsertHoldingRequest;
 import com.ai.daily.screener.AltQuoteSource;
+import com.ai.daily.screener.CodeLookupService;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
 import com.ai.daily.screener.IndexFundPool;
 import com.ai.daily.screener.MarketDataClient;
@@ -26,9 +31,11 @@ import com.ai.daily.screener.PricePosition;
 import com.ai.daily.screener.PricePositionCalculator;
 import com.ai.daily.screener.ScreenerPrefetchService;
 import com.ai.daily.screener.StockRow;
+import com.ai.daily.screener.v2.EtfLiveKlineService;
 import com.ai.daily.screener.v2.OnDemandSyncService;
 import com.ai.daily.screener.v2.TechnicalCalculator;
 import com.ai.daily.screener.v2.ValuationMath;
+import com.ai.daily.service.AiClientService;
 import com.ai.daily.service.EtfPriceHistoryService;
 import com.ai.daily.service.MarketValuationHistoryService;
 import com.ai.daily.service.PushChannelService;
@@ -80,7 +87,8 @@ public class PortfolioService {
     private static final long INTRADAY_QUOTE_TTL_SECONDS = 45;
     private static final long OFFHOURS_QUOTE_TTL_SECONDS = 600;
     private static final int MAX_HOLDINGS_PER_USER = 100;
-    private static final String VALUATION_SOURCE_EASTMONEY = "eastmoney-valuation";
+    private static final int MAX_BACKFILL_PER_CALL = 12;
+    private static final String VALUATION_SOURCE_EASTMONEY = CodeLookupService.SOURCE_VALUEANALYSIS;
 
     private final PortfolioRepository portfolioRepository;
     private final InstrumentResolver instrumentResolver;
@@ -96,6 +104,12 @@ public class PortfolioService {
     private final PortfolioVisionOcrClient visionOcrClient;
     private final PushChannelService pushChannelService;
     private final PushDispatcher pushDispatcher;
+    @Nullable
+    private final EtfLiveKlineService etfLiveKlineService;
+    @Nullable
+    private final OnDemandSyncService onDemandSyncService;
+    @Nullable
+    private final AiClientService aiClientService;
     private final Clock clock;
 
     private record QuoteCacheEntry(Map<String, MarketDataClient.EtfQuote> quotes, LocalDateTime fetchedAt) {}
@@ -114,11 +128,15 @@ public class PortfolioService {
             @Nullable MarketPulseService marketPulseService,
             PortfolioVisionOcrClient visionOcrClient,
             PushChannelService pushChannelService,
-            PushDispatcher pushDispatcher) {
+            PushDispatcher pushDispatcher,
+            @Nullable EtfLiveKlineService etfLiveKlineService,
+            @Nullable OnDemandSyncService onDemandSyncService,
+            @Nullable AiClientService aiClientService) {
         this(portfolioRepository, instrumentResolver, indexFundPool, altQuoteSource,
                 warehouseRepository, valuationHistoryService, etfPriceHistoryService,
                 prefetchService, marketPulseService, visionOcrClient,
-                pushChannelService, pushDispatcher, Clock.system(SHANGHAI));
+                pushChannelService, pushDispatcher, etfLiveKlineService,
+                onDemandSyncService, aiClientService, Clock.system(SHANGHAI));
     }
 
     PortfolioService(
@@ -135,6 +153,29 @@ public class PortfolioService {
             PushChannelService pushChannelService,
             PushDispatcher pushDispatcher,
             Clock clock) {
+        this(portfolioRepository, instrumentResolver, indexFundPool, altQuoteSource,
+                warehouseRepository, valuationHistoryService, etfPriceHistoryService,
+                prefetchService, marketPulseService, visionOcrClient,
+                pushChannelService, pushDispatcher, null, null, null, clock);
+    }
+
+    PortfolioService(
+            PortfolioRepository portfolioRepository,
+            InstrumentResolver instrumentResolver,
+            IndexFundPool indexFundPool,
+            AltQuoteSource altQuoteSource,
+            WarehouseRepository warehouseRepository,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable ScreenerPrefetchService prefetchService,
+            @Nullable MarketPulseService marketPulseService,
+            PortfolioVisionOcrClient visionOcrClient,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher,
+            @Nullable EtfLiveKlineService etfLiveKlineService,
+            @Nullable OnDemandSyncService onDemandSyncService,
+            @Nullable AiClientService aiClientService,
+            Clock clock) {
         this.portfolioRepository = portfolioRepository;
         this.instrumentResolver = instrumentResolver;
         this.indexFundPool = indexFundPool;
@@ -147,6 +188,9 @@ public class PortfolioService {
         this.visionOcrClient = visionOcrClient;
         this.pushChannelService = pushChannelService;
         this.pushDispatcher = pushDispatcher;
+        this.etfLiveKlineService = etfLiveKlineService;
+        this.onDemandSyncService = onDemandSyncService;
+        this.aiClientService = aiClientService;
         this.clock = clock;
     }
 
@@ -468,6 +512,240 @@ public class PortfolioService {
             portfolioRepository.markHealthPushed(userId, today);
         }
         return new PushReportResponse(sent, failed, title, summary, markdown);
+    }
+
+    // ------------------------------------------------------------------
+    // 一键智能校准行业分类、补齐缺失历史日线、近 60 日相关性矩阵与 DeepSeek 深度诊断
+    // ------------------------------------------------------------------
+
+    @Transactional
+    public ReclassifyResponse reclassifyHoldings(Long userId) {
+        List<PortfolioRepository.HoldingRow> holdings = portfolioRepository.listHoldings(userId);
+        List<String> details = new ArrayList<>();
+        int updated = 0;
+        for (PortfolioRepository.HoldingRow h : holdings) {
+            String nextGroup = TonghuashunHoldingsParser.inferAssetGroup(h.assetType(), h.rawCode(), h.name());
+            if (!nextGroup.equals(h.assetGroup())) {
+                portfolioRepository.updateHoldingAssetGroup(userId, h.instrumentCode(), nextGroup);
+                updated++;
+                details.add(h.name() + "（" + h.rawCode() + "）："
+                        + PortfolioDTO.labelOfGroup(h.assetGroup()) + " → " + PortfolioDTO.labelOfGroup(nextGroup));
+            }
+        }
+        return new ReclassifyResponse(updated, details, overview(userId));
+    }
+
+    public BackfillHistoryResponse backfillMissingHistory(Long userId) {
+        List<PortfolioRepository.HoldingRow> holdings = portfolioRepository.listHoldings(userId);
+        if (holdings.isEmpty()) {
+            return new BackfillHistoryResponse(0, 0, 0, 0,
+                    List.of("当前尚无持仓记录，请先导入持仓。"), overview(userId));
+        }
+
+        LocalDate today = LocalDate.now(clock);
+        Map<String, List<PricePositionCalculator.Bar>> localSeries = loadLocalCloseSeries(holdings, today.minusDays(420), today);
+
+        List<String> details = new ArrayList<>();
+        int alreadyReady = 0;
+        int backfilled = 0;
+        int skippedOrFailed = 0;
+        int attempted = 0;
+
+        for (PortfolioRepository.HoldingRow h : holdings) {
+            List<PricePositionCalculator.Bar> existing = localSeries.getOrDefault(h.rawCode(), List.of());
+            boolean needPrice = existing.size() < 60;
+            boolean needStockVal = false;
+            if (InstrumentCode.STOCK.equals(h.assetType())) {
+                try {
+                    long vc = warehouseRepository.countValuations(h.instrumentCode(), VALUATION_SOURCE_EASTMONEY);
+                    needStockVal = vc < 120;
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
+
+            if (!needPrice && !needStockVal) {
+                alreadyReady++;
+                continue;
+            }
+            if (attempted >= MAX_BACKFILL_PER_CALL) {
+                skippedOrFailed++;
+                details.add("已达单次温和补齐上限（" + MAX_BACKFILL_PER_CALL + " 只），其余标的请稍后再点一次继续补齐。");
+                break;
+            }
+            attempted++;
+            if (attempted > 1) {
+                try {
+                    Thread.sleep(200L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+
+            String market = (h.market() == null || h.market().isBlank())
+                    ? InstrumentCode.guessMarket(h.rawCode()) : h.market();
+            try {
+                if (InstrumentCode.ETF.equals(h.assetType())) {
+                    if (etfLiveKlineService == null) {
+                        skippedOrFailed++;
+                        details.add(h.name() + "（" + h.rawCode() + "）：日线补齐服务未启用");
+                        continue;
+                    }
+                    List<WarehouseRows.PriceBar> fetched = etfLiveKlineService.fetchAndStore(
+                            InstrumentCode.etf(h.rawCode(), market), h.name(), false);
+                    if (fetched.size() >= 20) {
+                        backfilled++;
+                        details.add(h.name() + "（" + h.rawCode() + "）：已补齐 " + fetched.size() + " 根腾讯前复权日线");
+                    } else if (!fetched.isEmpty()) {
+                        backfilled++;
+                        details.add(h.name() + "（" + h.rawCode() + "）：仅获取到 " + fetched.size() + " 根日线（可能上市时间较短，暂不足计算 1 年分位）");
+                    } else {
+                        skippedOrFailed++;
+                        details.add(h.name() + "（" + h.rawCode() + "）：暂未取到可用日线（可能处于限流冷却或新上市）");
+                    }
+                } else {
+                    if (onDemandSyncService == null) {
+                        skippedOrFailed++;
+                        details.add(h.name() + "（" + h.rawCode() + "）：个股补齐服务未启用");
+                        continue;
+                    }
+                    OnDemandSyncService.SyncReport sr = onDemandSyncService.sync(
+                            InstrumentCode.stock(h.rawCode(), market), h.name());
+                    if (sr != null && sr.fetchedFromSource()) {
+                        backfilled++;
+                        details.add(h.name() + "（" + h.rawCode() + "）：已同步最新日线/估值历史");
+                    } else {
+                        skippedOrFailed++;
+                        details.add(h.name() + "（" + h.rawCode() + "）：本地已复用缓存或数据源冷却中");
+                    }
+                }
+            } catch (Exception e) {
+                skippedOrFailed++;
+                log.warn("补齐持仓历史数据失败 code={}: {}", h.rawCode(), e.getMessage());
+                details.add(h.name() + "（" + h.rawCode() + "）：补齐失败（" + e.getMessage() + "）");
+            }
+        }
+
+        return new BackfillHistoryResponse(
+                holdings.size(), backfilled, alreadyReady, skippedOrFailed, details, overview(userId));
+    }
+
+    public PortfolioAiDiagnosisResponse deepAiDiagnosis(Long userId, boolean demoMode) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        PortfolioOverviewView view = demoMode ? demoOverview() : overview(userId);
+        if (view.totalCount() == 0) {
+            throw new IllegalArgumentException("当前尚无持仓记录，请先导入同花顺持仓后再执行深度诊断");
+        }
+
+        StyleExposureView style = PortfolioDeepDiagnosis.computeStyleExposure(view);
+        PortfolioDeepDiagnosis.CorrelationMatrixResult corrResult;
+        if (demoMode) {
+            corrResult = new PortfolioDeepDiagnosis.CorrelationMatrixResult(
+                    List.of(), List.of(), List.of(), List.of());
+        } else {
+            List<PortfolioRepository.HoldingRow> rawRows = portfolioRepository.listHoldings(userId);
+            Map<String, List<PricePositionCalculator.Bar>> series = loadLocalCloseSeries(
+                    rawRows, now.toLocalDate().minusDays(160), now.toLocalDate());
+            corrResult = PortfolioDeepDiagnosis.computeCorrelations(view.holdings(), series, 60);
+        }
+
+        boolean aiGenerated = false;
+        String markdown = null;
+        String fallbackNote = null;
+
+        if (!demoMode && aiClientService != null) {
+            try {
+                List<AiClientService.AiMessage> msgs = List.of(
+                        new AiClientService.AiMessage("system", PortfolioDeepDiagnosis.buildAiSystemPrompt()),
+                        new AiClientService.AiMessage("user",
+                                PortfolioDeepDiagnosis.buildAiUserFactsPrompt(view, style, corrResult.pairs())));
+                String aiReply = aiClientService.chat(msgs, 0.35, 1600, 40_000);
+                if (isUsableAiReply(aiReply)) {
+                    aiGenerated = true;
+                    markdown = aiReply.trim();
+                } else {
+                    fallbackNote = "DeepSeek 返回降级提示（" + (aiReply == null ? "空响应" : aiReply.trim())
+                            + "），已自动展示纯规则量化体检报告。";
+                }
+            } catch (Exception e) {
+                log.warn("调用 DeepSeek 持仓深度诊断失败，回退规则报告: {}", e.getMessage());
+                fallbackNote = "DeepSeek 诊断超时或暂不可用，已自动展示纯规则量化体检报告。";
+            }
+        } else if (demoMode) {
+            fallbackNote = "公开演示模式展示纯规则深度体检报告；登录正式账号后可一键调用 DeepSeek 生成个性化诊断。";
+        }
+
+        if (markdown == null) {
+            markdown = PortfolioDeepDiagnosis.buildRuleFallbackMarkdown(view, style, corrResult.pairs());
+        }
+
+        return new PortfolioAiDiagnosisResponse(
+                aiGenerated,
+                now.format(TIME_FMT),
+                style,
+                corrResult.pairs(),
+                corrResult.codes(),
+                corrResult.names(),
+                corrResult.matrix(),
+                markdown,
+                fallbackNote,
+                PortfolioDTO.DISCLAIMER);
+    }
+
+    private Map<String, List<PricePositionCalculator.Bar>> loadLocalCloseSeries(
+            List<PortfolioRepository.HoldingRow> holdings, LocalDate from, LocalDate today) {
+        Map<String, List<PricePositionCalculator.Bar>> out = new LinkedHashMap<>();
+        if (holdings == null || holdings.isEmpty()) return out;
+
+        List<String> keys = holdings.stream().map(PortfolioRepository.HoldingRow::instrumentCode).toList();
+        Map<String, List<WarehouseRows.PriceBar>> warehouseByKey = new HashMap<>();
+        try {
+            for (WarehouseRows.PriceBar bar : warehouseRepository.pricesFromBatch(keys, "QFQ", from)) {
+                warehouseByKey.computeIfAbsent(bar.instrumentCode(), k -> new ArrayList<>()).add(bar);
+            }
+        } catch (Exception ignored) {
+            // fallback per-symbol
+        }
+
+        for (PortfolioRepository.HoldingRow h : holdings) {
+            List<WarehouseRows.PriceBar> bars = warehouseByKey.getOrDefault(h.instrumentCode(), List.of());
+            if (bars.size() >= 20) {
+                List<PricePositionCalculator.Bar> mapped = bars.stream()
+                        .filter(b -> b.tradeDate() != null && b.closePrice() != null && b.closePrice().signum() > 0)
+                        .map(b -> new PricePositionCalculator.Bar(b.tradeDate(), b.closePrice()))
+                        .toList();
+                out.put(h.rawCode(), mapped);
+            } else if (InstrumentCode.ETF.equals(h.assetType())) {
+                try {
+                    List<EtfPriceHistory> hist = etfPriceHistoryService.latest(
+                            h.rawCode(), 420, EtfPriceHistoryService.QFQ);
+                    List<EtfPriceSeriesSelector.Point> pts = hist == null ? List.of() : hist.stream()
+                            .filter(p -> p.getTradeDate() != null && p.getClose() != null)
+                            .map(p -> new EtfPriceSeriesSelector.Point(
+                                    p.getTradeDate(), p.getClose(), p.getSource(), p.getAdjustmentType()))
+                            .toList();
+                    List<PricePositionCalculator.Bar> selected = EtfPriceSeriesSelector.select(pts, 320);
+                    if (!selected.isEmpty()) {
+                        out.put(h.rawCode(), selected);
+                    }
+                } catch (Exception ignored) {
+                    // optional
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean isUsableAiReply(String reply) {
+        if (reply == null || reply.isBlank()) return false;
+        String trimmed = reply.trim();
+        return !trimmed.startsWith("AI 服务暂未配置")
+                && !trimmed.startsWith("AI 调用失败")
+                && !trimmed.startsWith("AI 返回")
+                && !trimmed.startsWith("AI 输出被")
+                && !trimmed.startsWith("AI 只返回了")
+                && trimmed.length() >= 80;
     }
 
     /** 工作日盘后自动为开启定时推送的用户发送持仓体检（按用户+渠道+日期幂等防重）。 */

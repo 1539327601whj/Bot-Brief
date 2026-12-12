@@ -8,6 +8,12 @@
 
 ## 已完成
 
+- 2026-12-12：完成个人实盘持仓监控中心三大增强能力（ADR-024 演进）：
+  - **细分行业分类与一键校准**：扩展 `PortfolioDTO.ASSET_GROUPS` 至 11 个资产类别（新增「消费/医药/农业」「制造/军工/新能源」「周期/地产/金融」，并将「科技/半导体」与「创业/科创宽基」精准拆分），新增 `POST /api/portfolio/reclassify` 一键重新归类既有持仓。
+  - **一键补齐持仓缺失历史日线与分位**：新增 `POST /api/portfolio/backfill-history`，温和复用 `EtfLiveKlineService`（腾讯前复权单页 800 根 + 除权漂移保护）与 `OnDemandSyncService` 补齐池外 ETF（如黄金/科创半导体/卫星 ETF）与个股缺失日线/估值历史，同时修正个股本地估值历史源常量为 `CodeLookupService.SOURCE_VALUEANALYSIS`（`eastmoney-valueanalysis`）。
+  - **近 60 日相关性矩阵 + DeepSeek 持仓深度诊断 + 截图直连复用**：新增 `PortfolioDeepDiagnosis` 与 `POST /api/portfolio/ai-diagnosis`，零外呼基于本地前复权日线核算攻守风格暴露（成长弹性 / 均衡消费周期 / 防守缓冲）与两两 60 日收益率皮尔逊相关系数矩阵（识别 ≥0.75 高度共振持仓对），结合 DeepSeek 生成四段式合规体检报告（超时/Demo 自动降级纯规则报告）；`PortfolioVisionOcrClient` 自动复用已配置的 `DEEPSEEK_API_KEY` 多模态识图；前端 `PortfolioPage.tsx` 全量接入上述三大交互。
+  - **验证**：新增 `PortfolioDeepDiagnosisTest`（2 项）与 `PortfolioVisionOcrClientTest`（1 项），持仓模块 10/10 全绿；前端 `npm run test`、`npm run build` 与硬编码色值扫描全绿；经 GitHub Actions 全栈门禁测试与腾讯云自动发布上线。
+
 - 2026-12-12：完成生产服务器巡检加固、容器镜像修复与 CI/CD 测试门禁流水线升级：
   - **容器打包与编排加固**：补齐 `automation/Dockerfile` 遗漏的 `scripts/market_pulse_sync.py`（消除线上 `poller` 每分钟 `ModuleNotFoundError`），并在 `automation/tests/test_poll_loop.py` 新增 `DockerfilePackagingTests` 守护测试；为 `docker-compose.yml` 全部 4 个容器配置内存上限（`backend 1280m` / `warehouse 384m` / `poller 256m` / `frontend 128m`）、`json-file` 日志轮转（20m × 3）与显式 `LOG_ERROR_FILE`。
   - **发布脚本与串行测试门禁流水线**：修复 `scripts/release-backend.sh` 在宿主机调用 `mysql -h host.docker.internal` 导致 `bot-brief-warehouse` 7 周未更新的缺陷（改为容器内 `mysql:8.0` 检测并校验升级后容器镜像与 schema），支持 `DEPLOY_SCOPE=all|backend|automation` 独立发布并新增 7 天 BuildKit 缓存自动清理；优化 `scripts/release-frontend.sh` 优先拉取纯净 `nginx:alpine` 杜绝 238 层 / 817 MB 叠层膨胀；优化 `scripts/checkout-via-proxy.sh` 为精确 SHA 拉取与两段式快速切换超时；将 `.github/workflows/deploy-on-server.yml` 升级为 `workflow_run` 串行门禁（仅 `main` 分支 `push` 的「市场数据链路测试」全绿后才触发部署，并按 `.last-deployed-sha` 精确判定三端目标）；升级 `market-data-tests.yml` 至 `actions/setup-node@v6` 并修复 `deploy-backend.yml` 未定义 `$db_host` 缺陷。

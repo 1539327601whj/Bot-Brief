@@ -2,12 +2,15 @@ package com.ai.daily.portfolio;
 
 import com.ai.daily.dto.Result;
 import com.ai.daily.portfolio.PortfolioDTO.AccountSettingsView;
+import com.ai.daily.portfolio.PortfolioDTO.BackfillHistoryResponse;
 import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmRequest;
 import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmResponse;
 import com.ai.daily.portfolio.PortfolioDTO.ImportPreviewResponse;
 import com.ai.daily.portfolio.PortfolioDTO.ImportTextRequest;
+import com.ai.daily.portfolio.PortfolioDTO.PortfolioAiDiagnosisResponse;
 import com.ai.daily.portfolio.PortfolioDTO.PortfolioOverviewView;
 import com.ai.daily.portfolio.PortfolioDTO.PushReportResponse;
+import com.ai.daily.portfolio.PortfolioDTO.ReclassifyResponse;
 import com.ai.daily.portfolio.PortfolioDTO.SyncLogView;
 import com.ai.daily.portfolio.PortfolioDTO.UpdateSettingsRequest;
 import com.ai.daily.portfolio.PortfolioDTO.UpsertHoldingRequest;
@@ -220,6 +223,46 @@ public class PortfolioController {
         } catch (RuntimeException e) {
             log.error("手动发送持仓体检报告失败", e);
             return Result.error(500, "发送持仓体检报告失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/reclassify")
+    public Result<ReclassifyResponse> reclassify() {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不可修改持仓分类");
+        }
+        try {
+            return Result.ok(portfolioService.reclassifyHoldings(SecurityUtils.requireUserId()));
+        } catch (RuntimeException e) {
+            log.error("智能校准持仓分类失败", e);
+            return Result.error(500, "智能校准持仓分类失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/backfill-history")
+    public Result<BackfillHistoryResponse> backfillHistory() {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不可触发外部历史行情补齐");
+        }
+        try {
+            return Result.ok(portfolioService.backfillMissingHistory(SecurityUtils.requireUserId()));
+        } catch (RuntimeException e) {
+            log.error("一键补齐持仓历史数据失败", e);
+            return Result.error(500, "补齐持仓历史数据失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/ai-diagnosis")
+    public Result<PortfolioAiDiagnosisResponse> aiDiagnosis() {
+        try {
+            boolean demo = isReadOnlyDemo();
+            Long userId = demo ? 0L : SecurityUtils.requireUserId();
+            return Result.ok(portfolioService.deepAiDiagnosis(userId, demo));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("执行持仓深度诊断失败", e);
+            return Result.error(500, "执行持仓深度诊断失败：" + e.getMessage());
         }
     }
 

@@ -23,9 +23,12 @@ public final class PortfolioDTO {
     public static final List<AssetGroupMeta> ASSET_GROUPS = List.of(
             new AssetGroupMeta("csi300", "宽基指数"),
             new AssetGroupMeta("dividend", "红利价值"),
-            new AssetGroupMeta("technology", "科技成长"),
-            new AssetGroupMeta("chinext", "创业/科创"),
-            new AssetGroupMeta("overseas", "海外/QDII"),
+            new AssetGroupMeta("technology", "科技/半导体"),
+            new AssetGroupMeta("chinext", "创业/科创宽基"),
+            new AssetGroupMeta("overseas", "海外/港股"),
+            new AssetGroupMeta("consumer", "消费/医药/农业"),
+            new AssetGroupMeta("manufacturing", "制造/军工/新能源"),
+            new AssetGroupMeta("cycle", "周期/地产/金融"),
             new AssetGroupMeta("gold", "黄金/商品"),
             new AssetGroupMeta("bond", "债券/固收"),
             new AssetGroupMeta("stock_core", "A股个股")
@@ -268,5 +271,50 @@ public final class PortfolioDTO {
             String title,
             String summary,
             String markdownPreview
+    ) {}
+
+    public record ReclassifyResponse(
+            int updatedCount,
+            List<String> details,
+            PortfolioOverviewView overview
+    ) {}
+
+    public record BackfillHistoryResponse(
+            int totalChecked,
+            int backfilledCount,
+            int alreadyReadyCount,
+            int skippedOrFailedCount,
+            List<String> details,
+            PortfolioOverviewView overview
+    ) {}
+
+    public record CorrelationPairView(
+            String codeA,
+            String nameA,
+            String codeB,
+            String nameB,
+            BigDecimal correlation,
+            int overlapDays,
+            String riskLevel      // HIGH (>=0.75) / MEDIUM (0.55~0.75) / LOW
+    ) {}
+
+    public record StyleExposureView(
+            BigDecimal growthPct,
+            BigDecimal defensePct,
+            BigDecimal balancedPct,
+            String styleLabel
+    ) {}
+
+    public record PortfolioAiDiagnosisResponse(
+            boolean aiGenerated,
+            String generatedAt,
+            StyleExposureView styleExposure,
+            List<CorrelationPairView> highCorrelationPairs,
+            List<String> matrixCodes,
+            List<String> matrixNames,
+            List<List<BigDecimal>> correlationMatrix,
+            String markdownReport,
+            String fallbackNote,
+            String disclaimer
     ) {}
 }

@@ -237,6 +237,51 @@ export interface PushReportResponse {
   markdownPreview: string
 }
 
+export interface ReclassifyResponse {
+  updatedCount: number
+  details: string[]
+  overview: PortfolioOverviewView
+}
+
+export interface BackfillHistoryResponse {
+  totalChecked: number
+  backfilledCount: number
+  alreadyReadyCount: number
+  skippedOrFailedCount: number
+  details: string[]
+  overview: PortfolioOverviewView
+}
+
+export interface CorrelationPairView {
+  codeA: string
+  nameA: string
+  codeB: string
+  nameB: string
+  correlation: number
+  overlapDays: number
+  riskLevel: 'HIGH' | 'MEDIUM' | 'LOW'
+}
+
+export interface StyleExposureView {
+  growthPct: number
+  defensePct: number
+  balancedPct: number
+  styleLabel: string
+}
+
+export interface PortfolioAiDiagnosisResponse {
+  aiGenerated: boolean
+  generatedAt: string
+  styleExposure: StyleExposureView
+  highCorrelationPairs: CorrelationPairView[]
+  matrixCodes: string[]
+  matrixNames: string[]
+  correlationMatrix: (number | null)[][]
+  markdownReport: string
+  fallbackNote: string | null
+  disclaimer: string
+}
+
 export interface UserPushChannelOption {
   id: number
   name: string
@@ -318,6 +363,21 @@ export async function confirmPortfolioImport(
 export async function pushPortfolioReportNow(): Promise<PushReportResponse> {
   const res = await api.post<ApiEnvelope<PushReportResponse>>('/portfolio/push-now')
   return unwrap(res.data, '发送持仓体检报告失败')
+}
+
+export async function reclassifyPortfolioHoldings(): Promise<ReclassifyResponse> {
+  const res = await api.post<ApiEnvelope<ReclassifyResponse>>('/portfolio/reclassify')
+  return unwrap(res.data, '智能校准持仓分类失败')
+}
+
+export async function backfillPortfolioHistory(): Promise<BackfillHistoryResponse> {
+  const res = await api.post<ApiEnvelope<BackfillHistoryResponse>>('/portfolio/backfill-history')
+  return unwrap(res.data, '一键补齐持仓历史数据失败')
+}
+
+export async function runPortfolioAiDiagnosis(): Promise<PortfolioAiDiagnosisResponse> {
+  const res = await api.post<ApiEnvelope<PortfolioAiDiagnosisResponse>>('/portfolio/ai-diagnosis')
+  return unwrap(res.data, '执行 DeepSeek 持仓深度诊断失败')
 }
 
 export async function fetchUserPushChannels(): Promise<UserPushChannelOption[]> {

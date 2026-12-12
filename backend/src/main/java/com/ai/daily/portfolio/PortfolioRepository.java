@@ -182,6 +182,12 @@ public class PortfolioRepository {
                 userId, rawCode);
     }
 
+    public int updateHoldingAssetGroup(Long userId, String instrumentCode, String assetGroup) {
+        return jdbcTemplate.update(
+                "UPDATE user_portfolio_holding SET asset_group = ? WHERE user_id = ? AND instrument_code = ?",
+                assetGroup, userId, instrumentCode);
+    }
+
     public void deleteAllHoldings(Long userId) {
         jdbcTemplate.update("DELETE FROM user_portfolio_holding WHERE user_id = ?", userId);
     }
