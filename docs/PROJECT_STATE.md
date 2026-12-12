@@ -8,6 +8,12 @@
 
 ## 已完成
 
+- 2026-12-12：完成个人持仓「每日三时段（盘前/午间/盘后）新闻政策研判与未持有优质 ETF 推荐」（ADR-025）：
+  - **三时段归档表与启动自动补建**：新增 `V19__portfolio_briefing_reports.sql`（同步 `init.sql`）并扩展 `PortfolioSchemaRepair` / `PortfolioSchemaRepairRunner` 幂等补建 `user_portfolio_briefing`，按 `(user_id, trade_date, session_type)` 归档盘前（`PRE_MARKET`）、午间（`MIDDAY`）、盘后（`POST_MARKET`）研判与近 21 期历史回看。
+  - **新闻政策/外盘映射与未持有 ETF 精选引擎**：新增 `PortfolioBriefingDTO`、`PortfolioBriefingEngine`、`PortfolioBriefingRepository` 与 `PortfolioBriefingService`；复用新浪 7×24 L1/L2/L3 快讯与全球隔夜外盘自动映射至 15+ 行业持仓，判定逐只利好/利空/多空/中性并分别产出短线（1–2 周）与长线（6–24 个月）策略对照；基于本地 47 只核心 ETF 池 + 单次腾讯批量行情（排除已持有及溢价 ≥1.5% 标的）筛选「长线低估互补」与「短线催化观察」推荐 ETF，并由 DeepSeek 生成综合总结（异常自动降级纯规则版）。
+  - **三时段自动调度与前端主工作区**：更新 `PortfolioMonitorScheduler` 在工作日 `08:40`（盘前）、`12:00`（午间）、`15:20`（盘后）自动生成并向开启推送的用户 CAS 幂等推送；新增 `PortfolioController` 三个端点及前端 `PortfolioBriefingSection.tsx` 嵌入 `/portfolio` 核心区。
+  - **验证**：新增 `PortfolioBriefingEngineTest` 并更新 `PortfolioSchemaRepairTest`，持仓全套 11/11 后端单测全绿；前端 `npm run test`、`npm run build` 与硬编码色值扫描全绿；经 CI 全栈门禁与腾讯云前后端自动发布上线。
+
 - 2026-12-12：完成个人实盘持仓监控中心三大增强能力（ADR-024 演进）：
   - **细分行业分类与一键校准**：扩展 `PortfolioDTO.ASSET_GROUPS` 至 11 个资产类别（新增「消费/医药/农业」「制造/军工/新能源」「周期/地产/金融」，并将「科技/半导体」与「创业/科创宽基」精准拆分），新增 `POST /api/portfolio/reclassify` 一键重新归类既有持仓。
   - **一键补齐持仓缺失历史日线与分位**：新增 `POST /api/portfolio/backfill-history`，温和复用 `EtfLiveKlineService`（腾讯前复权单页 800 根 + 除权漂移保护）与 `OnDemandSyncService` 补齐池外 ETF（如黄金/科创半导体/卫星 ETF）与个股缺失日线/估值历史，同时修正个股本地估值历史源常量为 `CodeLookupService.SOURCE_VALUEANALYSIS`（`eastmoney-valueanalysis`）。

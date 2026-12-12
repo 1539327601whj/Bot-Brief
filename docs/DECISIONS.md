@@ -335,3 +335,17 @@
   5. **权限与前端体验**：`SecurityConfig` 放通已登录用户访问 `/api/portfolio/**`，`PortfolioController` 内为公开 Demo 提供纯内存只读静态夹具（`DemoPortfolioFixtures`）并拦截写/导入/推送；前端新增独立懒加载页面 `/portfolio`（`PortfolioPage.tsx`、`TonghuashunImportModal.tsx`、`PortfolioPage.css`，100% 复用 `index.css` 语义 Token），并支持从旧 `localStorage` ETF 仓位一键迁移上云。
 - 取舍：不触碰同花顺账号密码，需要用户在发生调仓时通过导表或截图/粘贴文字触发一次同步（约 5 秒）；但数据库 `sync_source` 与接口契约已预留 `MINIQMT`，未来用户若在银河开通 miniQMT，仅需新增本机推送脚本即可无缝升级为全自动同步。
 - 回退：新增三张表独立于既有数仓与业务表，删除路由或将 `portfolio.monitor.enabled=false` 即可关闭自动监控推送，不影响既有任何投研功能。
+
+## ADR-025 个人持仓每日三时段（盘前/午间/盘后）新闻政策研判与未持有优质 ETF 推荐
+
+- 日期：2026-12-12
+- 状态：已采纳
+- 背景：用户希望「我的持仓」不止做仓位与盈亏体检，而是能在每个交易日**盘前（09:00 前）、午间盘中（11:30–13:00）、盘后（15:00 后）**三个关键窗口自动汇总当日新闻、政策与隔夜外盘，对每只持仓判断偏利好/偏利空并给出明确的**短线 vs 长线**参考观点，同时结合当前组合短板推荐未持有的优质 ETF。
+- 决策：
+  1. **三时段研判归档持久化与自动补表**：新增 `V19__portfolio_briefing_reports.sql`（同步 `init.sql`）并在 `PortfolioSchemaRepair` / `PortfolioSchemaRepairRunner` 中幂等补建 `user_portfolio_briefing` 表，按 `(user_id, trade_date, session_type)` 唯一归档盘前（`PRE_MARKET`）、午间（`MIDDAY`）、盘后（`POST_MARKET`）研判，支持历史回看与按需即时刷新。
+  2. **零封禁新闻/政策与跨市场隔夜事件映射**：复用既有新浪 7×24 四路快讯（L1/L2/L3 分级与极性）及全球隔夜外盘（美股/港股/A50/纽约黄金/离岸人民币），由纯函数 `PortfolioBriefingEngine` 建立覆盖养殖、卫星军工、地产、半导体、恒生科技/中概、黄金、消费、创业板、红利等 15+ 主题关键词与跨市场映射规则，计算每只持仓的利好/利空/多空交织/中性倾向，并合成短线（1–2 周）与长线（6–24 个月）对照策略。
+  3. **本地 47 池未持有优质 ETF 精选推荐**：`PortfolioBriefingService` 通过单次腾讯批量行情（含 IOPV 溢价）+ 本地批量估值与日线（零东财外呼），自动剔除用户已持有与实时溢价 ≥1.5% 的标的，输出「长线低估互补」（结合用户攻守风格缺口优先推荐防守/宽基互补）与「短线催化观察」两档精选 ETF 清单。
+  4. **DeepSeek 综合总结 + 三时段定时自动推送**：`PortfolioMonitorScheduler` 在工作日 `08:40`（盘前）、`12:00`（午间）、`15:20`（盘后）自动为有持仓的用户生成并归档时段研判，对开启推送的用户走 `PushDispatcher` CAS 幂等推送；DeepSeek 超时或 Demo 态自动降级为完整纯规则总结，严守合规零禁止词。
+  5. **前端工作台升级**：新增 `PortfolioBriefingSection.tsx` 嵌入 `/portfolio` 顶部主视觉区，提供三时段 Tab 切换、近 21 期历史归档下拉、重点事件流（带关联持仓高亮与安全外链）、DeepSeek 总结、逐只利好/利空与短长线对照表以及未持有 ETF 推荐卡片。
+- 取舍：为防止外部高频请求触发限流，新闻流主源坚定复用稳定无封禁风险的新浪 7×24 与全球外盘风向，候选 ETF 精选严格复用本地 47 池与单次腾讯批量行情；若需要补充个股公告/深度研报，用户可一键点击持仓跳转 `/code-lookup` 按需深入。
+- 回退：通过 `portfolio.monitor.enabled=false` 可一键关闭定时生成与推送，新增表与组件独立解耦，不影响既有持仓同步与监控。

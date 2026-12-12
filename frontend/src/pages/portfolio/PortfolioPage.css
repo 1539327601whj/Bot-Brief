@@ -906,3 +906,145 @@
   color: var(--text);
   line-height: 1.55;
 }
+
+/* 三时段研判与 ETF 推荐 */
+.pf-briefing-card {
+  border-color: rgba(var(--teal-rgb), 0.28);
+}
+
+.pf-session-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .pf-session-tabs {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pf-session-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.65);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.pf-session-tab strong {
+  font-size: 14px;
+  color: var(--text);
+}
+
+.pf-session-tab span {
+  font-size: 11.5px;
+  color: var(--text-subtle);
+}
+
+.pf-session-tab.active {
+  border-color: rgba(var(--teal-rgb), 0.55);
+  background: rgba(var(--teal-rgb), 0.13);
+}
+
+.pf-session-tab.active strong {
+  color: var(--teal);
+}
+
+.pf-briefing-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.72);
+}
+
+.pf-briefing-summary-line {
+  font-size: 13px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.pf-event-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 900px) {
+  .pf-event-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pf-event-item {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.65);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pf-event-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pf-event-hits {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--teal);
+}
+
+.pf-event-title {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.pf-etf-pick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 1120px) {
+  .pf-etf-pick-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .pf-etf-pick-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pf-etf-pick-card {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.72);
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pf-etf-pick-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}

@@ -11,13 +11,15 @@ class PortfolioSchemaRepairTest {
     @Test
     void detectsMissingTablesCaseInsensitivelyAndProvidesCreateSql() {
         assertThat(PortfolioSchemaRepair.requiredTables())
-                .containsExactly("user_portfolio_account", "user_portfolio_holding", "user_portfolio_sync_log");
+                .containsExactly("user_portfolio_account", "user_portfolio_holding",
+                        "user_portfolio_sync_log", "user_portfolio_briefing");
 
         assertThat(PortfolioSchemaRepair.missingTables(List.of("USER_PORTFOLIO_ACCOUNT")))
-                .containsExactly("user_portfolio_holding", "user_portfolio_sync_log");
+                .containsExactly("user_portfolio_holding", "user_portfolio_sync_log", "user_portfolio_briefing");
 
         assertThat(PortfolioSchemaRepair.missingTables(List.of(
-                "user_portfolio_account", "user_portfolio_holding", "user_portfolio_sync_log")))
+                "user_portfolio_account", "user_portfolio_holding",
+                "user_portfolio_sync_log", "user_portfolio_briefing")))
                 .isEmpty();
 
         for (String table : PortfolioSchemaRepair.requiredTables()) {

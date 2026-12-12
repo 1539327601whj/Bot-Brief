@@ -7,10 +7,12 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * 个人持仓自动监控调度器（ADR-024）：
+ * 个人持仓每日三时段研判与风控巡检调度器（ADR-024 / ADR-025）：
  * <ul>
- *   <li>工作日 15:15 盘后自动向开启推送的用户发送收盘持仓体检报告；</li>
- *   <li>工作日 10:30 与 14:15 进行两次高门槛盘中风控巡检（仅命中高溢价 ≥3% 或单日剧烈波动 ≥5% 时推送）。</li>
+ *   <li>工作日 <b>08:40</b>：盘前策略研判自动生成与推送（隔夜外盘 + 昨夜今晨政策）；</li>
+ *   <li>工作日 <b>12:00</b>：午间盘中研判自动生成与推送（11:30–13:00 午间消息 + 上午盘面）；</li>
+ *   <li>工作日 <b>15:20</b>：盘后复盘研判自动生成与推送（全天事件 + 收盘盈亏 + 精选 ETF）；</li>
+ *   <li>工作日 <b>10:30 / 14:15</b>：盘中高门槛异动哨兵（仅命中高溢价 ≥3% 或单日剧烈波动 ≥5% 才推送）。</li>
  * </ul>
  */
 @Slf4j
@@ -19,21 +21,24 @@ import org.springframework.stereotype.Component;
 public class PortfolioMonitorScheduler {
 
     private final PortfolioService portfolioService;
+    private final PortfolioBriefingService briefingService;
 
     @Value("${portfolio.monitor.enabled:true}")
     private boolean enabled;
 
-    @Scheduled(cron = "0 15 15 * * MON-FRI", zone = "Asia/Shanghai")
-    public void runPostMarketHealthPush() {
-        if (!enabled) return;
-        try {
-            int count = portfolioService.dispatchScheduledDailyReports();
-            if (count > 0) {
-                log.info("盘后个人持仓体检自动推送完成：成功覆盖 {} 位用户", count);
-            }
-        } catch (Exception e) {
-            log.warn("盘后个人持仓体检自动推送异常: {}", e.getMessage());
-        }
+    @Scheduled(cron = "0 40 8 * * MON-FRI", zone = "Asia/Shanghai")
+    public void runPreMarketBriefing() {
+        runSession(PortfolioBriefingDTO.SESSION_PRE_MARKET, "盘前");
+    }
+
+    @Scheduled(cron = "0 0 12 * * MON-FRI", zone = "Asia/Shanghai")
+    public void runMiddayBriefing() {
+        runSession(PortfolioBriefingDTO.SESSION_MIDDAY, "午间盘中");
+    }
+
+    @Scheduled(cron = "0 20 15 * * MON-FRI", zone = "Asia/Shanghai")
+    public void runPostMarketBriefing() {
+        runSession(PortfolioBriefingDTO.SESSION_POST_MARKET, "盘后复盘");
     }
 
     @Scheduled(cron = "0 30 10 * * MON-FRI", zone = "Asia/Shanghai")
@@ -44,6 +49,18 @@ public class PortfolioMonitorScheduler {
     @Scheduled(cron = "0 15 14 * * MON-FRI", zone = "Asia/Shanghai")
     public void runAfternoonRiskCheck() {
         runIntradayCheck("尾盘前");
+    }
+
+    private void runSession(String sessionType, String label) {
+        if (!enabled) return;
+        try {
+            int count = briefingService.runScheduledSession(sessionType);
+            if (count > 0) {
+                log.info("个人持仓{}研判自动生成/推送完成：覆盖 {} 位用户", label, count);
+            }
+        } catch (Exception e) {
+            log.warn("个人持仓{}研判调度异常: {}", label, e.getMessage());
+        }
     }
 
     private void runIntradayCheck(String label) {

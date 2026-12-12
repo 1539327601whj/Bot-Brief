@@ -1,6 +1,7 @@
 package com.ai.daily.portfolio;
 
 import com.ai.daily.dto.Result;
+import com.ai.daily.portfolio.PortfolioBriefingDTO.BriefingReportView;
 import com.ai.daily.portfolio.PortfolioDTO.AccountSettingsView;
 import com.ai.daily.portfolio.PortfolioDTO.BackfillHistoryResponse;
 import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmRequest;
@@ -32,6 +33,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -53,6 +55,7 @@ public class PortfolioController {
     private static final long MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
     private final PortfolioService portfolioService;
+    private final PortfolioBriefingService briefingService;
 
     @GetMapping("/overview")
     public Result<PortfolioOverviewView> overview() {
@@ -263,6 +266,58 @@ public class PortfolioController {
         } catch (RuntimeException e) {
             log.error("执行持仓深度诊断失败", e);
             return Result.error(500, "执行持仓深度诊断失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/briefing")
+    public Result<BriefingReportView> getBriefing(
+            @RequestParam(name = "sessionType", required = false) String sessionType,
+            @RequestParam(name = "date", required = false) String date) {
+        try {
+            boolean demo = isReadOnlyDemo();
+            Long userId = demo ? 0L : SecurityUtils.requireUserId();
+            LocalDate parsedDate = (date == null || date.isBlank()) ? null : LocalDate.parse(date.trim());
+            return Result.ok(briefingService.getPersisted(userId, sessionType, parsedDate, demo));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("读取持仓时段研判失败", e);
+            return Result.error(500, "读取持仓时段研判失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/briefing/generate")
+    public Result<BriefingReportView> generateBriefing(
+            @RequestParam(name = "sessionType", required = false) String sessionType,
+            @RequestParam(name = "date", required = false) String date) {
+        try {
+            boolean demo = isReadOnlyDemo();
+            Long userId = demo ? 0L : SecurityUtils.requireUserId();
+            LocalDate parsedDate = (date == null || date.isBlank()) ? null : LocalDate.parse(date.trim());
+            return Result.ok(briefingService.generate(userId, sessionType, parsedDate, demo));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("生成持仓时段研判失败", e);
+            return Result.error(500, "生成持仓时段研判失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/briefing/push")
+    public Result<PushReportResponse> pushBriefing(
+            @RequestParam(name = "sessionType", required = false) String sessionType,
+            @RequestParam(name = "date", required = false) String date) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持推送研判报告");
+        }
+        try {
+            LocalDate parsedDate = (date == null || date.isBlank()) ? null : LocalDate.parse(date.trim());
+            return Result.ok(briefingService.pushBriefingNow(SecurityUtils.requireUserId(), sessionType, parsedDate));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("推送持仓时段研判失败", e);
+            return Result.error(500, "推送持仓时段研判失败：" + e.getMessage());
         }
     }
 

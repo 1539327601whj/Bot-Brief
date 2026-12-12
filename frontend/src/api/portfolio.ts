@@ -282,6 +282,93 @@ export interface PortfolioAiDiagnosisResponse {
   disclaimer: string
 }
 
+export type BriefingSessionType = 'PRE_MARKET' | 'MIDDAY' | 'POST_MARKET'
+
+export interface BriefingEventItem {
+  id: string
+  title: string
+  source: string
+  publishedAt: string | null
+  tier: string
+  tierLabel: string
+  polarity: 'POSITIVE' | 'NEGATIVE' | 'NEUTRAL'
+  polarityLabel: string
+  affectedCodes: string[]
+  affectedNames: string[]
+  url: string | null
+}
+
+export interface HoldingBriefingImpact {
+  rawCode: string
+  name: string
+  assetType: string
+  assetGroupLabel: string
+  weightPct: number | null
+  pctChange: number | null
+  pnlPct: number | null
+  premiumRatePct: number | null
+  pePercentile: number | null
+  pricePercentile: number | null
+  impactKey: 'BULLISH' | 'BEARISH' | 'MIXED' | 'NEUTRAL'
+  impactLabel: string
+  impactReason: string
+  matchedHeadlines: string[]
+  fundamentalBrief: string
+  shortTermStance: string
+  shortTermDetail: string
+  longTermStance: string
+  longTermDetail: string
+}
+
+export interface EtfOpportunityPick {
+  code: string
+  name: string
+  categoryLabel: string
+  track: 'SHORT_TERM' | 'LONG_TERM'
+  trackLabel: string
+  livePrice: number | null
+  pctChange: number | null
+  premiumRatePct: number | null
+  peTtm: number | null
+  pePercentile: number | null
+  pricePercentile: number | null
+  complementTag: string
+  shortTermView: string
+  longTermView: string
+  rationale: string
+}
+
+export interface BriefingHistorySlot {
+  id: number
+  tradeDate: string
+  sessionType: BriefingSessionType
+  sessionLabel: string
+  aiGenerated: boolean
+  pushed: boolean
+  generatedAt: string | null
+}
+
+export interface BriefingReportView {
+  id: number | null
+  tradeDate: string
+  sessionType: BriefingSessionType
+  sessionLabel: string
+  marketSummary: string | null
+  bullishCount: number
+  bearishCount: number
+  mixedCount: number
+  neutralCount: number
+  headlineEvents: BriefingEventItem[]
+  holdingImpacts: HoldingBriefingImpact[]
+  etfPicks: EtfOpportunityPick[]
+  summaryMarkdown: string | null
+  aiGenerated: boolean
+  pushed: boolean
+  generatedAt: string | null
+  recentHistory: BriefingHistorySlot[]
+  disclaimer: string
+}
+
 export interface UserPushChannelOption {
   id: number
   name: string
@@ -378,6 +465,45 @@ export async function backfillPortfolioHistory(): Promise<BackfillHistoryRespons
 export async function runPortfolioAiDiagnosis(): Promise<PortfolioAiDiagnosisResponse> {
   const res = await api.post<ApiEnvelope<PortfolioAiDiagnosisResponse>>('/portfolio/ai-diagnosis')
   return unwrap(res.data, '执行 DeepSeek 持仓深度诊断失败')
+}
+
+export async function fetchPortfolioBriefing(
+  sessionType?: BriefingSessionType,
+  date?: string,
+): Promise<BriefingReportView> {
+  const res = await api.get<ApiEnvelope<BriefingReportView>>('/portfolio/briefing', {
+    params: {
+      ...(sessionType ? { sessionType } : {}),
+      ...(date ? { date } : {}),
+    },
+  })
+  return unwrap(res.data, '加载持仓三时段研判失败')
+}
+
+export async function generatePortfolioBriefing(
+  sessionType: BriefingSessionType,
+  date?: string,
+): Promise<BriefingReportView> {
+  const res = await api.post<ApiEnvelope<BriefingReportView>>('/portfolio/briefing/generate', null, {
+    params: {
+      sessionType,
+      ...(date ? { date } : {}),
+    },
+  })
+  return unwrap(res.data, '生成持仓时段研判失败')
+}
+
+export async function pushPortfolioBriefing(
+  sessionType: BriefingSessionType,
+  date?: string,
+): Promise<PushReportResponse> {
+  const res = await api.post<ApiEnvelope<PushReportResponse>>('/portfolio/briefing/push', null, {
+    params: {
+      sessionType,
+      ...(date ? { date } : {}),
+    },
+  })
+  return unwrap(res.data, '推送持仓时段研判失败')
 }
 
 export async function fetchUserPushChannels(): Promise<UserPushChannelOption[]> {

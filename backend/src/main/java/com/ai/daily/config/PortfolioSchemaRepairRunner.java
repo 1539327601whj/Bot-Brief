@@ -27,7 +27,7 @@ public class PortfolioSchemaRepairRunner implements ApplicationRunner {
         List<String> existing = jdbcTemplate.queryForList(
                 "SELECT TABLE_NAME FROM information_schema.TABLES "
                         + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN "
-                        + "('user_portfolio_account','user_portfolio_holding','user_portfolio_sync_log')",
+                        + "('user_portfolio_account','user_portfolio_holding','user_portfolio_sync_log','user_portfolio_briefing')",
                 String.class);
         List<String> missing = PortfolioSchemaRepair.missingTables(existing);
         for (String table : missing) {

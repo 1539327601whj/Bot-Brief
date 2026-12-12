@@ -20,6 +20,7 @@ import {
 } from '../../api/portfolio'
 import { useAuth } from '../../context/AuthContext'
 import { readPortfolio } from '../codeLookup/portfolio'
+import PortfolioBriefingSection from './PortfolioBriefingSection'
 import TonghuashunImportModal from './TonghuashunImportModal'
 import './PortfolioPage.css'
 
@@ -478,7 +479,7 @@ export default function PortfolioPage() {
             <span className="pf-pill pf-pill-teal">{syncSourceLabel(overview.account.syncSource)}</span>
             {overview.demoMode && <span className="pf-pill pf-pill-demo">公开演示只读模式</span>}
             {overview.account.pushEnabled && (
-              <span className="pf-pill pf-pill-teal">工作日 15:15 自动体检推送已开启</span>
+              <span className="pf-pill pf-pill-teal">工作日 08:40 盘前 / 12:00 午间 / 15:20 盘后自动研判推送已开启</span>
             )}
           </div>
           <h2 className="pf-hero-title">{overview.account.brokerName}</h2>
@@ -696,6 +697,18 @@ export default function PortfolioPage() {
           )}
         </div>
       </section>
+
+      {/* 每日三时段新闻政策研判 & 优质 ETF 精选 */}
+      <PortfolioBriefingSection
+        hasHoldings={overview.totalCount > 0}
+        readOnly={overview.readOnly}
+        onNotify={msg => {
+          setError('')
+          setActionDetails([])
+          setMessage(msg)
+        }}
+        onError={msg => setError(msg)}
+      />
 
       {/* 持仓明细监控表 */}
       <section className="pf-card">
@@ -1385,7 +1398,9 @@ export default function PortfolioPage() {
                     checked={setPushEnabled}
                     onChange={e => setSetPushEnabled(e.target.checked)}
                   />
-                  <strong>开启工作日自动持仓监控推送（15:15 盘后体检汇总 + 盘中 ≥3% 高溢价 / ≥5% 剧烈波动异动提醒）</strong>
+                  <strong>
+                    开启工作日自动持仓研判推送（08:40 盘前策略 + 12:00 午间盘中 + 15:20 盘后复盘与精选 ETF + 盘中 ≥3% 高溢价 / ≥5% 剧烈波动异动提醒）
+                  </strong>
                 </label>
                 {channels.length === 0 ? (
                   <div>

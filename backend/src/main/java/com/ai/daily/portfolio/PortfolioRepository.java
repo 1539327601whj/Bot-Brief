@@ -97,6 +97,12 @@ public class PortfolioRepository {
                 (rs, rowNum) -> mapAccount(rs));
     }
 
+    public List<Long> findUserIdsWithHoldings() {
+        return jdbcTemplate.queryForList(
+                "SELECT DISTINCT user_id FROM user_portfolio_holding WHERE shares > 0",
+                Long.class);
+    }
+
     public void upsertAccount(AccountRow row) {
         jdbcTemplate.update("""
                 INSERT INTO user_portfolio_account
