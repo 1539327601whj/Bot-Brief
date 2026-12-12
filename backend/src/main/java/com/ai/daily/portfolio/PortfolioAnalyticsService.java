@@ -1,0 +1,790 @@
+package com.ai.daily.portfolio;
+
+import com.ai.daily.entity.EtfPriceHistory;
+import com.ai.daily.entity.PushChannel;
+import com.ai.daily.entity.Report;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.CreatePriceAlertRequest;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.DailySnapshotPoint;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.PnlContributionItem;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.PortfolioAnalyticsView;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.PriceAlertView;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.TradeLogItem;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.WhatIfAdjustment;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.WhatIfComparisonView;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.WhatIfGroupShift;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.WhatIfRequest;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.WhatIfSnapshotSummary;
+import com.ai.daily.portfolio.PortfolioAnalyticsRepository.DailySnapshotRow;
+import com.ai.daily.portfolio.PortfolioAnalyticsRepository.PriceAlertRow;
+import com.ai.daily.portfolio.PortfolioAnalyticsRepository.TradeLogRow;
+import com.ai.daily.portfolio.PortfolioDTO.HoldingDiagnosisView;
+import com.ai.daily.portfolio.PortfolioDTO.HoldingView;
+import com.ai.daily.portfolio.PortfolioDTO.PortfolioOverviewView;
+import com.ai.daily.portfolio.PortfolioDTO.StyleExposureView;
+import com.ai.daily.portfolio.PortfolioRepository.AccountRow;
+import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
+import com.ai.daily.screener.AltQuoteSource;
+import com.ai.daily.screener.EtfPriceSeriesSelector;
+import com.ai.daily.screener.MarketDataClient;
+import com.ai.daily.screener.PricePositionCalculator;
+import com.ai.daily.service.EtfPriceHistoryService;
+import com.ai.daily.service.PushChannelService;
+import com.ai.daily.service.push.PushDispatcher;
+import com.ai.daily.warehouse.WarehouseRepository;
+import com.ai.daily.warehouse.WarehouseRows;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 个人实盘持仓复盘分析服务（ADR-028）：
+ * <ol>
+ *   <li>每日收盘净值快照与「个人实盘 vs 沪深300基准」曲线对比、最大回撤与盈亏贡献排行；</li>
+ *   <li>同花顺同步自动 diff 交易流水查询（无手工记账）；</li>
+ *   <li>单标的条件预警闹钟 CRUD 与盘中触发推送；</li>
+ *   <li>零外呼 What-If 调仓沙盘推演（对比调仓前后的健康分、风格暴露、集中度与高相关对数）。</li>
+ * </ol>
+ */
+@Slf4j
+@Service
+public class PortfolioAnalyticsService {
+
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Set<String> VALID_CONDITIONS = Set.of(
+            PortfolioAnalyticsDTO.COND_PRICE_BELOW,
+            PortfolioAnalyticsDTO.COND_PRICE_ABOVE,
+            PortfolioAnalyticsDTO.COND_PE_PCT_BELOW,
+            PortfolioAnalyticsDTO.COND_PREMIUM_BELOW,
+            PortfolioAnalyticsDTO.COND_PREMIUM_ABOVE,
+            PortfolioAnalyticsDTO.COND_PNL_PCT_BELOW,
+            PortfolioAnalyticsDTO.COND_PNL_PCT_ABOVE);
+
+    private final PortfolioAnalyticsRepository analyticsRepository;
+    private final PortfolioRepository portfolioRepository;
+    private final PortfolioService portfolioService;
+    private final AltQuoteSource altQuoteSource;
+    private final EtfPriceHistoryService etfPriceHistoryService;
+    @Nullable
+    private final WarehouseRepository warehouseRepository;
+    private final PushChannelService pushChannelService;
+    private final PushDispatcher pushDispatcher;
+    private final Clock clock;
+
+    @Autowired
+    public PortfolioAnalyticsService(
+            PortfolioAnalyticsRepository analyticsRepository,
+            PortfolioRepository portfolioRepository,
+            PortfolioService portfolioService,
+            AltQuoteSource altQuoteSource,
+            EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable WarehouseRepository warehouseRepository,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher) {
+        this(analyticsRepository, portfolioRepository, portfolioService, altQuoteSource,
+                etfPriceHistoryService, warehouseRepository, pushChannelService, pushDispatcher,
+                Clock.system(SHANGHAI));
+    }
+
+    PortfolioAnalyticsService(
+            PortfolioAnalyticsRepository analyticsRepository,
+            PortfolioRepository portfolioRepository,
+            PortfolioService portfolioService,
+            AltQuoteSource altQuoteSource,
+            EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable WarehouseRepository warehouseRepository,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher,
+            Clock clock) {
+        this.analyticsRepository = analyticsRepository;
+        this.portfolioRepository = portfolioRepository;
+        this.portfolioService = portfolioService;
+        this.altQuoteSource = altQuoteSource;
+        this.etfPriceHistoryService = etfPriceHistoryService;
+        this.warehouseRepository = warehouseRepository;
+        this.pushChannelService = pushChannelService;
+        this.pushDispatcher = pushDispatcher;
+        this.clock = clock;
+    }
+
+    // ------------------------------------------------------------------
+    // 1. 自动 diff 交易流水纯函数（供 PortfolioService 在同步/增删持仓时调用）
+    // ------------------------------------------------------------------
+
+    public static List<TradeLogRow> computeTradeDiffs(
+            Long userId,
+            LocalDate tradeDate,
+            List<HoldingRow> beforeList,
+            List<HoldingRow> afterList,
+            String syncSource) {
+        Map<String, HoldingRow> before = new LinkedHashMap<>();
+        if (beforeList != null) {
+            for (HoldingRow h : beforeList) before.put(h.rawCode(), h);
+        }
+        Map<String, HoldingRow> after = new LinkedHashMap<>();
+        if (afterList != null) {
+            for (HoldingRow h : afterList) after.put(h.rawCode(), h);
+        }
+
+        List<TradeLogRow> diffs = new ArrayList<>();
+        String src = (syncSource == null || syncSource.isBlank()) ? "THS_IMPORT" : syncSource;
+
+        // 1. 新增 / 加仓 / 减仓
+        for (HoldingRow a : after.values()) {
+            HoldingRow b = before.get(a.rawCode());
+            if (b == null) {
+                BigDecimal amt = a.totalCost() != null ? a.totalCost()
+                        : a.avgCost().multiply(BigDecimal.valueOf(a.shares())).setScale(2, RoundingMode.HALF_UP);
+                diffs.add(new TradeLogRow(
+                        null, userId, tradeDate, a.instrumentCode(), a.rawCode(), a.assetType(), a.name(),
+                        "BUY_NEW", a.shares(), 0L, a.shares(), a.avgCost(), amt,
+                        null, a.avgCost(), src,
+                        String.format("新开仓 %d 份，成本价 %.3f 元", a.shares(), a.avgCost().doubleValue()),
+                        null));
+            } else if (a.shares() != b.shares()) {
+                long delta = a.shares() - b.shares();
+                String action = delta > 0 ? "ADD" : "REDUCE";
+                BigDecimal refPrice = a.avgCost();
+                BigDecimal estAmt = refPrice.multiply(BigDecimal.valueOf(Math.abs(delta))).setScale(2, RoundingMode.HALF_UP);
+                String note = delta > 0
+                        ? String.format("加仓 +%d 份（%d → %d），均价 %.3f → %.3f",
+                                delta, b.shares(), a.shares(), b.avgCost().doubleValue(), a.avgCost().doubleValue())
+                        : String.format("减仓 %d 份（%d → %d），均价 %.3f → %.3f",
+                                delta, b.shares(), a.shares(), b.avgCost().doubleValue(), a.avgCost().doubleValue());
+                diffs.add(new TradeLogRow(
+                        null, userId, tradeDate, a.instrumentCode(), a.rawCode(), a.assetType(), a.name(),
+                        action, delta, b.shares(), a.shares(), refPrice, estAmt,
+                        b.avgCost(), a.avgCost(), src, note, null));
+            }
+        }
+
+        // 2. 清仓
+        for (HoldingRow b : before.values()) {
+            if (!after.containsKey(b.rawCode())) {
+                BigDecimal amt = b.totalCost() != null ? b.totalCost()
+                        : b.avgCost().multiply(BigDecimal.valueOf(b.shares())).setScale(2, RoundingMode.HALF_UP);
+                diffs.add(new TradeLogRow(
+                        null, userId, tradeDate, b.instrumentCode(), b.rawCode(), b.assetType(), b.name(),
+                        "SELL_ALL", -b.shares(), b.shares(), 0L, b.avgCost(), amt,
+                        b.avgCost(), null, src,
+                        String.format("清仓卖出 %d 份（原成本 %.3f 元）", b.shares(), b.avgCost().doubleValue()),
+                        null));
+            }
+        }
+        return diffs;
+    }
+
+    // ------------------------------------------------------------------
+    // 2. 每日净值快照记录 & 实盘复盘分析总览
+    // ------------------------------------------------------------------
+
+    public void recordDailySnapshot(Long userId, PortfolioOverviewView overview) {
+        if (overview == null || overview.totalCount() == 0 || overview.totalAssets() == null) return;
+        LocalDate today = LocalDate.now(clock);
+        BigDecimal csi300 = fetchCsi300Price(today);
+        DailySnapshotRow row = new DailySnapshotRow(
+                null,
+                userId,
+                today,
+                overview.totalAssets(),
+                overview.totalMarketValue(),
+                overview.cashBalance(),
+                overview.totalCost(),
+                overview.totalPnl(),
+                overview.totalPnlPct(),
+                overview.todayPnl(),
+                csi300,
+                overview.totalCount(),
+                overview.health() == null ? 0 : overview.health().score());
+        analyticsRepository.upsertDailySnapshot(row);
+    }
+
+    public int recordAllUsersDailySnapshots() {
+        List<Long> userIds = portfolioRepository.findUserIdsWithHoldings();
+        int count = 0;
+        for (Long uid : userIds) {
+            try {
+                PortfolioOverviewView ov = portfolioService.overview(uid);
+                if (ov.totalCount() > 0) {
+                    recordDailySnapshot(uid, ov);
+                    count++;
+                }
+            } catch (Exception e) {
+                log.debug("每日净值快照记录跳过 userId={}: {}", uid, e.getMessage());
+            }
+        }
+        return count;
+    }
+
+    public PortfolioAnalyticsView getAnalytics(Long userId, boolean demoMode, int days) {
+        if (demoMode) {
+            return buildDemoAnalytics();
+        }
+        PortfolioOverviewView overview = portfolioService.overview(userId);
+        // 若今天尚未记录快照且有持仓，顺手刷新今日实时快照点
+        if (overview.totalCount() > 0) {
+            try {
+                recordDailySnapshot(userId, overview);
+            } catch (Exception ignored) {}
+        }
+
+        List<DailySnapshotRow> rawSnaps = analyticsRepository.listSnapshots(userId, days);
+        List<DailySnapshotPoint> navCurve = buildNavCurve(rawSnaps);
+        BigDecimal latestPortRet = navCurve.isEmpty() ? overview.totalPnlPct() : navCurve.get(navCurve.size() - 1).portfolioCumReturnPct();
+        BigDecimal latestCsiRet = navCurve.isEmpty() ? BigDecimal.ZERO : navCurve.get(navCurve.size() - 1).csi300CumReturnPct();
+        BigDecimal latestExcess = (latestPortRet != null && latestCsiRet != null)
+                ? latestPortRet.subtract(latestCsiRet).setScale(2, RoundingMode.HALF_UP) : null;
+        BigDecimal maxDd = computeMaxDrawdownPct(navCurve);
+
+        List<PnlContributionItem> contribs = overview.holdings().stream()
+                .map(h -> new PnlContributionItem(
+                        h.rawCode(), h.name(), h.assetGroupLabel(),
+                        h.weightPct(), h.pnl(), h.pnlPct(), h.todayPnl()))
+                .sorted(Comparator.comparing(
+                        (PnlContributionItem c) -> c.pnlAmount() == null ? BigDecimal.ZERO : c.pnlAmount()).reversed())
+                .toList();
+
+        List<TradeLogItem> tradeLogs = analyticsRepository.listTradeLogs(userId, 50).stream()
+                .map(r -> new TradeLogItem(
+                        r.id(), r.tradeDate().toString(), r.rawCode(), r.assetType(), r.name(),
+                        r.actionType(), PortfolioAnalyticsDTO.labelOfAction(r.actionType()),
+                        r.deltaShares(), r.beforeShares(), r.afterShares(),
+                        r.refPrice(), r.estAmount(), r.beforeAvgCost(), r.afterAvgCost(),
+                        r.syncSource(), r.note(),
+                        r.createdAt() == null ? "" : r.createdAt().format(TIME_FMT)))
+                .toList();
+
+        List<PriceAlertView> alerts = evaluateAlertsForOverview(userId, overview);
+
+        return new PortfolioAnalyticsView(
+                navCurve.size(),
+                latestPortRet,
+                latestCsiRet,
+                latestExcess,
+                maxDd,
+                navCurve,
+                contribs,
+                tradeLogs,
+                alerts);
+    }
+
+    // ------------------------------------------------------------------
+    // 3. 单标的条件预警闹钟管理与盘中巡检推送
+    // ------------------------------------------------------------------
+
+    public List<PriceAlertView> createAlert(Long userId, CreatePriceAlertRequest req) {
+        if (req == null || req.rawCode() == null || !req.rawCode().trim().matches("\\d{6}")) {
+            throw new IllegalArgumentException("请输入 6 位有效证券代码");
+        }
+        if (req.conditionType() == null || !VALID_CONDITIONS.contains(req.conditionType().trim())) {
+            throw new IllegalArgumentException("不支持的预警条件类型");
+        }
+        if (req.thresholdValue() == null) {
+            throw new IllegalArgumentException("请填写有效的预警阈值");
+        }
+        String code = req.rawCode().trim();
+        String name = (req.name() == null || req.name().isBlank()) ? code : req.name().trim();
+        String note = req.note() == null ? null : req.note().trim();
+        if (note != null && note.length() > 200) note = note.substring(0, 200);
+
+        analyticsRepository.insertPriceAlert(userId, code, name, req.conditionType().trim(),
+                req.thresholdValue().setScale(4, RoundingMode.HALF_UP), note);
+        return evaluateAlertsForOverview(userId, portfolioService.overview(userId));
+    }
+
+    public void toggleAlert(Long userId, Long alertId, boolean enabled) {
+        analyticsRepository.updateAlertEnabled(userId, alertId, enabled);
+    }
+
+    public void deleteAlert(Long userId, Long alertId) {
+        analyticsRepository.deletePriceAlert(userId, alertId);
+    }
+
+    /** 盘中定时巡检所有用户的条件预警，命中即推送企业微信/飞书/钉钉（同日同闹钟防重）。 */
+    public int checkAndPushConditionAlerts() {
+        List<PriceAlertRow> allEnabled = analyticsRepository.listAllEnabledAlerts();
+        if (allEnabled.isEmpty()) return 0;
+
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDate today = now.toLocalDate();
+        Map<Long, List<PriceAlertRow>> byUser = new LinkedHashMap<>();
+        for (PriceAlertRow r : allEnabled) {
+            if (today.equals(r.lastTriggeredDate())) continue;
+            byUser.computeIfAbsent(r.userId(), k -> new ArrayList<>()).add(r);
+        }
+
+        int pushedUsers = 0;
+        for (Map.Entry<Long, List<PriceAlertRow>> entry : byUser.entrySet()) {
+            Long userId = entry.getKey();
+            try {
+                PortfolioOverviewView ov = portfolioService.overview(userId);
+                List<PriceAlertView> evaluated = evaluateAlertRows(entry.getValue(), ov);
+                List<PriceAlertView> triggered = evaluated.stream().filter(PriceAlertView::currentlyTriggered).toList();
+                if (triggered.isEmpty()) continue;
+
+                AccountRow acc = portfolioRepository.findAccount(userId).orElse(null);
+                List<PushChannel> channels = resolveChannels(userId, acc == null ? null : acc.pushChannelIdsJson());
+                if (channels.isEmpty()) continue;
+
+                String title = "⏰【持仓条件预警触发】命中 " + triggered.size() + " 条纪律提醒";
+                StringBuilder md = new StringBuilder("### 个人持仓单标的条件预警触发\n\n");
+                for (PriceAlertView t : triggered) {
+                    md.append("- **").append(t.name()).append("（").append(t.rawCode()).append("）**：")
+                            .append(t.conditionLabel()).append(" **").append(t.thresholdValue().stripTrailingZeros().toPlainString())
+                            .append("** → ").append(t.statusText());
+                    if (t.note() != null && !t.note().isBlank()) {
+                        md.append("（备注：").append(t.note()).append("）");
+                    }
+                    md.append("\n");
+                }
+                md.append("\n> ").append(PortfolioDTO.DISCLAIMER);
+
+                Report virtualReport = new Report();
+                virtualReport.setId(0L);
+                virtualReport.setEdition("portfolio_price_alert");
+                virtualReport.setReportDate(today);
+                virtualReport.setDisplayTime(now.toLocalTime().withSecond(0).withNano(0));
+                virtualReport.setTitle(title);
+                virtualReport.setSummary(title);
+                virtualReport.setContent(md.toString());
+                virtualReport.setCreatedAt(now);
+
+                int ok = 0;
+                for (PushChannel ch : channels) {
+                    try {
+                        pushDispatcher.sendOne(ch, virtualReport);
+                        ok++;
+                    } catch (Exception ignored) {}
+                }
+                if (ok > 0) {
+                    for (PriceAlertView t : triggered) {
+                        analyticsRepository.markAlertTriggered(t.id(), today);
+                    }
+                    pushedUsers++;
+                }
+            } catch (Exception e) {
+                log.debug("条件预警巡检跳过 userId={}: {}", userId, e.getMessage());
+            }
+        }
+        return pushedUsers;
+    }
+
+    // ------------------------------------------------------------------
+    // 4. 零外呼 What-If 调仓沙盘推演
+    // ------------------------------------------------------------------
+
+    public WhatIfComparisonView simulateWhatIf(Long userId, boolean demoMode, WhatIfRequest req) {
+        PortfolioOverviewView beforeOv = demoMode ? portfolioService.demoOverview() : portfolioService.overview(userId);
+        List<WhatIfAdjustment> adjs = (req == null || req.adjustments() == null) ? List.of() : req.adjustments();
+
+        // 当前持仓拷贝
+        Map<String, SimHolding> simMap = new LinkedHashMap<>();
+        for (HoldingView h : beforeOv.holdings()) {
+            BigDecimal price = (h.livePrice() != null && h.livePrice().signum() > 0) ? h.livePrice() : h.avgCost();
+            simMap.put(h.rawCode(), new SimHolding(
+                    h.rawCode(), h.name(), h.assetGroup(), h.shares(), price, h.marketValue()));
+        }
+
+        BigDecimal beforeCash = beforeOv.cashBalance() == null ? BigDecimal.ZERO : beforeOv.cashBalance();
+        BigDecimal afterCash = beforeCash;
+
+        for (WhatIfAdjustment adj : adjs) {
+            if (adj == null || adj.rawCode() == null || adj.rawCode().isBlank()) continue;
+            String code = adj.rawCode().trim();
+            SimHolding existing = simMap.get(code);
+            if (existing != null) {
+                BigDecimal deltaAmt;
+                long nextShares;
+                if (adj.deltaShares() != null && adj.deltaShares() != 0) {
+                    long clampedDelta = Math.max(-existing.shares, adj.deltaShares());
+                    nextShares = existing.shares + clampedDelta;
+                    deltaAmt = existing.price.multiply(BigDecimal.valueOf(clampedDelta));
+                } else if (adj.deltaAmountYuan() != null && adj.deltaAmountYuan().signum() != 0) {
+                    BigDecimal rawDelta = adj.deltaAmountYuan();
+                    BigDecimal nextMv = existing.marketValue.add(rawDelta).max(BigDecimal.ZERO);
+                    deltaAmt = nextMv.subtract(existing.marketValue);
+                    nextShares = existing.price.signum() > 0
+                            ? nextMv.divide(existing.price, 0, RoundingMode.HALF_UP).longValue()
+                            : existing.shares;
+                } else {
+                    continue;
+                }
+                BigDecimal nextMv = existing.marketValue.add(deltaAmt).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+                afterCash = afterCash.subtract(deltaAmt).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+                if (nextShares <= 0 || nextMv.signum() <= 0) {
+                    simMap.remove(code);
+                } else {
+                    simMap.put(code, new SimHolding(code, existing.name, existing.assetGroup, nextShares, existing.price, nextMv));
+                }
+            } else if (adj.deltaAmountYuan() != null && adj.deltaAmountYuan().signum() > 0) {
+                // 模拟新买入一只未持有 ETF（如红利低波/沪深300/黄金）
+                String name = (adj.name() != null && !adj.name().isBlank()) ? adj.name().trim() : ("拟新增 " + code);
+                String group = (adj.assetGroup() != null && !adj.assetGroup().isBlank())
+                        ? adj.assetGroup().trim()
+                        : TonghuashunHoldingsParser.inferAssetGroup("ETF", code, name);
+                BigDecimal buyAmt = adj.deltaAmountYuan().setScale(2, RoundingMode.HALF_UP);
+                afterCash = afterCash.subtract(buyAmt).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+                simMap.put(code, new SimHolding(code, name, group, 1000L, BigDecimal.ONE, buyAmt));
+            }
+        }
+
+        // 加载本地 60 日日线计算调仓前后高相关对数（零外呼）
+        Set<String> allCodes = new LinkedHashSet<>();
+        beforeOv.holdings().forEach(h -> allCodes.add(h.rawCode()));
+        allCodes.addAll(simMap.keySet());
+        Map<String, List<PricePositionCalculator.Bar>> localBars = loadLocalBarsForCorrelation(allCodes);
+
+        WhatIfSnapshotSummary beforeSum = summarizeSim(
+                beforeOv.holdings().stream().map(h -> new SimHolding(h.rawCode(), h.name(), h.assetGroup(), h.shares(),
+                        h.livePrice() != null ? h.livePrice() : h.avgCost(), h.marketValue())).toList(),
+                beforeCash, beforeOv.health() == null ? 0 : beforeOv.health().score(), localBars);
+
+        List<SimHolding> afterHoldings = List.copyOf(simMap.values());
+        int afterHealth = estimateHealthScore(afterHoldings, afterCash, beforeOv.account());
+        WhatIfSnapshotSummary afterSum = summarizeSim(afterHoldings, afterCash, afterHealth, localBars);
+
+        List<WhatIfGroupShift> shifts = computeGroupShifts(
+                beforeOv.holdings().stream().map(h -> new SimHolding(h.rawCode(), h.name(), h.assetGroup(), h.shares(), BigDecimal.ONE, h.marketValue())).toList(),
+                beforeCash, afterHoldings, afterCash);
+
+        List<String> notes = buildWhatIfNotes(beforeSum, afterSum, shifts);
+        return new WhatIfComparisonView(
+                beforeSum,
+                afterSum,
+                afterSum.healthScore() - beforeSum.healthScore(),
+                afterSum.cashBalance().subtract(beforeSum.cashBalance()).setScale(2, RoundingMode.HALF_UP),
+                shifts,
+                notes);
+    }
+
+    private record SimHolding(String code, String name, String assetGroup, long shares, BigDecimal price, BigDecimal marketValue) {}
+
+    private WhatIfSnapshotSummary summarizeSim(
+            List<SimHolding> holdings, BigDecimal cash, int healthScore,
+            Map<String, List<PricePositionCalculator.Bar>> bars) {
+        BigDecimal mv = holdings.stream().map(SimHolding::marketValue).reduce(BigDecimal.ZERO, BigDecimal::add).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal total = mv.add(cash).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal posRatio = total.signum() > 0 ? mv.multiply(HUNDRED).divide(total, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+
+        BigDecimal maxSinglePct = BigDecimal.ZERO;
+        String topName = "--";
+        BigDecimal growth = BigDecimal.ZERO, defense = cash, balanced = BigDecimal.ZERO;
+        Set<String> growthGroups = Set.of("technology", "chinext", "manufacturing", "overseas");
+        Set<String> defGroups = Set.of("dividend", "gold", "bond", "cash");
+
+        for (SimHolding h : holdings) {
+            BigDecimal w = total.signum() > 0 ? h.marketValue().multiply(HUNDRED).divide(total, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+            if (w.compareTo(maxSinglePct) > 0) {
+                maxSinglePct = w;
+                topName = h.name();
+            }
+            if (growthGroups.contains(h.assetGroup())) growth = growth.add(h.marketValue());
+            else if (defGroups.contains(h.assetGroup())) defense = defense.add(h.marketValue());
+            else balanced = balanced.add(h.marketValue());
+        }
+
+        BigDecimal gPct = total.signum() > 0 ? growth.multiply(HUNDRED).divide(total, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+        BigDecimal dPct = total.signum() > 0 ? defense.multiply(HUNDRED).divide(total, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+        BigDecimal bPct = HUNDRED.subtract(gPct).subtract(dPct).max(BigDecimal.ZERO).setScale(1, RoundingMode.HALF_UP);
+        String styleLabel = gPct.compareTo(new BigDecimal("65")) >= 0 ? "高弹性进攻型"
+                : gPct.compareTo(new BigDecimal("45")) >= 0 ? "偏成长进取型"
+                : dPct.compareTo(new BigDecimal("50")) >= 0 ? "稳健防守型" : "攻守均衡型";
+
+        // 统计 >= 0.75 高相关对数
+        List<HoldingView> pseudo = holdings.stream()
+                .map(h -> new HoldingView(null, h.code(), h.code(), "ETF", "SH", h.name(), h.assetGroup(),
+                        PortfolioDTO.labelOfGroup(h.assetGroup()), h.shares(), h.shares(), h.price(),
+                        h.marketValue(), h.price(), h.price(), BigDecimal.ZERO, null, null,
+                        h.marketValue(), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                        BigDecimal.ZERO, null, null, null, null))
+                .toList();
+        var corr = PortfolioDeepDiagnosis.computeCorrelations(pseudo, bars, 60);
+        int highCorr = (int) corr.pairs().stream().filter(p -> "HIGH".equals(p.riskLevel())).count();
+
+        return new WhatIfSnapshotSummary(
+                total, mv, cash, posRatio, holdings.size(), healthScore,
+                maxSinglePct, topName, new StyleExposureView(gPct, dPct, bPct, styleLabel), highCorr);
+    }
+
+    private static int estimateHealthScore(List<SimHolding> holdings, BigDecimal cash, PortfolioDTO.AccountSettingsView acc) {
+        if (holdings.isEmpty()) return 60;
+        BigDecimal mv = holdings.stream().map(SimHolding::marketValue).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal total = mv.add(cash);
+        if (total.signum() <= 0) return 60;
+        BigDecimal maxSingleLimit = acc != null && acc.maxSingleWeightPct() != null ? acc.maxSingleWeightPct() : new BigDecimal("25");
+        BigDecimal maxGroupLimit = acc != null && acc.maxGroupWeightPct() != null ? acc.maxGroupWeightPct() : new BigDecimal("40");
+
+        int score = 92;
+        Map<String, BigDecimal> byGroup = new HashMap<>();
+        for (SimHolding h : holdings) {
+            BigDecimal w = h.marketValue().multiply(HUNDRED).divide(total, 2, RoundingMode.HALF_UP);
+            if (w.compareTo(maxSingleLimit) > 0) score -= 8;
+            byGroup.merge(h.assetGroup(), w, BigDecimal::add);
+        }
+        for (BigDecimal gw : byGroup.values()) {
+            if (gw.compareTo(maxGroupLimit) > 0) score -= 10;
+        }
+        if (byGroup.size() >= 4) score += 6;
+        else if (byGroup.size() <= 2) score -= 10;
+        return Math.max(30, Math.min(100, score));
+    }
+
+    private static List<WhatIfGroupShift> computeGroupShifts(
+            List<SimHolding> beforeH, BigDecimal beforeCash, List<SimHolding> afterH, BigDecimal afterCash) {
+        Map<String, BigDecimal> bMap = groupPctMap(beforeH, beforeCash);
+        Map<String, BigDecimal> aMap = groupPctMap(afterH, afterCash);
+        Set<String> keys = new LinkedHashSet<>();
+        keys.addAll(bMap.keySet());
+        keys.addAll(aMap.keySet());
+        List<WhatIfGroupShift> out = new ArrayList<>();
+        for (String k : keys) {
+            BigDecimal bp = bMap.getOrDefault(k, BigDecimal.ZERO);
+            BigDecimal ap = aMap.getOrDefault(k, BigDecimal.ZERO);
+            out.add(new WhatIfGroupShift(k, PortfolioDTO.labelOfGroup(k), bp, ap, ap.subtract(bp).setScale(1, RoundingMode.HALF_UP)));
+        }
+        out.sort(Comparator.comparing((WhatIfGroupShift s) -> s.afterPct()).reversed());
+        return out;
+    }
+
+    private static Map<String, BigDecimal> groupPctMap(List<SimHolding> hs, BigDecimal cash) {
+        BigDecimal mv = hs.stream().map(SimHolding::marketValue).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal total = mv.add(cash);
+        Map<String, BigDecimal> raw = new LinkedHashMap<>();
+        for (SimHolding h : hs) raw.merge(h.assetGroup(), h.marketValue(), BigDecimal::add);
+        if (cash.signum() > 0) raw.put("cash", cash);
+        Map<String, BigDecimal> pct = new LinkedHashMap<>();
+        if (total.signum() > 0) {
+            raw.forEach((k, v) -> pct.put(k, v.multiply(HUNDRED).divide(total, 1, RoundingMode.HALF_UP)));
+        }
+        return pct;
+    }
+
+    private static List<String> buildWhatIfNotes(WhatIfSnapshotSummary b, WhatIfSnapshotSummary a, List<WhatIfGroupShift> shifts) {
+        List<String> notes = new ArrayList<>();
+        int ds = a.healthScore() - b.healthScore();
+        if (ds > 0) notes.add("模拟调仓后组合健康分预计提升 +" + ds + " 分（" + b.healthScore() + " → " + a.healthScore() + "），分散度有所改善。");
+        else if (ds < 0) notes.add("模拟调仓后组合健康分下降 " + ds + " 分（" + b.healthScore() + " → " + a.healthScore() + "），需留意集中度升高。");
+        else notes.add("模拟调仓后组合健康分保持平稳（" + a.healthScore() + " 分）。");
+
+        notes.add(String.format("攻守风格由「%s（成长 %s%% / 防守 %s%%）」调整为「%s（成长 %s%% / 防守 %s%%）」。",
+                b.styleExposure().styleLabel(), b.styleExposure().growthPct(), b.styleExposure().defensePct(),
+                a.styleExposure().styleLabel(), a.styleExposure().growthPct(), a.styleExposure().defensePct()));
+
+        if (a.highCorrelationPairCount() < b.highCorrelationPairCount()) {
+            notes.add("高共振持仓对（相关系数 ≥ 0.75）从 " + b.highCorrelationPairCount() + " 对降至 " + a.highCorrelationPairCount() + " 对，有效降低了同涨同跌风险。");
+        } else if (a.highCorrelationPairCount() > b.highCorrelationPairCount()) {
+            notes.add("提示：高共振持仓对增加至 " + a.highCorrelationPairCount() + " 对，建议留意同赛道叠加波动。");
+        }
+        return notes;
+    }
+
+    // ------------------------------------------------------------------
+    // 辅助工具方法
+    // ------------------------------------------------------------------
+
+    private List<DailySnapshotPoint> buildNavCurve(List<DailySnapshotRow> rows) {
+        if (rows == null || rows.isEmpty()) return List.of();
+        DailySnapshotRow first = rows.get(0);
+        BigDecimal baseAssets = first.totalAssets();
+        BigDecimal baseCsi = first.benchmarkCsi300Close();
+        if (baseCsi == null || baseCsi.signum() <= 0) {
+            for (DailySnapshotRow r : rows) {
+                if (r.benchmarkCsi300Close() != null && r.benchmarkCsi300Close().signum() > 0) {
+                    baseCsi = r.benchmarkCsi300Close();
+                    break;
+                }
+            }
+        }
+        List<DailySnapshotPoint> out = new ArrayList<>(rows.size());
+        for (DailySnapshotRow r : rows) {
+            BigDecimal portRet = (baseAssets != null && baseAssets.signum() > 0)
+                    ? r.totalAssets().subtract(baseAssets).multiply(HUNDRED).divide(baseAssets, 2, RoundingMode.HALF_UP)
+                    : r.totalPnlPct();
+            BigDecimal csiRet = (baseCsi != null && baseCsi.signum() > 0 && r.benchmarkCsi300Close() != null)
+                    ? r.benchmarkCsi300Close().subtract(baseCsi).multiply(HUNDRED).divide(baseCsi, 2, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO;
+            BigDecimal excess = portRet.subtract(csiRet).setScale(2, RoundingMode.HALF_UP);
+            out.add(new DailySnapshotPoint(
+                    r.tradeDate().toString(), r.totalAssets(), r.marketValue(), r.cashBalance(),
+                    r.totalCost(), r.totalPnl(), r.totalPnlPct(), r.dayPnl(),
+                    portRet, csiRet, excess, r.holdingsCount(), r.healthScore()));
+        }
+        return out;
+    }
+
+    static BigDecimal computeMaxDrawdownPct(List<DailySnapshotPoint> curve) {
+        if (curve == null || curve.size() < 2) return BigDecimal.ZERO;
+        BigDecimal peak = BigDecimal.ZERO;
+        BigDecimal maxDd = BigDecimal.ZERO;
+        for (DailySnapshotPoint p : curve) {
+            BigDecimal nav = HUNDRED.add(p.portfolioCumReturnPct() == null ? BigDecimal.ZERO : p.portfolioCumReturnPct());
+            if (nav.compareTo(peak) > 0) peak = nav;
+            if (peak.signum() > 0) {
+                BigDecimal dd = peak.subtract(nav).multiply(HUNDRED).divide(peak, 2, RoundingMode.HALF_UP);
+                if (dd.compareTo(maxDd) > 0) maxDd = dd;
+            }
+        }
+        return maxDd.negate();
+    }
+
+    private List<PriceAlertView> evaluateAlertsForOverview(Long userId, PortfolioOverviewView overview) {
+        return evaluateAlertRows(analyticsRepository.listPriceAlerts(userId), overview);
+    }
+
+    static List<PriceAlertView> evaluateAlertRows(List<PriceAlertRow> rows, PortfolioOverviewView overview) {
+        Map<String, HoldingView> byCode = new HashMap<>();
+        if (overview != null && overview.holdings() != null) {
+            for (HoldingView h : overview.holdings()) byCode.put(h.rawCode(), h);
+        }
+        List<PriceAlertView> out = new ArrayList<>();
+        for (PriceAlertRow r : rows) {
+            HoldingView h = byCode.get(r.rawCode());
+            BigDecimal curVal = null;
+            boolean triggered = false;
+            String status = "监控中";
+
+            if (h != null) {
+                HoldingDiagnosisView d = h.diagnosis();
+                switch (r.conditionType()) {
+                    case PortfolioAnalyticsDTO.COND_PRICE_BELOW -> {
+                        curVal = h.livePrice();
+                        triggered = curVal != null && curVal.compareTo(r.thresholdValue()) <= 0;
+                    }
+                    case PortfolioAnalyticsDTO.COND_PRICE_ABOVE -> {
+                        curVal = h.livePrice();
+                        triggered = curVal != null && curVal.compareTo(r.thresholdValue()) >= 0;
+                    }
+                    case PortfolioAnalyticsDTO.COND_PE_PCT_BELOW -> {
+                        curVal = d == null ? null : d.pePercentile();
+                        triggered = curVal != null && curVal.compareTo(r.thresholdValue()) <= 0;
+                    }
+                    case PortfolioAnalyticsDTO.COND_PREMIUM_BELOW -> {
+                        curVal = h.premiumRatePct();
+                        triggered = curVal != null && curVal.compareTo(r.thresholdValue()) <= 0;
+                    }
+                    case PortfolioAnalyticsDTO.COND_PREMIUM_ABOVE -> {
+                        curVal = h.premiumRatePct();
+                        triggered = curVal != null && curVal.compareTo(r.thresholdValue()) >= 0;
+                    }
+                    case PortfolioAnalyticsDTO.COND_PNL_PCT_BELOW -> {
+                        curVal = h.pnlPct();
+                        triggered = curVal != null && curVal.compareTo(r.thresholdValue()) <= 0;
+                    }
+                    case PortfolioAnalyticsDTO.COND_PNL_PCT_ABOVE -> {
+                        curVal = h.pnlPct();
+                        triggered = curVal != null && curVal.compareTo(r.thresholdValue()) >= 0;
+                    }
+                    default -> {}
+                }
+                if (curVal != null) {
+                    status = (triggered ? "已触发！当前 " : "当前 ") + curVal.setScale(2, RoundingMode.HALF_UP);
+                } else {
+                    status = "待补指标数据";
+                }
+            } else {
+                status = "非当前持仓（需录入后跟踪）";
+            }
+
+            out.add(new PriceAlertView(
+                    r.id(), r.rawCode(), r.name(), r.conditionType(),
+                    PortfolioAnalyticsDTO.labelOfCondition(r.conditionType()),
+                    r.thresholdValue(), r.note(), r.enabled(),
+                    r.lastTriggeredDate() == null ? null : r.lastTriggeredDate().toString(),
+                    r.triggeredCount(), curVal, r.enabled() && triggered, status));
+        }
+        return out;
+    }
+
+    private BigDecimal fetchCsi300Price(LocalDate today) {
+        try {
+            Map<String, MarketDataClient.EtfQuote> q = altQuoteSource.fetchTencentQuotesBySymbols(List.of("sh510300"));
+            MarketDataClient.EtfQuote csi = q.get("sh510300");
+            if (csi != null && csi.price() != null && csi.price().signum() > 0) {
+                return csi.price().setScale(4, RoundingMode.HALF_UP);
+            }
+        } catch (Exception ignored) {}
+        try {
+            List<EtfPriceHistory> hist = etfPriceHistoryService.latestBatch(List.of("510300"), today.minusDays(20), EtfPriceHistoryService.QFQ);
+            if (hist != null && !hist.isEmpty()) {
+                return hist.get(hist.size() - 1).getClose();
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private Map<String, List<PricePositionCalculator.Bar>> loadLocalBarsForCorrelation(Set<String> codes) {
+        Map<String, List<PricePositionCalculator.Bar>> out = new HashMap<>();
+        LocalDate from = LocalDate.now(clock).minusDays(140);
+        try {
+            Map<String, List<EtfPriceSeriesSelector.Point>> pts = new HashMap<>();
+            for (EtfPriceHistory row : etfPriceHistoryService.latestBatch(List.copyOf(codes), from, EtfPriceHistoryService.QFQ)) {
+                pts.computeIfAbsent(row.getFundCode(), k -> new ArrayList<>())
+                        .add(new EtfPriceSeriesSelector.Point(row.getTradeDate(), row.getClose(), row.getSource(), row.getAdjustmentType()));
+            }
+            pts.forEach((c, p) -> {
+                List<PricePositionCalculator.Bar> sel = EtfPriceSeriesSelector.select(p, 100);
+                if (sel.size() >= 20) out.put(c, sel);
+            });
+        } catch (Exception ignored) {}
+        if (warehouseRepository != null) {
+            for (String code : codes) {
+                if (out.containsKey(code)) continue;
+                try {
+                    List<WarehouseRows.PriceBar> bars = warehouseRepository.latestPrices("ETF:" + code, "QFQ", 100);
+                    if (bars.size() < 20) bars = warehouseRepository.latestPrices("STOCK:" + code, "QFQ", 100);
+                    if (bars.size() >= 20) {
+                        out.put(code, bars.stream().map(b -> new PricePositionCalculator.Bar(b.tradeDate(), b.closePrice())).toList());
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        return out;
+    }
+
+    private List<PushChannel> resolveChannels(Long userId, String channelIdsJson) {
+        List<PushChannel> enabled = pushChannelService.listEnabledByUser(userId);
+        if (enabled == null || enabled.isEmpty()) return List.of();
+        if (channelIdsJson == null || channelIdsJson.isBlank()) return enabled;
+        try {
+            List<Long> ids = MAPPER.readValue(channelIdsJson, new TypeReference<>() {});
+            if (ids == null || ids.isEmpty()) return enabled;
+            return enabled.stream().filter(c -> ids.contains(c.getId())).toList();
+        } catch (Exception e) {
+            return enabled;
+        }
+    }
+
+    private PortfolioAnalyticsView buildDemoAnalytics() {
+        LocalDate today = LocalDate.now(clock);
+        List<DailySnapshotPoint> demoCurve = List.of(
+                new DailySnapshotPoint(today.minusDays(6).toString(), new BigDecimal("100000"), new BigDecimal("82000"), new BigDecimal("18000"), new BigDecimal("80000"), new BigDecimal("2000"), new BigDecimal("2.50"), new BigDecimal("350"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, 4, 82),
+                new DailySnapshotPoint(today.minusDays(4).toString(), new BigDecimal("101800"), new BigDecimal("83800"), new BigDecimal("18000"), new BigDecimal("80000"), new BigDecimal("3800"), new BigDecimal("4.75"), new BigDecimal("1800"), new BigDecimal("1.80"), new BigDecimal("0.95"), new BigDecimal("0.85"), 4, 84),
+                new DailySnapshotPoint(today.minusDays(2).toString(), new BigDecimal("101200"), new BigDecimal("83200"), new BigDecimal("18000"), new BigDecimal("80000"), new BigDecimal("3200"), new BigDecimal("4.00"), new BigDecimal("-600"), new BigDecimal("1.20"), new BigDecimal("0.50"), new BigDecimal("0.70"), 4, 83),
+                new DailySnapshotPoint(today.toString(), new BigDecimal("103150"), new BigDecimal("85150"), new BigDecimal("18000"), new BigDecimal("80000"), new BigDecimal("5150"), new BigDecimal("6.44"), new BigDecimal("1950"), new BigDecimal("3.15"), new BigDecimal("1.40"), new BigDecimal("1.75"), 4, 86));
+        return new PortfolioAnalyticsView(
+                demoCurve.size(), new BigDecimal("3.15"), new BigDecimal("1.40"), new BigDecimal("1.75"), new BigDecimal("-0.59"),
+                demoCurve, List.of(), List.of(), List.of());
+    }
+}

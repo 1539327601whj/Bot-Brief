@@ -26,6 +26,7 @@ public class PortfolioMonitorScheduler {
 
     private final PortfolioService portfolioService;
     private final PortfolioBriefingService briefingService;
+    private final PortfolioAnalyticsService analyticsService;
 
     @Value("${portfolio.monitor.enabled:true}")
     private boolean enabled;
@@ -65,6 +66,9 @@ public class PortfolioMonitorScheduler {
             return;
         }
         try {
+            if (PortfolioBriefingDTO.SESSION_POST_MARKET.equals(sessionType)) {
+                analyticsService.recordAllUsersDailySnapshots();
+            }
             int count = briefingService.runScheduledSession(sessionType);
             if (count > 0) {
                 log.info("个人持仓{}研判自动生成/推送完成：覆盖 {} 位用户", label, count);
@@ -83,8 +87,9 @@ public class PortfolioMonitorScheduler {
         }
         try {
             int count = portfolioService.dispatchIntradayHighRiskAlerts();
-            if (count > 0) {
-                log.info("{}个人持仓高优风控提醒完成：触达 {} 位用户", label, count);
+            int condAlerts = analyticsService.checkAndPushConditionAlerts();
+            if (count > 0 || condAlerts > 0) {
+                log.info("{}个人持仓风控与条件预警完成：高优风控 {} 位、条件闹钟 {} 位", label, count, condAlerts);
             }
         } catch (Exception e) {
             log.warn("{}个人持仓高优风控巡检异常: {}", label, e.getMessage());

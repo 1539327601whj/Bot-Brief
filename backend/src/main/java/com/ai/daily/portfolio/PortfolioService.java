@@ -110,6 +110,8 @@ public class PortfolioService {
     private final OnDemandSyncService onDemandSyncService;
     @Nullable
     private final AiClientService aiClientService;
+    @Nullable
+    private final PortfolioAnalyticsRepository analyticsRepository;
     private final Clock clock;
 
     private record QuoteCacheEntry(Map<String, MarketDataClient.EtfQuote> quotes, LocalDateTime fetchedAt) {}
@@ -131,12 +133,13 @@ public class PortfolioService {
             PushDispatcher pushDispatcher,
             @Nullable EtfLiveKlineService etfLiveKlineService,
             @Nullable OnDemandSyncService onDemandSyncService,
-            @Nullable AiClientService aiClientService) {
+            @Nullable AiClientService aiClientService,
+            @Nullable PortfolioAnalyticsRepository analyticsRepository) {
         this(portfolioRepository, instrumentResolver, indexFundPool, altQuoteSource,
                 warehouseRepository, valuationHistoryService, etfPriceHistoryService,
                 prefetchService, marketPulseService, visionOcrClient,
                 pushChannelService, pushDispatcher, etfLiveKlineService,
-                onDemandSyncService, aiClientService, Clock.system(SHANGHAI));
+                onDemandSyncService, aiClientService, analyticsRepository, Clock.system(SHANGHAI));
     }
 
     PortfolioService(
@@ -156,7 +159,7 @@ public class PortfolioService {
         this(portfolioRepository, instrumentResolver, indexFundPool, altQuoteSource,
                 warehouseRepository, valuationHistoryService, etfPriceHistoryService,
                 prefetchService, marketPulseService, visionOcrClient,
-                pushChannelService, pushDispatcher, null, null, null, clock);
+                pushChannelService, pushDispatcher, null, null, null, null, clock);
     }
 
     PortfolioService(
@@ -175,6 +178,7 @@ public class PortfolioService {
             @Nullable EtfLiveKlineService etfLiveKlineService,
             @Nullable OnDemandSyncService onDemandSyncService,
             @Nullable AiClientService aiClientService,
+            @Nullable PortfolioAnalyticsRepository analyticsRepository,
             Clock clock) {
         this.portfolioRepository = portfolioRepository;
         this.instrumentResolver = instrumentResolver;
@@ -191,6 +195,7 @@ public class PortfolioService {
         this.etfLiveKlineService = etfLiveKlineService;
         this.onDemandSyncService = onDemandSyncService;
         this.aiClientService = aiClientService;
+        this.analyticsRepository = analyticsRepository;
         this.clock = clock;
     }
 
@@ -315,6 +320,7 @@ public class PortfolioService {
         String group = normalizeAssetGroup(req.assetGroup(), resolved.assetType(), rawCode, name);
         LocalDateTime now = LocalDateTime.now(clock);
 
+        List<PortfolioRepository.HoldingRow> beforeManual = portfolioRepository.listHoldings(userId);
         PortfolioRepository.HoldingRow row = new PortfolioRepository.HoldingRow(
                 null, userId, resolved.key(), rawCode, resolved.assetType(), resolved.market(),
                 name, group, req.shares(), req.availableShares(),
@@ -322,6 +328,7 @@ public class PortfolioService {
                 totalCost.setScale(2, RoundingMode.HALF_UP),
                 null, "MANUAL", trimNote(req.note()), now);
         portfolioRepository.upsertHolding(row);
+        recordAutoTradeDiffsQuietly(userId, now.toLocalDate(), beforeManual, portfolioRepository.listHoldings(userId), "MANUAL");
 
         PortfolioRepository.AccountRow acc = loadOrDefaultAccount(userId);
         portfolioRepository.upsertAccount(new PortfolioRepository.AccountRow(
@@ -336,10 +343,12 @@ public class PortfolioService {
         if (rawCode == null || rawCode.isBlank()) {
             throw new IllegalArgumentException("代码不能为空");
         }
+        List<PortfolioRepository.HoldingRow> beforeDel = portfolioRepository.listHoldings(userId);
         int deleted = portfolioRepository.deleteHoldingByRawCode(userId, rawCode.trim());
         if (deleted == 0) {
             throw new IllegalArgumentException("未找到该持仓记录：" + rawCode);
         }
+        recordAutoTradeDiffsQuietly(userId, LocalDate.now(clock), beforeDel, portfolioRepository.listHoldings(userId), "MANUAL");
     }
 
     // ------------------------------------------------------------------
@@ -433,6 +442,7 @@ public class PortfolioService {
             }
         }
 
+        List<PortfolioRepository.HoldingRow> beforeImport = portfolioRepository.listHoldings(userId);
         if ("REPLACE".equals(syncMode)) {
             portfolioRepository.deleteAllHoldings(userId);
         }
@@ -452,6 +462,7 @@ public class PortfolioService {
                 source, now, acc.lastHealthPushDate()));
 
         List<PortfolioRepository.HoldingRow> afterAll = portfolioRepository.listHoldings(userId);
+        recordAutoTradeDiffsQuietly(userId, now.toLocalDate(), beforeImport, afterAll, source);
         BigDecimal afterTotalCost = afterAll.stream()
                 .map(PortfolioRepository.HoldingRow::totalCost)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
@@ -465,6 +476,22 @@ public class PortfolioService {
                 hasBrokerMv ? totalBrokerMv.setScale(2, RoundingMode.HALF_UP) : null, summary, now));
 
         return new ImportConfirmResponse(logId, deduped.size(), afterAll.size(), afterTotalCost, summary);
+    }
+
+    private void recordAutoTradeDiffsQuietly(
+            Long userId, LocalDate tradeDate,
+            List<PortfolioRepository.HoldingRow> before,
+            List<PortfolioRepository.HoldingRow> after,
+            String source) {
+        if (analyticsRepository == null) return;
+        try {
+            for (PortfolioAnalyticsRepository.TradeLogRow diff :
+                    PortfolioAnalyticsService.computeTradeDiffs(userId, tradeDate, before, after, source)) {
+                analyticsRepository.insertTradeLog(diff);
+            }
+        } catch (Exception e) {
+            log.debug("自动识别交易变动流水跳过 userId={}: {}", userId, e.getMessage());
+        }
     }
 
     public List<SyncLogView> listSyncLogs(Long userId, int limit) {

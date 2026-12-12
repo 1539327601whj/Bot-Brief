@@ -1,0 +1,76 @@
+package com.ai.daily.portfolio;
+
+import com.ai.daily.config.PortfolioSchemaRepair;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.DailySnapshotPoint;
+import com.ai.daily.portfolio.PortfolioAnalyticsRepository.PriceAlertRow;
+import com.ai.daily.portfolio.PortfolioAnalyticsRepository.TradeLogRow;
+import com.ai.daily.portfolio.PortfolioDTO.HoldingView;
+import com.ai.daily.portfolio.PortfolioDTO.PortfolioOverviewView;
+import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class PortfolioAnalyticsServiceTest {
+
+    @Test
+    void computesAutoTradeDiffsForBuyAddReduceAndSellAll() {
+        LocalDate d = LocalDate.of(2026, 12, 12);
+        LocalDateTime now = d.atTime(15, 0);
+        List<HoldingRow> before = List.of(
+                new HoldingRow(1L, 1L, "ETF:510300", "510300", "ETF", "SH", "沪深300ETF", "csi300",
+                        1000L, 1000L, new BigDecimal("4.0000"), new BigDecimal("4000.00"), null, "THS", null, now),
+                new HoldingRow(2L, 1L, "ETF:159915", "159915", "ETF", "SZ", "创业板ETF", "chinext",
+                        2000L, 2000L, new BigDecimal("2.5000"), new BigDecimal("5000.00"), null, "THS", null, now),
+                new HoldingRow(3L, 1L, "ETF:518880", "518880", "ETF", "SH", "黄金ETF", "gold",
+                        500L, 500L, new BigDecimal("6.0000"), new BigDecimal("3000.00"), null, "THS", null, now));
+
+        List<HoldingRow> after = List.of(
+                new HoldingRow(1L, 1L, "ETF:510300", "510300", "ETF", "SH", "沪深300ETF", "csi300",
+                        1500L, 1500L, new BigDecimal("4.1000"), new BigDecimal("6150.00"), null, "THS", null, now),
+                new HoldingRow(2L, 1L, "ETF:159915", "159915", "ETF", "SZ", "创业板ETF", "chinext",
+                        1200L, 1200L, new BigDecimal("2.5000"), new BigDecimal("3000.00"), null, "THS", null, now),
+                new HoldingRow(4L, 1L, "ETF:512890", "512890", "ETF", "SH", "红利低波ETF", "dividend",
+                        3000L, 3000L, new BigDecimal("1.1000"), new BigDecimal("3300.00"), null, "THS", null, now));
+
+        List<TradeLogRow> diffs = PortfolioAnalyticsService.computeTradeDiffs(1L, d, before, after, "THS_CSV");
+        assertEquals(4, diffs.size());
+        assertTrue(diffs.stream().anyMatch(x -> "510300".equals(x.rawCode()) && "ADD".equals(x.actionType()) && x.deltaShares() == 500L));
+        assertTrue(diffs.stream().anyMatch(x -> "159915".equals(x.rawCode()) && "REDUCE".equals(x.actionType()) && x.deltaShares() == -800L));
+        assertTrue(diffs.stream().anyMatch(x -> "512890".equals(x.rawCode()) && "BUY_NEW".equals(x.actionType()) && x.deltaShares() == 3000L));
+        assertTrue(diffs.stream().anyMatch(x -> "518880".equals(x.rawCode()) && "SELL_ALL".equals(x.actionType()) && x.deltaShares() == -500L));
+    }
+
+    @Test
+    void computesMaxDrawdownAndConditionAlertTrigger() {
+        List<DailySnapshotPoint> curve = List.of(
+                new DailySnapshotPoint("2026-12-01", BigDecimal.TEN, BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, 1, 80),
+                new DailySnapshotPoint("2026-12-02", BigDecimal.TEN, BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("10.00"), BigDecimal.ZERO, BigDecimal.ZERO, 1, 80),
+                new DailySnapshotPoint("2026-12-03", BigDecimal.TEN, BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("-1.00"), BigDecimal.ZERO, BigDecimal.ZERO, 1, 80));
+        BigDecimal dd = PortfolioAnalyticsService.computeMaxDrawdownPct(curve);
+        assertEquals(new BigDecimal("-10.00"), dd);
+
+        HoldingView h = new HoldingView(1L, "ETF:513050", "513050", "ETF", "SH", "中概互联", "overseas", "海外",
+                1000L, 1000L, new BigDecimal("0.90"), new BigDecimal("900"), new BigDecimal("0.84"),
+                new BigDecimal("0.85"), new BigDecimal("-1.18"), new BigDecimal("0.838"), new BigDecimal("0.24"),
+                new BigDecimal("840"), new BigDecimal("-60"), new BigDecimal("-6.67"), new BigDecimal("-10"),
+                new BigDecimal("100"), "THS", null, null, null);
+        PortfolioOverviewView ov = new PortfolioOverviewView(false, false, null, BigDecimal.TEN, BigDecimal.TEN,
+                BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                BigDecimal.ZERO, 1, 1, null, null, null, List.of(), List.of(), List.of(h), List.of(), List.of(), null, null);
+        PriceAlertRow below = new PriceAlertRow(1L, 1L, "513050", "中概互联", "PRICE_BELOW", new BigDecimal("0.85"), "补底仓", true, null, 0);
+        PriceAlertRow above = new PriceAlertRow(2L, 1L, "513050", "中概互联", "PRICE_ABOVE", new BigDecimal("1.00"), "止盈", true, null, 0);
+
+        var evaluated = PortfolioAnalyticsService.evaluateAlertRows(List.of(below, above), ov);
+        assertTrue(evaluated.get(0).currentlyTriggered());
+        assertFalse(evaluated.get(1).currentlyTriggered());
+        assertEquals(7, PortfolioSchemaRepair.requiredTables().size());
+    }
+}

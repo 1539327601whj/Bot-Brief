@@ -530,3 +530,152 @@ export async function downloadSampleCsv(): Promise<void> {
   a.remove()
   URL.revokeObjectURL(url)
 }
+
+// ------------------------------------------------------------------
+// 实盘复盘分析（净值曲线对比沪深300）、自动交易流水、单标的条件预警与 What-If 调仓沙盘（ADR-028）
+// ------------------------------------------------------------------
+
+export interface DailySnapshotPoint {
+  tradeDate: string
+  totalAssets: number
+  marketValue: number
+  cashBalance: number
+  totalCost: number
+  totalPnl: number
+  totalPnlPct: number
+  dayPnl: number | null
+  portfolioCumReturnPct: number
+  csi300CumReturnPct: number
+  excessReturnPct: number
+  holdingsCount: number
+  healthScore: number
+}
+
+export interface PnlContributionItem {
+  rawCode: string
+  name: string
+  assetGroupLabel: string
+  weightPct: number
+  pnlAmount: number
+  pnlPct: number
+  dayPnl: number | null
+}
+
+export interface TradeLogItem {
+  id: number
+  tradeDate: string
+  rawCode: string
+  assetType: string
+  name: string
+  actionType: 'BUY_NEW' | 'ADD' | 'REDUCE' | 'SELL_ALL' | string
+  actionLabel: string
+  deltaShares: number
+  beforeShares: number
+  afterShares: number
+  refPrice: number | null
+  estAmount: number | null
+  beforeAvgCost: number | null
+  afterAvgCost: number | null
+  syncSource: string
+  note: string | null
+  createdAt: string
+}
+
+export interface PriceAlertView {
+  id: number
+  rawCode: string
+  name: string
+  conditionType: string
+  conditionLabel: string
+  thresholdValue: number
+  note: string | null
+  enabled: boolean
+  lastTriggeredDate: string | null
+  triggeredCount: number
+  currentMetricValue: number | null
+  currentlyTriggered: boolean
+  statusText: string
+}
+
+export interface CreatePriceAlertRequest {
+  rawCode: string
+  name?: string
+  conditionType: string
+  thresholdValue: number
+  note?: string
+}
+
+export interface PortfolioAnalyticsView {
+  snapshotDays: number
+  latestPortfolioReturnPct: number | null
+  latestCsi300ReturnPct: number | null
+  latestExcessReturnPct: number | null
+  maxDrawdownPct: number | null
+  navCurve: DailySnapshotPoint[]
+  pnlContributions: PnlContributionItem[]
+  tradeLogs: TradeLogItem[]
+  alerts: PriceAlertView[]
+}
+
+export interface WhatIfAdjustment {
+  rawCode: string
+  name?: string
+  assetGroup?: string
+  deltaShares?: number | null
+  deltaAmountYuan?: number | null
+}
+
+export interface WhatIfGroupShift {
+  groupKey: string
+  groupLabel: string
+  beforePct: number
+  afterPct: number
+  deltaPct: number
+}
+
+export interface WhatIfSnapshotSummary {
+  totalAssets: number
+  marketValue: number
+  cashBalance: number
+  positionRatioPct: number
+  holdingsCount: number
+  healthScore: number
+  maxSingleWeightPct: number
+  topSingleName: string
+  styleExposure: StyleExposureView
+  highCorrelationPairCount: number
+}
+
+export interface WhatIfComparisonView {
+  before: WhatIfSnapshotSummary
+  after: WhatIfSnapshotSummary
+  healthScoreDelta: number
+  cashDelta: number
+  groupShifts: WhatIfGroupShift[]
+  summaryNotes: string[]
+}
+
+export async function fetchPortfolioAnalytics(days = 90): Promise<PortfolioAnalyticsView> {
+  const res = await api.get<ApiEnvelope<PortfolioAnalyticsView>>('/portfolio/analytics', { params: { days } })
+  return unwrap(res.data, '加载实盘复盘分析失败')
+}
+
+export async function createPortfolioAlert(req: CreatePriceAlertRequest): Promise<PriceAlertView[]> {
+  const res = await api.post<ApiEnvelope<PriceAlertView[]>>('/portfolio/alerts', req)
+  return unwrap(res.data, '创建条件预警失败')
+}
+
+export async function togglePortfolioAlert(id: number, enabled: boolean): Promise<void> {
+  const res = await api.put<ApiEnvelope<string>>(`/portfolio/alerts/${id}/toggle`, null, { params: { enabled } })
+  unwrap(res.data, '切换预警开关失败')
+}
+
+export async function deletePortfolioAlert(id: number): Promise<void> {
+  const res = await api.delete<ApiEnvelope<string>>(`/portfolio/alerts/${id}`)
+  unwrap(res.data, '删除预警失败')
+}
+
+export async function simulatePortfolioWhatIf(adjustments: WhatIfAdjustment[]): Promise<WhatIfComparisonView> {
+  const res = await api.post<ApiEnvelope<WhatIfComparisonView>>('/portfolio/what-if', { adjustments })
+  return unwrap(res.data, '调仓沙盘推演失败')
+}

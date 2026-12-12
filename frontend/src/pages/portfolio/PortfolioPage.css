@@ -1048,3 +1048,268 @@
   align-items: flex-start;
   gap: 8px;
 }
+
+/* 实盘复盘分析、自动流水、条件预警与 What-If 沙盘（ADR-028） */
+.pf-analytics-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pf-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.72);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pf-tab-btn.active {
+  border-color: rgba(var(--teal-rgb), 0.55);
+  background: rgba(var(--teal-rgb), 0.14);
+  color: var(--teal);
+}
+
+.pf-alert-dot-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(var(--danger-rgb), 0.16);
+  color: var(--up-red);
+}
+
+.pf-an-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pf-an-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 960px) {
+  .pf-an-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.pf-an-mini-kpi {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pf-an-mini-kpi span {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.pf-an-mini-kpi strong {
+  font-size: 17px;
+  color: var(--text);
+}
+
+.pf-an-chart-wrap {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.65);
+  padding: 12px;
+}
+
+.pf-sub-heading {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.pf-contrib-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 820px) {
+  .pf-contrib-list { grid-template-columns: 1fr; }
+}
+
+.pf-contrib-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.68);
+}
+
+.pf-contrib-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pf-contrib-val {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.pf-alert-form {
+  display: grid;
+  grid-template-columns: 1.4fr 1.2fr 1fr 1.4fr auto;
+  gap: 8px;
+}
+
+@media (max-width: 1024px) {
+  .pf-alert-form { grid-template-columns: 1fr 1fr; }
+}
+
+.pf-alert-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 960px) {
+  .pf-alert-grid { grid-template-columns: 1fr; }
+}
+
+.pf-alert-card {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pf-alert-card.is-triggered {
+  border-color: rgba(var(--danger-rgb), 0.5);
+  background: rgba(var(--danger-rgb), 0.08);
+}
+
+.pf-alert-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.pf-alert-rule {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.pf-alert-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.pf-whatif-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pf-whatif-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 960px) {
+  .pf-whatif-list { grid-template-columns: 1fr; }
+}
+
+.pf-whatif-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.68);
+}
+
+.pf-whatif-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pf-whatif-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pf-whatif-input {
+  width: 82px;
+  padding: 4px 6px;
+  text-align: right;
+}
+
+.pf-whatif-add-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+}
+
+.pf-whatif-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pf-whatif-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 760px) {
+  .pf-whatif-compare-grid { grid-template-columns: 1fr; }
+}
+
+.pf-whatif-box {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(var(--panel-soft-rgb), 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.pf-whatif-box.is-after {
+  border-color: rgba(var(--teal-rgb), 0.45);
+  background: rgba(var(--teal-rgb), 0.08);
+}
+
+.pf-whatif-box h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

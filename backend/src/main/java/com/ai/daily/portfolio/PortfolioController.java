@@ -1,6 +1,11 @@
 package com.ai.daily.portfolio;
 
 import com.ai.daily.dto.Result;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.CreatePriceAlertRequest;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.PortfolioAnalyticsView;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.PriceAlertView;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.WhatIfComparisonView;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.WhatIfRequest;
 import com.ai.daily.portfolio.PortfolioBriefingDTO.BriefingReportView;
 import com.ai.daily.portfolio.PortfolioDTO.AccountSettingsView;
 import com.ai.daily.portfolio.PortfolioDTO.BackfillHistoryResponse;
@@ -56,6 +61,7 @@ public class PortfolioController {
 
     private final PortfolioService portfolioService;
     private final PortfolioBriefingService briefingService;
+    private final PortfolioAnalyticsService analyticsService;
 
     @GetMapping("/overview")
     public Result<PortfolioOverviewView> overview() {
@@ -318,6 +324,70 @@ public class PortfolioController {
         } catch (RuntimeException e) {
             log.error("推送持仓时段研判失败", e);
             return Result.error(500, "推送持仓时段研判失败：" + e.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 实盘复盘分析（净值曲线对比沪深300）、自动流水、条件预警闹钟与调仓沙盘（ADR-028）
+    // ------------------------------------------------------------------
+
+    @GetMapping("/analytics")
+    public Result<PortfolioAnalyticsView> getAnalytics(
+            @RequestParam(name = "days", defaultValue = "90") int days) {
+        try {
+            boolean demo = isReadOnlyDemo();
+            Long userId = demo ? 0L : SecurityUtils.requireUserId();
+            return Result.ok(analyticsService.getAnalytics(userId, demo, days));
+        } catch (RuntimeException e) {
+            log.error("加载实盘复盘分析失败", e);
+            return Result.error(500, "加载实盘复盘分析失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/alerts")
+    public Result<List<PriceAlertView>> createAlert(@RequestBody CreatePriceAlertRequest req) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持创建条件预警闹钟");
+        }
+        try {
+            return Result.ok(analyticsService.createAlert(SecurityUtils.requireUserId(), req));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("创建单标的条件预警失败", e);
+            return Result.error(500, "创建预警失败：" + e.getMessage());
+        }
+    }
+
+    @PutMapping("/alerts/{id}/toggle")
+    public Result<String> toggleAlert(@PathVariable("id") Long id, @RequestParam("enabled") boolean enabled) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持修改预警状态");
+        }
+        analyticsService.toggleAlert(SecurityUtils.requireUserId(), id, enabled);
+        return Result.ok("已更新预警开关");
+    }
+
+    @DeleteMapping("/alerts/{id}")
+    public Result<String> deleteAlert(@PathVariable("id") Long id) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持删除预警");
+        }
+        analyticsService.deleteAlert(SecurityUtils.requireUserId(), id);
+        return Result.ok("已删除预警");
+    }
+
+    @PostMapping("/what-if")
+    public Result<WhatIfComparisonView> simulateWhatIf(@RequestBody WhatIfRequest req) {
+        try {
+            boolean demo = isReadOnlyDemo();
+            Long userId = demo ? 0L : SecurityUtils.requireUserId();
+            return Result.ok(analyticsService.simulateWhatIf(userId, demo, req));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("调仓沙盘推演失败", e);
+            return Result.error(500, "调仓沙盘推演失败：" + e.getMessage());
         }
     }
 

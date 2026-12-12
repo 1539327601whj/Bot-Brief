@@ -21,6 +21,7 @@ import {
 import { useAuth } from '../../context/AuthContext'
 import { readPortfolio } from '../codeLookup/portfolio'
 import PortfolioBriefingSection from './PortfolioBriefingSection'
+import PortfolioAnalyticsSection from './PortfolioAnalyticsSection'
 import TonghuashunImportModal from './TonghuashunImportModal'
 import './PortfolioPage.css'
 
@@ -897,6 +898,15 @@ export default function PortfolioPage() {
           </div>
         )}
       </section>
+
+      {/* 实盘复盘分析：每日净值曲线对比沪深300、自动交易流水、条件预警闹钟与调仓沙盘推演 */}
+      <PortfolioAnalyticsSection
+        holdings={overview.holdings}
+        readOnly={overview.readOnly}
+        refreshTick={overview.totalCount + Math.round(overview.totalMarketValue)}
+        onNotify={(msg) => setMessage(msg)}
+        onError={(err) => setError(err)}
+      />
 
       {/* 资产分布与目标再平衡 */}
       <section className="pf-card">
