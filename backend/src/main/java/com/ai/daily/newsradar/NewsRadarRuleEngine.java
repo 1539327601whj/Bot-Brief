@@ -1,0 +1,1164 @@
+package com.ai.daily.newsradar;
+
+import com.ai.daily.newsradar.NewsRadarCrawlerClient.RawCrawledNews;
+import com.ai.daily.newsradar.NewsRadarDTO.FeedStats;
+import com.ai.daily.newsradar.NewsRadarDTO.ImpactTarget;
+import com.ai.daily.newsradar.NewsRadarDTO.NewsItemView;
+import com.ai.daily.newsradar.NewsRadarDTO.TargetCatalogItem;
+import com.ai.daily.newsradar.NewsRadarDTO.TargetHeatItem;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 「实时资讯雷达」纯函数研判与标的映射引擎（ADR-026）。
+ *
+ * <p>零网络、零数据库依赖，100% 确定性可单测：
+ * <ol>
+ *   <li>跨源标题提炼、HTML 清洗、去重指纹与多源印证合并；</li>
+ *   <li>30 只核心 ETF 标的/行业字典 + 跨资产反向传导规则（美债/美元/黄金/避险/国产替代/集采/猪周期/宽基政策），
+ *       让用户一眼看清每条新闻「对什么利好、对什么利空」；</li>
+ *   <li>分层有效时长模型（政策中期 7 天 / 宏观重磅 3 天 / 数据业绩 48h / 行业催化 24h / 盘面播报 12h），
+ *       精准筛选「最重要且目前有效」的置顶区块，与下方「时间由近及远」全量流解耦。</li>
+ * </ol>
+ */
+public final class NewsRadarRuleEngine {
+
+    private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private static final DateTimeFormatter HM_FMT = DateTimeFormatter.ofPattern("HH:mm");
+    private static final Pattern BRACKET_HEAD = Pattern.compile("^\\s*【([^】]{4,90})】\\s*(.*)$", Pattern.DOTALL);
+    private static final Pattern HTML_TAG = Pattern.compile("<[^>]*>");
+    private static final Pattern MULTI_SPACE = Pattern.compile("[ \\t\\x0B\\f\\r]+");
+    private static final Pattern MULTI_NL = Pattern.compile("\\n{3,}");
+
+    /** 严禁在 AI 聚焦总结出现的违规承诺词汇。 */
+    public static final List<String> BANNED_ADVICE_WORDS = List.of(
+            "必涨", "稳赚", "保证收益", "目标价", "建议满仓", "立即买入", "推荐股票", "上涨概率", "下跌概率", "翻倍", "梭哈"
+    );
+
+    /** 核心可筛选 ETF 标的规格定义。 */
+    public record TargetSpec(
+            String code,
+            String name,
+            String groupKey,
+            String groupLabel,
+            List<String> directKeywords,
+            List<String> macroKeywords,
+            List<String> aliasCodes
+    ) {}
+
+    /** 标准化待落库新闻记录。 */
+    public record AnalyzedNews(
+            String fingerprint,
+            String title,
+            String content,
+            String source,
+            List<String> corroboratedSources,
+            String url,
+            LocalDateTime publishedAt,
+            LocalDate publishDate,
+            String tier,
+            String tierLabel,
+            int importanceScore,
+            boolean sourceImportant,
+            String polarity,
+            String polarityLabel,
+            String polarityReason,
+            int validityHours,
+            LocalDateTime validUntil,
+            String validityLabel,
+            List<ImpactTarget> impacts,
+            String targetCodesCsv,
+            List<String> rawTags
+    ) {}
+
+    public static final List<TargetSpec> TARGET_CATALOG = List.of(
+            // —— 核心宽基 ——
+            new TargetSpec("510300", "沪深300ETF", "broad", "核心宽基",
+                    List.of("沪深300", "510300", "大盘蓝筹", "蓝筹股", "核心资产", "富时A50", "A50期指", "权重股",
+                            "A股", "沪深两市", "上证指数", "三大指数", "白马股"),
+                    List.of("央行", "降准", "降息", "LPR", "政治局", "国务院", "国常会", "财政政策", "货币政策",
+                            "社融", "GDP", "PMI", "汇金", "平准", "类平准", "印花税", "稳股市", "资本市场",
+                            "中长期资金", "险资入市", "离岸人民币", "加征关税", "经济工作会议"),
+                    List.of("510310", "510330", "159919", "000300")),
+            new TargetSpec("510050", "上证50ETF", "broad", "核心宽基",
+                    List.of("上证50", "510050", "超大盘", "蓝筹权重", "央企权重"),
+                    List.of("汇金", "平准", "类平准", "降准", "降息", "险资举牌", "市值管理", "政治局", "国常会"),
+                    List.of("000016")),
+            new TargetSpec("510500", "中证500ETF", "broad", "核心宽基",
+                    List.of("中证500", "510500", "中盘股", "专精特新", "制造业", "工业企业利润"),
+                    List.of("PMI", "降准", "降息", "国常会", "稳增长", "两市成交"),
+                    List.of("000905", "512500")),
+            new TargetSpec("512100", "中证1000ETF", "broad", "核心宽基",
+                    List.of("中证1000", "512100", "小微盘", "中小盘", "北证50", "专精特新", "并购重组"),
+                    List.of("降准", "两市成交", "量化"),
+                    List.of("000852", "159845")),
+            new TargetSpec("159915", "创业板ETF", "broad", "核心宽基",
+                    List.of("创业板", "159915", "双创", "宁德时代", "成长股", "阳光电源", "东方财富"),
+                    List.of("降准", "降息", "汇金", "类平准", "资本市场", "新能源", "算力"),
+                    List.of("399006", "159952", "159781")),
+            new TargetSpec("588000", "科创50ETF", "tech", "科技成长",
+                    List.of("科创50", "科创板", "588000", "双创", "硬科技", "自主可控", "中芯国际", "国产替代", "科创100"),
+                    List.of("半导体", "芯片", "大基金", "工信部", "人工智能"),
+                    List.of("000688", "588220", "588080")),
+
+            // —— 科技成长 ——
+            new TargetSpec("512480", "半导体ETF", "tech", "科技成长",
+                    List.of("半导体", "芯片", "512480", "588170", "科创半导体", "光刻机", "晶圆", "存储芯片",
+                            "HBM", "GPU", "算力芯片", "封测", "大基金", "国产替代", "中芯国际", "寒武纪", "英伟达", "台积电"),
+                    List.of(),
+                    List.of("588170", "159995", "512760")),
+            new TargetSpec("515070", "人工智能ETF", "tech", "科技成长",
+                    List.of("人工智能", "AI", "大模型", "515070", "算力", "智算", "数据中心", "光模块", "CPO",
+                            "智能体", "人形机器人", "具身智能", "OpenAI", "DeepSeek", "AI应用", "算力租赁"),
+                    List.of(),
+                    List.of("159819", "515880", "515230")),
+            new TargetSpec("159994", "5G通信ETF", "tech", "科技成长",
+                    List.of("5G", "6G", "通信", "光模块", "CPO", "运营商", "基站", "算力网络", "卫星通信", "159994"),
+                    List.of(),
+                    List.of("515880")),
+            new TargetSpec("515030", "新能源车ETF", "tech", "科技成长",
+                    List.of("新能源车", "新能源汽车", "锂电", "动力电池", "固态电池", "充电桩", "智能驾驶",
+                            "自动驾驶", "乘联会", "比亚迪", "宁德时代", "特斯拉", "造车新势力", "515030"),
+                    List.of(),
+                    List.of("515700", "159806")),
+
+            // —— 制造军工 ——
+            new TargetSpec("512660", "军工ETF", "defense", "制造军工",
+                    List.of("军工", "国防", "航天", "商业航天", "低空经济", "航空发动机", "无人机", "船舶", "导弹", "512660"),
+                    List.of(),
+                    List.of("512810", "512710")),
+            new TargetSpec("159206", "卫星ETF", "defense", "制造军工",
+                    List.of("卫星", "商业航天", "火箭", "航天", "低空经济", "星网", "千帆星座", "星链", "卫星互联网", "159206"),
+                    List.of(),
+                    List.of("563230")),
+
+            // —— 消费医药农业 ——
+            new TargetSpec("159672", "主要消费ETF", "consumer", "消费医药农业",
+                    List.of("消费", "促消费", "扩内需", "内需", "社零", "社会消费品零售", "以旧换新",
+                            "白酒", "茅台", "五粮液", "食品饮料", "免税", "零售", "家电", "159672", "159928"),
+                    List.of(),
+                    List.of("159928", "512690", "159936")),
+            new TargetSpec("159847", "医疗ETF", "consumer", "消费医药农业",
+                    List.of("医药", "医疗", "创新药", "集采", "医保", "国家医保局", "医保局", "CXO",
+                            "医疗器械", "药监局", "生物医药", "临床试验", "159847"),
+                    List.of(),
+                    List.of("512170", "512010", "159992")),
+            new TargetSpec("159865", "养殖ETF", "consumer", "消费医药农业",
+                    List.of("养殖", "生猪", "猪价", "猪周期", "能繁母猪", "猪肉", "牧原", "温氏",
+                            "饲料", "鸡肉", "禽畜", "农业农村部", "畜牧", "159865"),
+                    List.of(),
+                    List.of("516760")),
+
+            // —— 金融地产 ——
+            new TargetSpec("512000", "券商ETF", "finance", "金融地产",
+                    List.of("券商", "证券", "资本市场", "证监会", "并购重组", "两市成交", "印花税",
+                            "互换便利", "类平准", "汇金", "两融", "投行", "IPO", "512000"),
+                    List.of("降准", "稳股市", "中长期资金"),
+                    List.of("512880")),
+            new TargetSpec("159253", "中证银行ETF", "finance", "金融地产",
+                    List.of("银行", "净息差", "息差", "降准", "LPR", "信贷", "社融", "存量房贷",
+                            "国有大行", "城商行", "险资举牌", "159253"),
+                    List.of(),
+                    List.of("512800")),
+            new TargetSpec("512200", "房地产ETF", "finance", "金融地产",
+                    List.of("房地产", "地产", "楼市", "房价", "房贷", "LPR", "城中村", "商品房",
+                            "二手房", "住建部", "土拍", "保交楼", "保障房", "512200"),
+                    List.of(),
+                    List.of("515060", "512640")),
+
+            // —— 红利与周期能源 ——
+            new TargetSpec("512890", "红利低波ETF", "dividend", "红利防守",
+                    List.of("红利", "高股息", "分红", "央企", "国企改革", "市值管理", "险资",
+                            "险资举牌", "长线资金", "中特估", "公用事业", "512890"),
+                    List.of(),
+                    List.of("510880", "515080", "512530", "159510")),
+            new TargetSpec("515220", "煤炭ETF", "cyclical", "周期能源",
+                    List.of("煤炭", "动力煤", "焦煤", "煤价", "火电", "能源保供", "515220"),
+                    List.of(),
+                    List.of()),
+            new TargetSpec("159981", "能源化工ETF", "cyclical", "周期能源",
+                    List.of("原油", "油价", "布伦特", "WTI", "OPEC", "欧佩克", "石油", "天然气",
+                            "化工", "煤化工", "成品油", "159981"),
+                    List.of(),
+                    List.of("515210")),
+            new TargetSpec("159944", "有色材料ETF", "cyclical", "周期能源",
+                    List.of("有色", "有色金属", "铜价", "沪铜", "铝", "稀土", "锂矿", "碳酸锂",
+                            "白银", "大宗商品", "钢铁", "铁矿石", "159944"),
+                    List.of(),
+                    List.of("512400")),
+            new TargetSpec("512580", "环保碳中和ETF", "cyclical", "周期能源",
+                    List.of("环保", "碳中和", "双碳", "绿电", "光伏", "风电", "储能", "新能源装机", "特高压", "512580"),
+                    List.of(),
+                    List.of("515790")),
+            new TargetSpec("159869", "游戏ETF", "media", "传媒数字",
+                    List.of("游戏", "版号", "网游", "手游", "电竞", "动漫", "159869"),
+                    List.of(),
+                    List.of("516010")),
+            new TargetSpec("512980", "传媒ETF", "media", "传媒数字",
+                    List.of("传媒", "影视", "票房", "短剧", "广告", "出版", "文旅", "512980"),
+                    List.of(),
+                    List.of()),
+
+            // —— 黄金避险与海外跨境 ——
+            new TargetSpec("518880", "黄金ETF", "overseas_gold", "黄金与海外",
+                    List.of("黄金", "金价", "COMEX", "沪金", "现货黄金", "央行购金", "上海金", "518880", "518800"),
+                    List.of("美联储", "降息", "加息", "美债", "美元指数", "避险", "地缘冲突", "通胀"),
+                    List.of("518800", "159934", "159937")),
+            new TargetSpec("513180", "恒生科技ETF", "overseas_gold", "黄金与海外",
+                    List.of("恒生科技", "恒科", "港股", "恒生指数", "恒指", "腾讯", "阿里巴巴", "阿里",
+                            "美团", "小米", "京东", "南向资金", "港交所", "平台经济", "513180"),
+                    List.of("美联储", "降息", "加息", "离岸人民币"),
+                    List.of("513130", "159740", "159822", "520560")),
+            new TargetSpec("513050", "中概互联ETF", "overseas_gold", "黄金与海外",
+                    List.of("中概", "中概股", "中概互联", "金龙指数", "中国金龙", "拼多多", "阿里",
+                            "腾讯", "百度", "网易", "哔哩哔哩", "平台经济", "513050"),
+                    List.of("美联储", "离岸人民币", "加征关税"),
+                    List.of("159605", "513330")),
+            new TargetSpec("513100", "纳指ETF", "overseas_gold", "黄金与海外",
+                    List.of("纳指", "纳斯达克", "美股", "英伟达", "苹果", "微软", "谷歌", "亚马逊",
+                            "Meta", "特斯拉", "科技七巨头", "513100"),
+                    List.of("美联储", "非农", "美国CPI", "美国PCE", "美债收益率", "降息", "加息"),
+                    List.of("513300", "159941")),
+            new TargetSpec("513500", "标普500ETF", "overseas_gold", "黄金与海外",
+                    List.of("标普500", "标普", "道指", "道琼斯", "美股", "华尔街", "513500"),
+                    List.of("美联储", "非农", "美国CPI", "美国经济", "美债收益率", "降息", "加息"),
+                    List.of("513650"))
+    );
+
+    private static final Map<String, TargetSpec> BY_CODE = new LinkedHashMap<>();
+    private static final Map<String, String> ALIAS_TO_CANONICAL = new LinkedHashMap<>();
+
+    static {
+        for (TargetSpec spec : TARGET_CATALOG) {
+            BY_CODE.put(spec.code(), spec);
+            ALIAS_TO_CANONICAL.put(spec.code(), spec.code());
+            for (String alias : spec.aliasCodes()) {
+                ALIAS_TO_CANONICAL.putIfAbsent(alias, spec.code());
+            }
+        }
+    }
+
+    // —— 强政策/长时效词库 ——
+    private static final List<String> POLICY_LONG_WORDS = List.of(
+            "政治局", "国务院", "国常会", "经济工作会议", "央行", "降准", "降息", "特别国债",
+            "专项债", "平准", "类平准", "汇金", "印花税", "互换便利", "大基金", "行动方案",
+            "指导意见", "五年规划", "加征关税", "关税", "美联储利率决议", "联邦基金利率", "出口管制", "制裁"
+    );
+
+    private static final List<String> DATA_EVENT_WORDS = List.of(
+            "PMI", "社融", "CPI", "PPI", "GDP", "非农", "社零", "乘联会", "证监会", "发改委",
+            "财政部", "工信部", "住建部", "医保局", "药监局", "商务部", "能源局", "业绩预告",
+            "业绩快报", "增持", "回购", "中标", "大单", "获批", "分红", "版号", "集采", "LPR"
+    );
+
+    private static final List<String> SHORT_TAPE_WORDS = List.of(
+            "收评", "午评", "早评", "盘中", "异动拉升", "直线拉升", "闪崩", "跳水", "两市成交",
+            "涨幅扩大", "跌幅扩大", "翻红", "翻绿", "开盘", "收盘"
+    );
+
+    // —— 方向极性词库 ——
+    private static final List<String> POSITIVE_WORDS = List.of(
+            "利好", "支持", "扶持", "补贴", "降准", "降息", "宽松", "靠前发力", "加大力度", "推动实施",
+            "平准", "类平准", "增持", "回购", "获批", "中标", "大单", "超预期", "大增", "新高",
+            "突破", "回暖", "复苏", "提振", "走强", "大涨", "领涨", "净流入", "扩内需", "促消费",
+            "稳增长", "稳股市", "坚定维护", "上调", "企稳", "反弹", "加速", "国产替代", "自主可控",
+            "产能去化", "降价结束", "放宽", "优化", "印发", "落地"
+    );
+
+    private static final List<String> NEGATIVE_WORDS = List.of(
+            "利空", "大跌", "暴跌", "重挫", "跳水", "下挫", "走弱", "承压", "压制", "下滑", "亏损",
+            "不及预期", "低于预期", "减持", "净流出", "处罚", "立案", "风险警示", "退市",
+            "制裁", "管制", "出口限制", "加征关税", "违约", "下调", "鹰派", "推迟降息", "加息",
+            "美元走强", "美债收益率飙升", "破位", "杀跌", "回调", "调查", "控费", "集采降价",
+            "过剩", "暴雷", "爆炸", "冲突升级"
+    );
+
+    private static final List<String> NEGATION_PREFIXES = List.of(
+            "未", "不", "无", "否认", "并非", "难以", "暂不", "没有", "消除",
+            "推迟", "延后", "放缓", "取消", "暂停", "拒绝", "不急于", "美元"
+    );
+
+    // —— 跨资产专项判定词 ——
+    private static final List<String> FED_HAWKISH = List.of(
+            "鹰派", "推迟降息", "加息", "维持高利率", "不急于降息", "美元走强", "美元飙升",
+            "美债收益率飙升", "美债收益率上行", "通胀反弹", "通胀超预期"
+    );
+    private static final List<String> FED_DOVISH = List.of(
+            "鸽派", "降息", "降息预期升温", "支持降息", "美元走弱", "美元下跌",
+            "美债收益率回落", "美债收益率下行", "通胀降温", "通胀低于预期"
+    );
+    private static final List<String> SAFE_HAVEN_UP = List.of(
+            "央行购金", "增持黄金", "地缘冲突", "地缘紧张", "避险升温", "避险需求",
+            "战事升级", "袭击", "金价创历史新高", "金价大涨", "金价上涨", "现货黄金上涨"
+    );
+    private static final List<String> SAFE_HAVEN_DOWN = List.of(
+            "暂停购金", "金价大跌", "金价跳水", "金价下跌", "停火协议", "局势缓和"
+    );
+    private static final List<String> EXPORT_CONTROL = List.of(
+            "出口管制", "出口限制", "芯片禁令", "实体清单", "限制对华", "芯片管制"
+    );
+    private static final List<String> SELF_RELIANCE = List.of(
+            "国产替代", "自主可控", "大基金", "突破", "量产", "自研"
+    );
+    private static final List<String> PIG_UP = List.of(
+            "猪价上涨", "猪价反弹", "生猪价格上涨", "能繁母猪下降", "产能去化", "扭亏为盈", "猪肉涨价"
+    );
+    private static final List<String> PIG_DOWN = List.of(
+            "猪价下跌", "猪价走低", "生猪价格下跌", "生猪过剩", "产能过剩", "猪肉降价"
+    );
+    private static final List<String> PHARMA_BEAR = List.of(
+            "集采降价", "医保控费", "飞检", "医疗反腐", "价格下调"
+    );
+    private static final List<String> PHARMA_BULL = List.of(
+            "创新药", "医保谈判", "商保", "获批上市", "纳入医保", "支持医药", "临床突破"
+    );
+
+    private NewsRadarRuleEngine() {}
+
+    public static TargetSpec findTarget(String code) {
+        if (code == null) return null;
+        String c = code.trim();
+        String canonical = ALIAS_TO_CANONICAL.getOrDefault(c, c);
+        return BY_CODE.get(canonical);
+    }
+
+    /** 将用户任意持仓 ETF 代码/名称映射到最接近的标准主题代码，兼容同指数不同基金公司 ETF。 */
+    public static String canonicalTargetCode(String rawCode, String name) {
+        if (rawCode != null) {
+            String c = rawCode.trim();
+            if (ALIAS_TO_CANONICAL.containsKey(c)) {
+                return ALIAS_TO_CANONICAL.get(c);
+            }
+        }
+        String n = name == null ? "" : name.toUpperCase(Locale.ROOT);
+        if (containsAny(n, "沪深300", "300ETF")) return "510300";
+        if (containsAny(n, "上证50")) return "510050";
+        if (containsAny(n, "中证500")) return "510500";
+        if (containsAny(n, "中证1000")) return "512100";
+        if (containsAny(n, "创业板", "双创")) return "159915";
+        if (containsAny(n, "科创半导", "半导", "芯片")) return "512480";
+        if (containsAny(n, "科创")) return "588000";
+        if (containsAny(n, "人工智能", "AI", "算力", "机器人")) return "515070";
+        if (containsAny(n, "5G", "通信")) return "159994";
+        if (containsAny(n, "新能源车", "电池", "锂电")) return "515030";
+        if (containsAny(n, "卫星", "商业航天")) return "159206";
+        if (containsAny(n, "军工", "国防", "航天")) return "512660";
+        if (containsAny(n, "养殖", "农业", "畜牧")) return "159865";
+        if (containsAny(n, "消费", "白酒", "食品")) return "159672";
+        if (containsAny(n, "医药", "医疗", "创新药")) return "159847";
+        if (containsAny(n, "券商", "证券")) return "512000";
+        if (containsAny(n, "银行")) return "159253";
+        if (containsAny(n, "地产", "房地产")) return "512200";
+        if (containsAny(n, "红利", "高股息", "低波")) return "512890";
+        if (containsAny(n, "煤炭")) return "515220";
+        if (containsAny(n, "能源", "原油", "油气", "化工")) return "159981";
+        if (containsAny(n, "有色", "稀土", "材料")) return "159944";
+        if (containsAny(n, "环保", "碳中和", "光伏")) return "512580";
+        if (containsAny(n, "游戏")) return "159869";
+        if (containsAny(n, "传媒", "影视")) return "512980";
+        if (containsAny(n, "黄金", "上海金") && !containsAny(n, "黄金股")) return "518880";
+        if (containsAny(n, "恒生科技", "恒科", "港股科技")) return "513180";
+        if (containsAny(n, "中概")) return "513050";
+        if (containsAny(n, "纳指", "纳斯达克")) return "513100";
+        if (containsAny(n, "标普")) return "513500";
+        return rawCode == null ? null : rawCode.trim();
+    }
+
+    /** 构造前端可选标的目录（合并标准 30 只 ETF + 用户实盘持仓标记）。 */
+    public static List<TargetCatalogItem> buildCatalog(Map<String, String> userHoldingsCodeToName) {
+        Map<String, String> holdings = userHoldingsCodeToName == null ? Map.of() : userHoldingsCodeToName;
+        Map<String, String> canonicalToHoldingName = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : holdings.entrySet()) {
+            String canon = canonicalTargetCode(e.getKey(), e.getValue());
+            if (canon != null) {
+                canonicalToHoldingName.putIfAbsent(canon, e.getValue());
+            }
+        }
+        List<TargetCatalogItem> list = new ArrayList<>();
+        for (TargetSpec spec : TARGET_CATALOG) {
+            String hName = holdings.getOrDefault(spec.code(), canonicalToHoldingName.get(spec.code()));
+            list.add(new TargetCatalogItem(
+                    spec.code(),
+                    spec.name(),
+                    spec.groupKey(),
+                    spec.groupLabel(),
+                    hName != null,
+                    hName,
+                    spec.code()));
+        }
+        return list;
+    }
+
+    /** 批量清洗、跨源去重印证并分析原始爬取新闻。 */
+    public static List<AnalyzedNews> analyzeBatch(List<RawCrawledNews> rawList, LocalDateTime now) {
+        if (rawList == null || rawList.isEmpty()) return List.of();
+        LocalDateTime refNow = now == null ? LocalDateTime.now() : now;
+
+        List<RawCrawledNews> ordered = new ArrayList<>();
+        for (RawCrawledNews r : rawList) {
+            if (r != null) ordered.add(r);
+        }
+        ordered.sort(Comparator.comparing(
+                (RawCrawledNews r) -> r.publishedAt() == null ? refNow : r.publishedAt()).reversed());
+
+        List<AnalyzedNews> accepted = new ArrayList<>();
+        List<String> acceptedTitleKeys = new ArrayList<>();
+
+        for (RawCrawledNews raw : ordered) {
+            TitleBody tb = extractTitleAndContent(raw.rawTitle(), raw.rawContent());
+            if (tb.title().length() < 5) continue;
+
+            String titleKey = normalizeTitle(tb.title());
+            if (titleKey.isEmpty()) continue;
+
+            String source = (raw.source() == null || raw.source().isBlank()) ? "财经快讯" : raw.source().trim();
+            int dupIdx = findNearDuplicateIndex(acceptedTitleKeys, titleKey);
+            if (dupIdx >= 0) {
+                // 跨源印证：同一条新闻被新浪/同花顺/华尔街见闻多个渠道报道时，合并印证来源并提升重要度！
+                AnalyzedNews existing = accepted.get(dupIdx);
+                if (!existing.corroboratedSources().contains(source)) {
+                    List<String> mergedSources = new ArrayList<>(existing.corroboratedSources());
+                    mergedSources.add(source);
+                    int boostedScore = Math.min(100, existing.importanceScore() + 10);
+                    boolean mergedImportant = existing.sourceImportant() || raw.sourceImportant();
+                    String betterContent = tb.content().length() > existing.content().length() ? tb.content() : existing.content();
+                    String betterUrl = (existing.url() == null || existing.url().isBlank()) ? raw.url() : existing.url();
+                    accepted.set(dupIdx, new AnalyzedNews(
+                            existing.fingerprint(),
+                            existing.title(),
+                            betterContent,
+                            existing.source(),
+                            List.copyOf(mergedSources),
+                            betterUrl,
+                            existing.publishedAt(),
+                            existing.publishDate(),
+                            existing.tier(),
+                            existing.tierLabel(),
+                            boostedScore,
+                            mergedImportant,
+                            existing.polarity(),
+                            existing.polarityLabel(),
+                            existing.polarityReason(),
+                            existing.validityHours(),
+                            existing.validUntil(),
+                            existing.validityLabel(),
+                            existing.impacts(),
+                            existing.targetCodesCsv(),
+                            existing.rawTags()));
+                }
+                continue;
+            }
+
+            LocalDateTime pubAt = raw.publishedAt() != null ? raw.publishedAt() : refNow;
+            // 防止偶发脏时间戳超过当前时间太远
+            if (pubAt.isAfter(refNow.plusMinutes(10))) {
+                pubAt = refNow;
+            }
+            String fingerprint = sha256Short(pubAt.toLocalDate() + "|" + titleKey);
+            AnalyzedNews analyzed = analyzeSingle(
+                    fingerprint, tb.title(), tb.content(), source, raw.url(),
+                    pubAt, raw.tags(), raw.sourceImportant(), raw.stockCodeHints());
+            accepted.add(analyzed);
+            acceptedTitleKeys.add(titleKey);
+        }
+        return accepted;
+    }
+
+    /** 单条新闻核心规则解析：重要度分级 + 有效时长 + 逐标的方向性利好/利空映射。 */
+    public static AnalyzedNews analyzeSingle(
+            String fingerprint,
+            String title,
+            String content,
+            String source,
+            String url,
+            LocalDateTime publishedAt,
+            List<String> rawTags,
+            boolean sourceImportant,
+            List<String> stockCodeHints) {
+
+        List<String> cleanTags = sanitizeTags(rawTags);
+        String combined = title + "\n" + content;
+
+        // 1. 重要度分级（L1 硬核 / L2 政策数据 / L3 常规快讯）
+        TierInfo tier = detectTier(combined, cleanTags);
+
+        // 2. 文本基础极性
+        BasePolarity basePol = detectBasePolarity(combined);
+
+        // 3. 逐标的定向映射（支持同一条新闻同时利好 A、利空 B！）
+        List<ImpactTarget> impacts = mapImpacts(combined, tier.tier(), basePol, stockCodeHints);
+
+        // 4. 综合全篇方向（结合逐标的方向，做到标题标签和下面标的标签 100% 自洽）
+        OverallPolarity overall = resolveOverallPolarity(basePol, impacts);
+
+        // 5. 有效时长模型（区分政策中期、宏观重磅、数据业绩、行业催化、短线盘面播报）
+        ValidityInfo validity = resolveValidity(combined, tier.tier(), sourceImportant, !impacts.isEmpty());
+        LocalDateTime validUntil = publishedAt.plusHours(validity.hours());
+
+        // 6. 综合重要度分 0..100
+        int score = computeImportanceScore(tier.tier(), sourceImportant, overall.polarity(), impacts, validity.hours());
+
+        StringBuilder codesCsv = new StringBuilder();
+        if (!impacts.isEmpty()) {
+            codesCsv.append(",");
+            for (ImpactTarget it : impacts) {
+                codesCsv.append(it.code()).append(",");
+            }
+        }
+
+        return new AnalyzedNews(
+                fingerprint,
+                truncate(title, 310),
+                content,
+                source,
+                List.of(source),
+                url == null || url.isBlank() ? null : url.trim(),
+                publishedAt,
+                publishedAt.toLocalDate(),
+                tier.tier(),
+                tier.label(),
+                score,
+                sourceImportant,
+                overall.polarity(),
+                overall.label(),
+                overall.reason(),
+                validity.hours(),
+                validUntil,
+                validity.label(),
+                impacts,
+                codesCsv.toString(),
+                cleanTags);
+    }
+
+    /** 将数据库/分析实体转成前端展示视图，动态计算「目前是否有效」「剩余生效时间」与「是否命中用户持仓」。 */
+    public static NewsItemView toView(
+            Long id,
+            AnalyzedNews news,
+            LocalDateTime now,
+            Map<String, String> userHoldingsCodeToName) {
+
+        LocalDateTime refNow = now == null ? LocalDateTime.now() : now;
+        boolean effectiveNow = news.validUntil() != null && !refNow.isAfter(news.validUntil());
+        String validityBadge = buildValidityBadge(news.validUntil(), refNow);
+        String timeAgo = formatTimeAgo(news.publishedAt(), refNow);
+
+        List<String> matchedHoldingNames = new ArrayList<>();
+        if (userHoldingsCodeToName != null && !userHoldingsCodeToName.isEmpty()) {
+            Set<String> impactCodes = new LinkedHashSet<>();
+            for (ImpactTarget it : news.impacts()) {
+                impactCodes.add(it.code());
+            }
+            for (Map.Entry<String, String> e : userHoldingsCodeToName.entrySet()) {
+                String rawCode = e.getKey();
+                String hName = e.getValue();
+                String canon = canonicalTargetCode(rawCode, hName);
+                boolean hit = impactCodes.contains(rawCode)
+                        || (canon != null && impactCodes.contains(canon))
+                        || (hName != null && hName.length() >= 2 && news.title().contains(stripFundBrand(hName)));
+                if (hit && hName != null && !matchedHoldingNames.contains(hName)) {
+                    matchedHoldingNames.add(hName);
+                }
+            }
+        }
+
+        return new NewsItemView(
+                id,
+                news.fingerprint(),
+                news.title(),
+                news.content(),
+                news.source(),
+                news.corroboratedSources(),
+                news.url(),
+                news.publishedAt().format(DT_FMT),
+                news.publishDate().toString(),
+                timeAgo,
+                news.tier(),
+                news.tierLabel(),
+                news.importanceScore(),
+                news.sourceImportant(),
+                news.polarity(),
+                news.polarityLabel(),
+                news.polarityReason(),
+                news.validityHours(),
+                news.validUntil().format(DT_FMT),
+                effectiveNow,
+                validityBadge,
+                news.validityLabel(),
+                news.impacts(),
+                news.rawTags(),
+                !matchedHoldingNames.isEmpty(),
+                matchedHoldingNames);
+    }
+
+    /** 判断某条新闻是否命中用户选择的标的筛选（精准单选/多选过滤）。 */
+    public static boolean matchesTargetFilter(NewsItemView item, Set<String> selectedCanonicalCodes, Set<String> selectedRawKeywords) {
+        if ((selectedCanonicalCodes == null || selectedCanonicalCodes.isEmpty())
+                && (selectedRawKeywords == null || selectedRawKeywords.isEmpty())) {
+            return true;
+        }
+        if (selectedCanonicalCodes != null && !selectedCanonicalCodes.isEmpty()) {
+            for (ImpactTarget it : item.impacts()) {
+                if (selectedCanonicalCodes.contains(it.code())) {
+                    return true;
+                }
+            }
+        }
+        if (selectedRawKeywords != null && !selectedRawKeywords.isEmpty()) {
+            String text = (item.title() + " " + item.content()).toLowerCase(Locale.ROOT);
+            for (String kw : selectedRawKeywords) {
+                if (kw != null && kw.length() >= 2 && text.contains(kw.toLowerCase(Locale.ROOT))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 核心双区拆分：
+     * - 上区：当前筛选条件下「最重要且目前有效」的高含金量资讯（按重要度分降序、发布时间降序）；
+     * - 下区：当前筛选条件下全量时间线（严格按发布时间由近及远降序）。
+     */
+    public static List<NewsItemView> selectImportantEffective(List<NewsItemView> filtered, int maxCount) {
+        if (filtered == null || filtered.isEmpty()) return List.of();
+        return filtered.stream()
+                .filter(NewsItemView::effectiveNow)
+                .filter(n -> n.importanceScore() >= 52
+                        || NewsRadarDTO.TIER_L1.equals(n.tier())
+                        || n.sourceImportant()
+                        || (NewsRadarDTO.TIER_L2.equals(n.tier()) && !NewsRadarDTO.POLARITY_NEUTRAL.equals(n.polarity())))
+                .sorted(Comparator
+                        .comparingInt((NewsItemView n) -> n.hitsUserHolding() ? 0 : 1)
+                        .thenComparing(Comparator.comparingInt(NewsItemView::importanceScore).reversed())
+                        .thenComparing(NewsItemView::publishedAt, Comparator.reverseOrder()))
+                .limit(Math.max(1, maxCount))
+                .toList();
+    }
+
+    /** 计算当前筛选集合的统计摘要与最热受影响 ETF 榜单。 */
+    public static FeedStats computeStats(List<NewsItemView> filtered, int importantCount, long totalStoredInDb) {
+        int effective = 0, bull = 0, bear = 0, mixed = 0, neutral = 0;
+        for (NewsItemView n : filtered) {
+            if (n.effectiveNow()) effective++;
+            switch (n.polarity()) {
+                case NewsRadarDTO.POLARITY_BULLISH -> bull++;
+                case NewsRadarDTO.POLARITY_BEARISH -> bear++;
+                case NewsRadarDTO.POLARITY_MIXED -> mixed++;
+                default -> neutral++;
+            }
+        }
+        return new FeedStats(filtered.size(), importantCount, effective, bull, bear, mixed, neutral, totalStoredInDb);
+    }
+
+    public static List<TargetHeatItem> computeHotTargets(
+            List<NewsItemView> filtered,
+            Map<String, String> userHoldingsCodeToName,
+            int limit) {
+        Set<String> heldCanonical = new LinkedHashSet<>();
+        if (userHoldingsCodeToName != null) {
+            for (Map.Entry<String, String> e : userHoldingsCodeToName.entrySet()) {
+                heldCanonical.add(e.getKey());
+                String canon = canonicalTargetCode(e.getKey(), e.getValue());
+                if (canon != null) heldCanonical.add(canon);
+            }
+        }
+        record Acc(String code, String name, String sector, int[] counts) {}
+        Map<String, Acc> map = new LinkedHashMap<>();
+        for (NewsItemView item : filtered) {
+            for (ImpactTarget it : item.impacts()) {
+                Acc acc = map.computeIfAbsent(it.code(),
+                        k -> new Acc(it.code(), it.name(), it.sector(), new int[4]));
+                acc.counts()[0]++;
+                if (NewsRadarDTO.POLARITY_BULLISH.equals(it.direction())) acc.counts()[1]++;
+                else if (NewsRadarDTO.POLARITY_BEARISH.equals(it.direction())) acc.counts()[2]++;
+                else acc.counts()[3]++;
+            }
+        }
+        return map.values().stream()
+                .sorted(Comparator
+                        .comparingInt((Acc a) -> a.counts()[0]).reversed()
+                        .thenComparingInt(a -> -(a.counts()[1] + a.counts()[2])))
+                .limit(Math.max(1, limit))
+                .map(a -> new TargetHeatItem(
+                        a.code(), a.name(), a.sector(),
+                        a.counts()[0], a.counts()[1], a.counts()[2], a.counts()[3],
+                        heldCanonical.contains(a.code())))
+                .toList();
+    }
+
+    /** DeepSeek 超时或 Demo 模式时的纯规则聚焦总结 Markdown。 */
+    public static String buildRuleSummaryMarkdown(
+            String scopeLabel,
+            List<NewsItemView> importantEffective,
+            List<NewsItemView> filtered,
+            List<TargetHeatItem> hotTargets) {
+        StringBuilder md = new StringBuilder();
+        md.append("### 一、核心催化脉络（").append(scopeLabel).append("）\n");
+        if (filtered.isEmpty()) {
+            md.append("- 当前筛选条件下暂无已入库快讯，可放宽日期/筛选条件或点击「立即实时爬取」补充最新资讯。\n");
+            return md.toString();
+        }
+        long bull = filtered.stream().filter(n -> NewsRadarDTO.POLARITY_BULLISH.equals(n.polarity())).count();
+        long bear = filtered.stream().filter(n -> NewsRadarDTO.POLARITY_BEARISH.equals(n.polarity())).count();
+        long active = filtered.stream().filter(NewsItemView::effectiveNow).count();
+        md.append("- 共匹配 **").append(filtered.size()).append(" 条**资讯（其中目前生效中 **").append(active)
+                .append(" 条**，偏利好 **").append(bull).append("** / 偏利空 **").append(bear).append("**）。\n");
+        for (NewsItemView top : importantEffective.stream().limit(4).toList()) {
+            md.append("- [").append(top.tierLabel()).append(" · **").append(top.polarityLabel()).append("**] ")
+                    .append(top.title()).append("（").append(top.validityBadge()).append("）\n");
+        }
+
+        md.append("\n### 二、最受影响的标的/板块对照\n");
+        if (hotTargets.isEmpty()) {
+            md.append("- 当前资讯以综合宏观播报为主，未集中指向单一行业 ETF。\n");
+        } else {
+            for (TargetHeatItem h : hotTargets.stream().limit(6).toList()) {
+                md.append("- **").append(h.name()).append("（").append(h.code()).append("）**：关联 ")
+                        .append(h.totalCount()).append(" 条（利好 ").append(h.bullishCount())
+                        .append(" / 利空 ").append(h.bearishCount()).append("）\n");
+            }
+        }
+
+        md.append("\n### 三、客观跟踪观察要点\n");
+        md.append("- 优先区分 **L1 政策/真金白银落地** 与 **L3 短期情绪快讯**，持续关注仍处「生效中」窗口的高权重事件，并结合估值分位与场内 IOPV 溢价综合核验。\n");
+        return md.toString();
+    }
+
+    public static boolean containsBannedAdviceWord(String text) {
+        if (text == null || text.isBlank()) return false;
+        for (String w : BANNED_ADVICE_WORDS) {
+            if (text.contains(w)) return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------
+    // 内部判定逻辑
+    // ------------------------------------------------------------------
+
+    private record TierInfo(String tier, String label) {}
+    private record BasePolarity(String polarity, String label, int netScore, String reason) {}
+    private record OverallPolarity(String polarity, String label, String reason) {}
+    private record ValidityInfo(int hours, String label) {}
+    private record TitleBody(String title, String content) {}
+
+    private static TierInfo detectTier(String text, List<String> tags) {
+        if (containsAny(text, POLICY_LONG_WORDS)) {
+            return new TierInfo(NewsRadarDTO.TIER_L1, "L1 重磅政策");
+        }
+        if ((text.contains("亿元") || text.contains("万亿"))
+                && containsAny(text, "投资", "订单", "增持", "回购", "补贴", "融资", "分红")
+                && !containsAny(text, "收评", "午评", "两市成交")) {
+            return new TierInfo(NewsRadarDTO.TIER_L1, "L1 硬核资金");
+        }
+        if (containsAny(text, DATA_EVENT_WORDS) || (tags != null && (tags.contains("宏观") || tags.contains("焦点")))) {
+            return new TierInfo(NewsRadarDTO.TIER_L2, "L2 行业与数据");
+        }
+        return new TierInfo(NewsRadarDTO.TIER_L3, "L3 实时快讯");
+    }
+
+    private static BasePolarity detectBasePolarity(String text) {
+        int pos = 0, neg = 0;
+        List<String> posHits = new ArrayList<>();
+        List<String> negHits = new ArrayList<>();
+        for (String w : POSITIVE_WORDS) {
+            if (containsUnnegated(text, w)) {
+                pos++;
+                if (posHits.size() < 3) posHits.add(w);
+            }
+        }
+        for (String w : NEGATIVE_WORDS) {
+            if (containsUnnegated(text, w)) {
+                neg++;
+                if (negHits.size() < 3) negHits.add(w);
+            }
+        }
+        if (pos > 0 && neg > 0 && Math.abs(pos - neg) <= 1 && (pos + neg) >= 3) {
+            return new BasePolarity(NewsRadarDTO.POLARITY_MIXED, "多空交织", 0,
+                    "同时触发正面词（" + String.join("、", posHits) + "）与压制词（" + String.join("、", negHits) + "）");
+        }
+        if (pos > neg) {
+            return new BasePolarity(NewsRadarDTO.POLARITY_BULLISH, "利好", pos - neg,
+                    "偏暖信号：" + String.join("、", posHits));
+        }
+        if (neg > pos) {
+            return new BasePolarity(NewsRadarDTO.POLARITY_BEARISH, "利空", pos - neg,
+                    "偏空扰动：" + String.join("、", negHits));
+        }
+        return new BasePolarity(NewsRadarDTO.POLARITY_NEUTRAL, "中性", 0, "客观资讯披露，暂无单边情绪倾向");
+    }
+
+    private static List<ImpactTarget> mapImpacts(
+            String text,
+            String tier,
+            BasePolarity basePol,
+            List<String> stockCodeHints) {
+
+        Map<String, ImpactTarget> byCode = new LinkedHashMap<>();
+        boolean isMacroStrong = NewsRadarDTO.TIER_L1.equals(tier) || NewsRadarDTO.TIER_L2.equals(tier);
+
+        // 1. 跨资产专项规则优先（处理同一新闻对 A 利好、对 B 利空的精准传导）
+        boolean fedHawk = containsAny(text, FED_HAWKISH);
+        boolean fedDove = containsAnyUnnegated(text, FED_DOVISH);
+        boolean safeUp = containsAny(text, SAFE_HAVEN_UP);
+        boolean safeDown = containsAny(text, SAFE_HAVEN_DOWN);
+        boolean exportCtrl = containsAny(text, EXPORT_CONTROL);
+        boolean selfRel = containsAny(text, SELF_RELIANCE);
+        boolean pigUp = containsAny(text, PIG_UP);
+        boolean pigDown = containsAny(text, PIG_DOWN);
+        boolean pharmaBear = containsAny(text, PHARMA_BEAR);
+        boolean pharmaBull = containsAny(text, PHARMA_BULL);
+
+        if (safeUp && !safeDown) {
+            putImpact(byCode, "518880", NewsRadarDTO.POLARITY_BULLISH, "避险需求/购金催化支撑金价", 92);
+            if (containsAny(text, "地缘", "战争", "袭击", "军事", "国防")) {
+                putImpact(byCode, "512660", NewsRadarDTO.POLARITY_BULLISH, "地缘扰动升温提振国防军工关注度", 80);
+            }
+            if (containsAny(text, "原油", "油价", "中东", "红海", "霍尔木兹", "石油")) {
+                putImpact(byCode, "159981", NewsRadarDTO.POLARITY_BULLISH, "供给担忧推动原油与能化走强", 82);
+            }
+        } else if (safeDown && !safeUp) {
+            putImpact(byCode, "518880", NewsRadarDTO.POLARITY_BEARISH, "避险情绪降温或购金放缓压制金价", 88);
+        }
+
+        if (fedHawk && !fedDove) {
+            putImpact(byCode, "518880", NewsRadarDTO.POLARITY_BEARISH, "鹰派/强美元预期压制黄金定价", 86);
+            putImpact(byCode, "513100", NewsRadarDTO.POLARITY_BEARISH, "高利率预期压制美股成长估值", 86);
+            putImpact(byCode, "513500", NewsRadarDTO.POLARITY_BEARISH, "利率高位预期对美股大盘形成估值约束", 80);
+            putImpact(byCode, "513180", NewsRadarDTO.POLARITY_BEARISH, "海外流动性预期收紧压制港股科技", 78);
+        } else if (fedDove && !fedHawk && containsAny(text, "美联储", "美元", "美债", "美国")) {
+            putImpact(byCode, "518880", NewsRadarDTO.POLARITY_BULLISH, "降息与弱美元预期利好黄金", 86);
+            putImpact(byCode, "513100", NewsRadarDTO.POLARITY_BULLISH, "宽松预期改善美股科技估值", 86);
+            putImpact(byCode, "513500", NewsRadarDTO.POLARITY_BULLISH, "降息预期提振美股大盘风险偏好", 80);
+            putImpact(byCode, "513180", NewsRadarDTO.POLARITY_BULLISH, "全球流动性改善利好港股外资回流", 78);
+        }
+
+        if (exportCtrl && containsAny(text, "芯片", "半导体", "光刻机", "算力", "GPU")) {
+            if (selfRel) {
+                putImpact(byCode, "512480", NewsRadarDTO.POLARITY_BULLISH, "外部管制加速国产替代与自主可控逻辑", 90);
+                putImpact(byCode, "588000", NewsRadarDTO.POLARITY_BULLISH, "硬科技自主可控催化升温", 82);
+            } else {
+                putImpact(byCode, "512480", NewsRadarDTO.POLARITY_BEARISH, "外部出口管制带来产业链短期扰动", 86);
+            }
+            if (containsAny(text, "英伟达", "美股", "AMD", "博通")) {
+                putImpact(byCode, "513100", NewsRadarDTO.POLARITY_BEARISH, "美股芯片龙头海外需求预期承压", 80);
+            }
+        }
+
+        if (pigUp && !pigDown) {
+            putImpact(byCode, "159865", NewsRadarDTO.POLARITY_BULLISH, "猪价回暖/产能去化改善养殖盈利", 90);
+        } else if (pigDown && !pigUp) {
+            putImpact(byCode, "159865", NewsRadarDTO.POLARITY_BEARISH, "猪价承压或供给偏松压制养殖利润", 88);
+        }
+
+        if (containsAny(text, "医药", "医疗", "医保", "集采", "创新药")) {
+            if (pharmaBear && !pharmaBull) {
+                putImpact(byCode, "159847", NewsRadarDTO.POLARITY_BEARISH, "集采或控费政策短期压制盈利预期", 86);
+            } else if (pharmaBull && !pharmaBear) {
+                putImpact(byCode, "159847", NewsRadarDTO.POLARITY_BULLISH, "创新药支付端或审批政策持续向好", 86);
+            }
+        }
+
+        // 2. 扫描全量 30 只 ETF 标的字典（直接关键词 + L1/L2 宏观传导关键词）
+        for (TargetSpec spec : TARGET_CATALOG) {
+            if (byCode.containsKey(spec.code())) continue;
+
+            String directHit = firstContained(text, spec.directKeywords());
+            String macroHit = (directHit == null && isMacroStrong) ? firstContained(text, spec.macroKeywords()) : null;
+            boolean codeHintHit = stockCodeHints != null && (stockCodeHints.contains(spec.code())
+                    || spec.aliasCodes().stream().anyMatch(stockCodeHints::contains));
+
+            if (directHit == null && macroHit == null && !codeHintHit) continue;
+
+            int rel = directHit != null ? 88 : (codeHintHit ? 84 : 72);
+            String dir = NewsRadarDTO.POLARITY_MIXED.equals(basePol.polarity())
+                    ? NewsRadarDTO.POLARITY_NEUTRAL : basePol.polarity();
+            String trigger = directHit != null ? directHit : (macroHit != null ? macroHit : spec.code());
+            String reason = buildImpactReason(spec, dir, trigger, directHit != null);
+            putImpact(byCode, spec.code(), dir, reason, rel);
+        }
+
+        return byCode.values().stream()
+                .sorted(Comparator.comparingInt(ImpactTarget::relevanceScore).reversed())
+                .limit(6)
+                .toList();
+    }
+
+    private static void putImpact(Map<String, ImpactTarget> map, String code, String direction, String reason, int relevance) {
+        TargetSpec spec = BY_CODE.get(code);
+        if (spec == null) return;
+        String dirLabel = switch (direction) {
+            case NewsRadarDTO.POLARITY_BULLISH -> "利好";
+            case NewsRadarDTO.POLARITY_BEARISH -> "利空";
+            default -> "相关";
+        };
+        map.put(code, new ImpactTarget(spec.code(), spec.name(), spec.groupLabel(), direction, dirLabel, reason, relevance));
+    }
+
+    private static String buildImpactReason(TargetSpec spec, String dir, String trigger, boolean direct) {
+        String prefix = direct ? ("直接涉及「" + trigger + "」") : ("宏观政策「" + trigger + "」传导");
+        return switch (dir) {
+            case NewsRadarDTO.POLARITY_BULLISH -> prefix + "，对" + spec.name() + "形成偏暖催化";
+            case NewsRadarDTO.POLARITY_BEARISH -> prefix + "，对" + spec.name() + "带来偏空压制";
+            default -> prefix + "，与" + spec.name() + "相关，建议结合盘面观察";
+        };
+    }
+
+    private static OverallPolarity resolveOverallPolarity(BasePolarity base, List<ImpactTarget> impacts) {
+        long bull = impacts.stream().filter(i -> NewsRadarDTO.POLARITY_BULLISH.equals(i.direction())).count();
+        long bear = impacts.stream().filter(i -> NewsRadarDTO.POLARITY_BEARISH.equals(i.direction())).count();
+        if (bull > 0 && bear > 0) {
+            return new OverallPolarity(NewsRadarDTO.POLARITY_MIXED, "多空交织",
+                    "跨板块分化：同时对部分标的利好、对另一部分标的利空");
+        }
+        if (bull > 0) {
+            return new OverallPolarity(NewsRadarDTO.POLARITY_BULLISH, "利好", base.reason());
+        }
+        if (bear > 0) {
+            return new OverallPolarity(NewsRadarDTO.POLARITY_BEARISH, "利空", base.reason());
+        }
+        return new OverallPolarity(base.polarity(), base.label(), base.reason());
+    }
+
+    private static ValidityInfo resolveValidity(String text, String tier, boolean sourceImportant, boolean hasTargets) {
+        if (containsAny(text, SHORT_TAPE_WORDS)) {
+            return new ValidityInfo(12, "盘面短时效（12h）");
+        }
+        if (NewsRadarDTO.TIER_L1.equals(tier) && containsAny(text,
+                "政治局", "国务院", "国常会", "经济工作会议", "降准", "降息", "特别国债",
+                "平准", "类平准", "汇金", "大基金", "关税", "五年规划", "行动方案")) {
+            return new ValidityInfo(168, "政策中期有效（7天）");
+        }
+        if (NewsRadarDTO.TIER_L1.equals(tier)) {
+            return new ValidityInfo(72, "宏观重磅有效（3天）");
+        }
+        if (NewsRadarDTO.TIER_L2.equals(tier)) {
+            return new ValidityInfo(48, "数据/行业有效（48h）");
+        }
+        if (sourceImportant || hasTargets) {
+            return new ValidityInfo(24, "热点催化有效（24h）");
+        }
+        return new ValidityInfo(12, "常规快讯（12h）");
+    }
+
+    private static int computeImportanceScore(
+            String tier,
+            boolean sourceImportant,
+            String polarity,
+            List<ImpactTarget> impacts,
+            int validityHours) {
+        int score = switch (tier) {
+            case NewsRadarDTO.TIER_L1 -> 56;
+            case NewsRadarDTO.TIER_L2 -> 38;
+            default -> 20;
+        };
+        if (sourceImportant) score += 16;
+        if (!NewsRadarDTO.POLARITY_NEUTRAL.equals(polarity)) score += 12;
+        if (!impacts.isEmpty()) score += Math.min(12, 6 + impacts.size() * 2);
+        if (validityHours >= 72) score += 8;
+        return Math.min(100, score);
+    }
+
+    private static String buildValidityBadge(LocalDateTime validUntil, LocalDateTime now) {
+        if (validUntil == null) return "常规资讯";
+        if (now.isAfter(validUntil)) return "已过时效";
+        Duration rem = Duration.between(now, validUntil);
+        long hours = rem.toHours();
+        if (hours >= 48) {
+            return "生效中 · 剩 " + (hours / 24) + " 天";
+        }
+        if (hours >= 1) {
+            return "生效中 · 剩 " + hours + "h";
+        }
+        long mins = Math.max(1, rem.toMinutes());
+        return "生效中 · 剩 " + mins + "m";
+    }
+
+    private static String formatTimeAgo(LocalDateTime publishedAt, LocalDateTime now) {
+        if (publishedAt == null) return "";
+        if (publishedAt.isAfter(now)) return "刚刚";
+        Duration d = Duration.between(publishedAt, now);
+        long mins = d.toMinutes();
+        if (mins < 2) return "刚刚";
+        if (mins < 60) return mins + " 分钟前";
+        long hours = d.toHours();
+        if (hours < 24 && publishedAt.toLocalDate().equals(now.toLocalDate())) {
+            return hours + " 小时前";
+        }
+        if (publishedAt.toLocalDate().equals(now.toLocalDate().minusDays(1))) {
+            return "昨天 " + publishedAt.format(HM_FMT);
+        }
+        return publishedAt.format(DT_FMT);
+    }
+
+    private static TitleBody extractTitleAndContent(String rawTitle, String rawContent) {
+        String cleanTitle = cleanHtml(rawTitle);
+        String cleanBody = cleanHtml(rawContent);
+        if (cleanBody.isEmpty()) cleanBody = cleanTitle;
+
+        String candidate = !cleanTitle.isEmpty() && cleanTitle.startsWith("【") ? cleanTitle : cleanBody;
+        Matcher m = BRACKET_HEAD.matcher(candidate);
+        if (m.matches()) {
+            String head = m.group(1).trim();
+            String rest = m.group(2).trim();
+            String full = rest.isEmpty() ? head : ("【" + head + "】\n" + rest);
+            if (cleanBody.length() > full.length()) full = cleanBody;
+            return new TitleBody(head, full);
+        }
+        if (!cleanTitle.isEmpty() && !cleanTitle.equals(cleanBody)) {
+            return new TitleBody(truncate(cleanTitle, 90), cleanBody);
+        }
+        int cut = firstSentenceEnd(cleanBody);
+        String derived = (cut > 6 && cut <= 80) ? cleanBody.substring(0, cut).trim() : truncate(cleanBody, 68);
+        return new TitleBody(derived, cleanBody);
+    }
+
+    private static String cleanHtml(String html) {
+        if (html == null || html.isBlank()) return "";
+        String s = html.replaceAll("(?i)<br\\s*/?>", "\n").replaceAll("(?i)</p>", "\n");
+        s = HTML_TAG.matcher(s).replaceAll("");
+        s = s.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+        s = MULTI_SPACE.matcher(s).replaceAll(" ");
+        s = MULTI_NL.matcher(s).replaceAll("\n\n");
+        return s.strip();
+    }
+
+    private static int firstSentenceEnd(String text) {
+        for (int i = 0; i < Math.min(text.length(), 82); i++) {
+            char c = text.charAt(i);
+            if (c == '。' || c == '！' || c == '？' || c == '；' || c == '\n') return i;
+        }
+        return -1;
+    }
+
+    private static int findNearDuplicateIndex(List<String> keys, String candidate) {
+        for (int i = 0; i < keys.size(); i++) {
+            String existing = keys.get(i);
+            if (existing.equals(candidate) || titleSimilarity(existing, candidate) >= 0.72) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static String normalizeTitle(String title) {
+        if (title == null) return "";
+        return title.toLowerCase(Locale.ROOT)
+                .replaceAll("[\\p{Punct}\\p{IsPunctuation}\\s　]+", "")
+                .trim();
+    }
+
+    private static double titleSimilarity(String a, String b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) return 0.0;
+        if (a.equals(b)) return 1.0;
+        if (a.length() < 3 || b.length() < 3) {
+            return a.contains(b) || b.contains(a) ? 0.8 : 0.0;
+        }
+        Set<String> ga = trigrams(a);
+        Set<String> gb = trigrams(b);
+        int inter = 0;
+        for (String g : ga) {
+            if (gb.contains(g)) inter++;
+        }
+        int union = ga.size() + gb.size() - inter;
+        return union == 0 ? 0.0 : (double) inter / union;
+    }
+
+    private static Set<String> trigrams(String s) {
+        Set<String> out = new LinkedHashSet<>();
+        for (int i = 0; i <= s.length() - 3; i++) {
+            out.add(s.substring(i, i + 3));
+        }
+        return out;
+    }
+
+    private static List<String> sanitizeTags(List<String> raw) {
+        if (raw == null || raw.isEmpty()) return List.of();
+        Set<String> set = new LinkedHashSet<>();
+        for (String t : raw) {
+            if (t == null) continue;
+            String s = t.trim();
+            if (!s.isEmpty() && s.length() <= 16) set.add(s);
+            if (set.size() >= 6) break;
+        }
+        return List.copyOf(set);
+    }
+
+    private static boolean containsAny(String text, List<String> words) {
+        if (text == null || words == null) return false;
+        for (String w : words) {
+            if (w != null && !w.isEmpty() && text.contains(w)) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsAny(String text, String... words) {
+        if (text == null || words == null) return false;
+        for (String w : words) {
+            if (w != null && !w.isEmpty() && text.contains(w)) return true;
+        }
+        return false;
+    }
+
+    private static String firstContained(String text, List<String> words) {
+        if (text == null || words == null) return null;
+        for (String w : words) {
+            if (w != null && !w.isEmpty() && text.contains(w)) return w;
+        }
+        return null;
+    }
+
+    private static boolean containsAnyUnnegated(String text, List<String> words) {
+        if (text == null || words == null) return false;
+        for (String w : words) {
+            if (w != null && !w.isEmpty() && containsUnnegated(text, w)) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsUnnegated(String text, String keyword) {
+        int idx = text.indexOf(keyword);
+        if (idx < 0) return false;
+        String prefix = text.substring(Math.max(0, idx - 4), idx);
+        for (String neg : NEGATION_PREFIXES) {
+            if (prefix.endsWith(neg)) return false;
+        }
+        return true;
+    }
+
+    private static String stripFundBrand(String name) {
+        return name.replaceAll("(?i)(ETF|LOF|联接|基金|华泰柏瑞|华夏|易方达|南方|广发|嘉实|博时|富国|鹏华|国泰|天弘|华安|招商|工银|国联安|华宝)", "").trim();
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max - 1) + "…";
+    }
+
+    private static String sha256Short(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = md.digest(input.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(bytes).substring(0, 32);
+        } catch (Exception e) {
+            return Integer.toHexString(input.hashCode());
+        }
+    }
+}

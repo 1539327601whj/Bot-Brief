@@ -53,6 +53,8 @@ final class MarketProviders {
                     AltQuoteSource.PROVIDER_TENCENT;
             case "hq.sinajs.cn" -> AltQuoteSource.PROVIDER_SINA;
             case "zhibo.sina.com.cn" -> MarketPulseClient.PROVIDER_SINA_7X24;
+            case "news.10jqka.com.cn" -> "ths-7x24";
+            case "api-one-wscn.awtmt.com" -> "wscn-7x24";
             case "q.stock.sohu.com" -> MarketPulseClient.PROVIDER_SOHU_INDEX;
             case "www.csindex.com.cn", "csindex.com.cn" -> IndexFundPool.SOURCE_CSINDEX;
             case "danjuanfunds.com", "www.danjuanfunds.com" -> IndexFundPool.SOURCE_DANJUAN;

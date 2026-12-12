@@ -479,6 +479,21 @@ export function IconPortfolio(props: IconProps) {
   )
 }
 
+/** 实时资讯 - 多源快讯与信号雷达 */
+export function IconNewsRadar(props: IconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M4 19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3" />
+      <path d="M4 19V5a2 2 0 0 1 2-2h5" />
+      <path d="M8 10h8" />
+      <path d="M8 14h5" />
+      <path d="M8 18h4" />
+      <circle cx="17.5" cy="5.5" r="1.5" fill="currentColor" stroke="none" />
+      <path d="M15 2.5a5 5 0 0 1 5.5 5.5" />
+    </SvgBase>
+  )
+}
+
 /** 根据简报版次返回统一的精致 SVG 图标 */
 export function EditionSvgIcon({ edition, size = 18 }: { edition?: string; size?: number }) {
   if (edition === 'morning') return <IconSunrise size={size} />

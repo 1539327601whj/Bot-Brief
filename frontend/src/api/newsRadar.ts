@@ -1,0 +1,202 @@
+import api from '../utils/api'
+
+interface ApiEnvelope<T> {
+  code: number
+  message?: string
+  data?: T
+}
+
+function unwrap<T>(resp: { data: ApiEnvelope<T> }, fallbackMsg: string): T {
+  const body = resp?.data
+  if (!body || body.code !== 200 || body.data === undefined) {
+    throw new Error(body?.message || fallbackMsg)
+  }
+  return body.data
+}
+
+export type NewsPolarity = 'BULLISH' | 'BEARISH' | 'MIXED' | 'NEUTRAL'
+export type NewsTier = 'L1' | 'L2' | 'L3'
+export type DateRangePreset = 'today' | '3d' | '7d' | 'all'
+
+export interface ImpactTarget {
+  code: string
+  name: string
+  sector: string
+  direction: 'BULLISH' | 'BEARISH' | 'NEUTRAL'
+  directionLabel: string
+  reason: string
+  relevanceScore: number
+}
+
+export interface NewsItemView {
+  id: number | null
+  fingerprint: string
+  title: string
+  content: string
+  source: string
+  corroboratedSources: string[]
+  url: string | null
+  publishedAt: string
+  publishDate: string
+  timeAgoLabel: string
+  tier: NewsTier
+  tierLabel: string
+  importanceScore: number
+  sourceImportant: boolean
+  polarity: NewsPolarity
+  polarityLabel: string
+  polarityReason: string | null
+  validityHours: number
+  validUntil: string
+  effectiveNow: boolean
+  validityBadge: string
+  validityLabel: string
+  impacts: ImpactTarget[]
+  rawTags: string[]
+  hitsUserHolding: boolean
+  matchedHoldingNames: string[]
+}
+
+export interface TargetCatalogItem {
+  code: string
+  name: string
+  groupKey: string
+  groupLabel: string
+  inUserPortfolio: boolean
+  holdingName: string | null
+  canonicalCode: string | null
+}
+
+export interface TargetHeatItem {
+  code: string
+  name: string
+  sector: string
+  totalCount: number
+  bullishCount: number
+  bearishCount: number
+  neutralCount: number
+  inUserPortfolio: boolean
+}
+
+export interface CrawlSourceStatus {
+  sourceName: string
+  healthy: boolean
+  lastFetchedCount: number
+  lastCrawledAt: string | null
+  note: string | null
+}
+
+export interface FeedStats {
+  totalMatched: number
+  importantEffectiveCount: number
+  effectiveCount: number
+  bullishCount: number
+  bearishCount: number
+  mixedCount: number
+  neutralCount: number
+  totalStoredInDb: number
+}
+
+export interface CatalogResponse {
+  targets: TargetCatalogItem[]
+  userHoldings: TargetCatalogItem[]
+  availableDates: string[]
+  sources: string[]
+  lastCrawledAt: string | null
+  totalStoredCount: number
+  sourceStatuses: CrawlSourceStatus[]
+}
+
+export interface NewsRadarFeedResponse {
+  generatedAt: string
+  lastCrawledAt: string | null
+  autoBootstrapped: boolean
+  readOnlyDemo: boolean
+  stats: FeedStats
+  hotTargets: TargetHeatItem[]
+  importantEffective: NewsItemView[]
+  timeline: NewsItemView[]
+  hasMoreTimeline: boolean
+  timelineTotal: number
+  sourceStatuses: CrawlSourceStatus[]
+  disclaimer: string
+}
+
+export interface CrawlResultResponse {
+  crawledAt: string
+  fetchedRawCount: number
+  insertedCount: number
+  updatedCount: number
+  focusTarget: string | null
+  sourceStatuses: CrawlSourceStatus[]
+  message: string
+}
+
+export interface AiSummaryRequest {
+  date?: string | null
+  range?: DateRangePreset
+  targets?: string[]
+  onlyHoldings?: boolean
+  polarity?: string
+  tier?: string
+  keyword?: string | null
+}
+
+export interface AiSummaryResponse {
+  scopeLabel: string
+  analyzedCount: number
+  aiGenerated: boolean
+  summaryMarkdown: string
+  generatedAt: string
+  disclaimer: string
+}
+
+export interface FeedQueryParams {
+  date?: string
+  range?: DateRangePreset
+  targets?: string[]
+  onlyHoldings?: boolean
+  polarity?: string
+  tier?: string
+  source?: string
+  effectiveOnly?: boolean
+  keyword?: string
+  limit?: number
+  offset?: number
+}
+
+export async function fetchNewsRadarCatalog(): Promise<CatalogResponse> {
+  const resp = await api.get<ApiEnvelope<CatalogResponse>>('/news-radar/catalog')
+  return unwrap(resp, '加载实时资讯目录失败')
+}
+
+export async function fetchNewsRadarFeed(params: FeedQueryParams): Promise<NewsRadarFeedResponse> {
+  const qs = new URLSearchParams()
+  if (params.date) qs.set('date', params.date)
+  if (params.range) qs.set('range', params.range)
+  if (params.targets && params.targets.length > 0) qs.set('targets', params.targets.join(','))
+  if (params.onlyHoldings) qs.set('onlyHoldings', 'true')
+  if (params.polarity && params.polarity !== 'ALL') qs.set('polarity', params.polarity)
+  if (params.tier && params.tier !== 'ALL') qs.set('tier', params.tier)
+  if (params.source && params.source !== 'ALL') qs.set('source', params.source)
+  if (params.effectiveOnly) qs.set('effectiveOnly', 'true')
+  if (params.keyword && params.keyword.trim()) qs.set('keyword', params.keyword.trim())
+  if (params.limit != null) qs.set('limit', String(params.limit))
+  if (params.offset != null) qs.set('offset', String(params.offset))
+  const resp = await api.get<ApiEnvelope<NewsRadarFeedResponse>>(`/news-radar/feed?${qs.toString()}`)
+  return unwrap(resp, '加载实时资讯失败')
+}
+
+export async function triggerNewsRadarCrawl(targetCode?: string, deep = false): Promise<CrawlResultResponse> {
+  const qs = new URLSearchParams()
+  if (targetCode) qs.set('targetCode', targetCode)
+  if (deep) qs.set('deep', 'true')
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const resp = await api.post<ApiEnvelope<CrawlResultResponse>>(`/news-radar/crawl${suffix}`, {}, { timeout: 45_000 })
+  return unwrap(resp, '触发实时抓取失败')
+}
+
+export async function fetchNewsRadarAiSummary(req: AiSummaryRequest): Promise<AiSummaryResponse> {
+  const resp = await api.post<ApiEnvelope<AiSummaryResponse>>('/news-radar/ai-summary', req, { timeout: 45_000 })
+  return unwrap(resp, '生成 AI 聚焦总结失败')
+}

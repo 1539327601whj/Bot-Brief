@@ -1,0 +1,585 @@
+package com.ai.daily.newsradar;
+
+import com.ai.daily.newsradar.NewsRadarCrawlerClient.RawCrawledNews;
+import com.ai.daily.newsradar.NewsRadarCrawlerClient.SourceFetchBatch;
+import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryRequest;
+import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.CatalogResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.CrawlResultResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.CrawlSourceStatus;
+import com.ai.daily.newsradar.NewsRadarDTO.FeedStats;
+import com.ai.daily.newsradar.NewsRadarDTO.ImpactTarget;
+import com.ai.daily.newsradar.NewsRadarDTO.NewsItemView;
+import com.ai.daily.newsradar.NewsRadarDTO.NewsRadarFeedResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.TargetCatalogItem;
+import com.ai.daily.newsradar.NewsRadarDTO.TargetHeatItem;
+import com.ai.daily.newsradar.NewsRadarRepository.StoredNewsRow;
+import com.ai.daily.newsradar.NewsRadarRepository.UpsertSummary;
+import com.ai.daily.newsradar.NewsRadarRuleEngine.AnalyzedNews;
+import com.ai.daily.newsradar.NewsRadarRuleEngine.TargetSpec;
+import com.ai.daily.portfolio.PortfolioRepository;
+import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
+import com.ai.daily.service.AiClientService;
+import com.ai.daily.service.AiClientService.AiMessage;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 「实时资讯雷达」核心编排服务（ADR-026）。
+ *
+ * <p>职责：
+ * <ol>
+ *   <li>定时 + 手动多源实时抓取（新浪 7×24 + 同花顺 7×24 + 华尔街见闻 7×24），幂等入库与跨源印证合并；</li>
+ *   <li>按日期/区间 + 单选或多选 ETF + 用户持仓 + 利好/利空方向 + 重要度 + 来源 + 关键词精准检索；</li>
+ *   <li>双区输出：上区「最重要且目前有效」、下区「由近及远时间线」；</li>
+ *   <li>一键 DeepSeek 聚焦总结当前筛选资讯（含合规拦截与纯规则降级）。</li>
+ * </ol>
+ */
+@Slf4j
+@Service
+public class NewsRadarService {
+
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final DateTimeFormatter DT_SEC_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final int RETENTION_DAYS = 30;
+    private static final int MIN_MANUAL_CRAWL_GAP_SECONDS = 15;
+
+    private final NewsRadarCrawlerClient crawlerClient;
+    private final NewsRadarRepository repository;
+    private final PortfolioRepository portfolioRepository;
+    private final AiClientService aiClientService;
+    private final Clock clock;
+    private final boolean schedulerEnabled;
+    private final int aiTimeoutMs;
+
+    private final Object crawlLock = new Object();
+    private volatile LocalDateTime lastCrawlTime;
+    private final Map<String, CrawlSourceStatus> sourceStatusMap = new ConcurrentHashMap<>();
+
+    @Autowired
+    public NewsRadarService(
+            NewsRadarCrawlerClient crawlerClient,
+            NewsRadarRepository repository,
+            PortfolioRepository portfolioRepository,
+            AiClientService aiClientService,
+            @Value("${news.radar.scheduler-enabled:true}") boolean schedulerEnabled,
+            @Value("${news.radar.ai-timeout-ms:20000}") int aiTimeoutMs) {
+        this(crawlerClient, repository, portfolioRepository, aiClientService,
+                Clock.system(SHANGHAI), schedulerEnabled, aiTimeoutMs);
+    }
+
+    NewsRadarService(
+            NewsRadarCrawlerClient crawlerClient,
+            NewsRadarRepository repository,
+            PortfolioRepository portfolioRepository,
+            AiClientService aiClientService,
+            Clock clock,
+            boolean schedulerEnabled,
+            int aiTimeoutMs) {
+        this.crawlerClient = crawlerClient;
+        this.repository = repository;
+        this.portfolioRepository = portfolioRepository;
+        this.aiClientService = aiClientService;
+        this.clock = clock;
+        this.schedulerEnabled = schedulerEnabled;
+        this.aiTimeoutMs = Math.max(4000, aiTimeoutMs);
+    }
+
+    // ------------------------------------------------------------------
+    // 1. 定时自动爬取与历史清理
+    // ------------------------------------------------------------------
+
+    /** 白天与夜盘活跃时段（07:00–23:59）每 3 分钟自动增量抓一次最新实时快讯。 */
+    @Scheduled(cron = "${news.radar.day-cron:15 */3 7-23 * * *}", zone = "Asia/Shanghai")
+    public void scheduledDayCrawl() {
+        if (!schedulerEnabled) return;
+        try {
+            boolean deep = repository.countTotal() < 30;
+            CrawlResultResponse res = crawlNow(null, deep, false);
+            if (res.insertedCount() > 0) {
+                log.info("实时资讯定时抓取完成：新增 {} 条、合并印证 {} 条", res.insertedCount(), res.updatedCount());
+            }
+        } catch (Exception e) {
+            log.debug("实时资讯定时抓取跳过：{}", e.getMessage());
+        }
+    }
+
+    /** 凌晨低峰（00:00–06:59）每 15 分钟抓一次海外隔夜快讯。 */
+    @Scheduled(cron = "${news.radar.night-cron:30 */15 0-6 * * *}", zone = "Asia/Shanghai")
+    public void scheduledNightCrawl() {
+        if (!schedulerEnabled) return;
+        try {
+            crawlNow(null, false, false);
+        } catch (Exception e) {
+            log.debug("实时资讯夜间抓取跳过：{}", e.getMessage());
+        }
+    }
+
+    /** 每日凌晨 03:15 清理超过 30 天的历史快讯。 */
+    @Scheduled(cron = "${news.radar.cleanup-cron:0 15 3 * * *}", zone = "Asia/Shanghai")
+    public void scheduledCleanup() {
+        if (!schedulerEnabled) return;
+        try {
+            int removed = repository.deleteOlderThan(LocalDate.now(clock).minusDays(RETENTION_DAYS));
+            if (removed > 0) {
+                log.info("清理 {} 天前历史实时资讯 {} 条", RETENTION_DAYS, removed);
+            }
+        } catch (Exception e) {
+            log.debug("历史实时资讯清理跳过：{}", e.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 2. 立即抓取（全源 + 可选定向深挖单只 ETF）
+    // ------------------------------------------------------------------
+
+    public CrawlResultResponse crawlNow(String focusTargetCode, boolean deepPages, boolean enforceGap) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        synchronized (crawlLock) {
+            if (enforceGap && focusTargetCode == null && lastCrawlTime != null
+                    && lastCrawlTime.plusSeconds(MIN_MANUAL_CRAWL_GAP_SECONDS).isAfter(now)) {
+                return new CrawlResultResponse(
+                        lastCrawlTime.format(DT_SEC_FMT),
+                        0, 0, 0, null,
+                        currentSourceStatuses(),
+                        "刚刚已刷新过全源快讯，当前展示最新入库数据");
+            }
+
+            List<SourceFetchBatch> batches = new ArrayList<>(crawlerClient.fetchAllSources(deepPages));
+            String focusLabel = null;
+            if (focusTargetCode != null && !focusTargetCode.isBlank()) {
+                TargetSpec spec = NewsRadarRuleEngine.findTarget(focusTargetCode.trim());
+                String keyword = spec != null && !spec.directKeywords().isEmpty()
+                        ? spec.directKeywords().get(0)
+                        : focusTargetCode.trim();
+                focusLabel = spec != null ? (spec.name() + "（" + spec.code() + "）") : focusTargetCode.trim();
+                batches.add(crawlerClient.fetchTargetedEastMoney(keyword, 15));
+            }
+
+            List<RawCrawledNews> allRaw = new ArrayList<>();
+            String nowStr = now.format(DT_SEC_FMT);
+            for (SourceFetchBatch b : batches) {
+                sourceStatusMap.put(b.sourceName(), new CrawlSourceStatus(
+                        b.sourceName(), b.healthy(), b.items().size(), nowStr, b.note()));
+                allRaw.addAll(b.items());
+            }
+
+            List<AnalyzedNews> analyzed = NewsRadarRuleEngine.analyzeBatch(allRaw, now);
+            UpsertSummary summary = repository.upsertAll(analyzed);
+            lastCrawlTime = now;
+
+            String msg = focusLabel != null
+                    ? String.format("已完成全源抓取与「%s」定向深挖：共采集 %d 条，新入库 %d 条，多源印证合并 %d 条",
+                            focusLabel, analyzed.size(), summary.inserted(), summary.updated())
+                    : String.format("实时抓取完成：本次解析 %d 条去重快讯，新入库 %d 条，多源印证合并 %d 条",
+                            analyzed.size(), summary.inserted(), summary.updated());
+
+            return new CrawlResultResponse(
+                    nowStr,
+                    allRaw.size(),
+                    summary.inserted(),
+                    summary.updated(),
+                    focusLabel,
+                    currentSourceStatuses(),
+                    msg);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 3. 目录与主双区筛选检索
+    // ------------------------------------------------------------------
+
+    public CatalogResponse catalog(Long userId, boolean demoReadOnly) {
+        Map<String, String> userHoldings = loadUserHoldingsMap(userId, demoReadOnly);
+        List<TargetCatalogItem> catalogItems = NewsRadarRuleEngine.buildCatalog(userHoldings);
+        List<TargetCatalogItem> holdingItems = buildUserHoldingItems(userHoldings);
+        List<String> dates = repository.listAvailableDates(30);
+        long total = repository.countTotal();
+        LocalDateTime latest = resolveLastCrawledAt();
+
+        return new CatalogResponse(
+                catalogItems,
+                holdingItems,
+                dates,
+                List.of(NewsRadarDTO.SOURCE_SINA, NewsRadarDTO.SOURCE_THS,
+                        NewsRadarDTO.SOURCE_WSCN, NewsRadarDTO.SOURCE_EASTMONEY),
+                latest == null ? null : latest.format(DT_SEC_FMT),
+                total,
+                currentSourceStatuses());
+    }
+
+    public NewsRadarFeedResponse queryFeed(
+            Long userId,
+            boolean demoReadOnly,
+            String dateStr,
+            String range,
+            List<String> targetCodes,
+            boolean onlyHoldings,
+            String polarity,
+            String tier,
+            String source,
+            boolean effectiveOnly,
+            String keyword,
+            int limit,
+            int offset) {
+
+        LocalDateTime now = LocalDateTime.now(clock);
+        boolean autoBootstrapped = false;
+
+        // 首次部署或库中尚无任何数据/距离上次爬取超 10 分钟时，自动异步/同步预热一次，确保开箱即有最新鲜数据
+        long totalStored = repository.countTotal();
+        LocalDateTime latestCrawled = resolveLastCrawledAt();
+        if (totalStored == 0 || (latestCrawled == null) || latestCrawled.plusMinutes(10).isBefore(now)) {
+            try {
+                crawlNow(null, totalStored == 0, false);
+                autoBootstrapped = totalStored == 0;
+                totalStored = repository.countTotal();
+                latestCrawled = resolveLastCrawledAt();
+            } catch (Exception e) {
+                log.debug("首次访问自动预热抓取跳过：{}", e.getMessage());
+            }
+        }
+
+        Map<String, String> userHoldings = loadUserHoldingsMap(userId, demoReadOnly);
+        LocalDate exactDate = parseDateQuietly(dateStr);
+        LocalDate fromDate = exactDate == null ? resolveFromDate(range, now.toLocalDate()) : null;
+
+        List<StoredNewsRow> rows = repository.queryByDateWindow(exactDate, fromDate, 1000);
+        List<NewsItemView> filtered = applyFilters(
+                rows, now, userHoldings, targetCodes, onlyHoldings, polarity, tier, source, keyword);
+
+        // 上区：最重要且目前有效（严格遵循当前全部筛选条件！）
+        List<NewsItemView> importantEffective = NewsRadarRuleEngine.selectImportantEffective(filtered, 10);
+
+        // 下区：由近及远时间线（严格按 publishedAt DESC 排列）
+        List<NewsItemView> timelinePool = effectiveOnly
+                ? filtered.stream().filter(NewsItemView::effectiveNow).toList()
+                : filtered;
+
+        int safeOffset = Math.max(0, offset);
+        int safeLimit = Math.max(10, Math.min(120, limit));
+        int end = Math.min(timelinePool.size(), safeOffset + safeLimit);
+        List<NewsItemView> timelinePage = safeOffset < timelinePool.size()
+                ? timelinePool.subList(safeOffset, end)
+                : List.of();
+        boolean hasMore = end < timelinePool.size();
+
+        FeedStats stats = NewsRadarRuleEngine.computeStats(filtered, importantEffective.size(), totalStored);
+        List<TargetHeatItem> hotTargets = NewsRadarRuleEngine.computeHotTargets(filtered, userHoldings, 10);
+
+        return new NewsRadarFeedResponse(
+                now.format(DT_SEC_FMT),
+                latestCrawled == null ? null : latestCrawled.format(DT_SEC_FMT),
+                autoBootstrapped,
+                demoReadOnly,
+                stats,
+                hotTargets,
+                importantEffective,
+                timelinePage,
+                hasMore,
+                timelinePool.size(),
+                currentSourceStatuses(),
+                NewsRadarDTO.DISCLAIMER);
+    }
+
+    // ------------------------------------------------------------------
+    // 4. 一键 DeepSeek AI 聚焦总结当前筛选资讯
+    // ------------------------------------------------------------------
+
+    public AiSummaryResponse summarizeFiltered(Long userId, boolean demoReadOnly, AiSummaryRequest req) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        AiSummaryRequest r = req == null
+                ? new AiSummaryRequest(null, "today", List.of(), false, "ALL", "ALL", null)
+                : req;
+        Map<String, String> userHoldings = loadUserHoldingsMap(userId, demoReadOnly);
+        LocalDate exactDate = parseDateQuietly(r.date());
+        LocalDate fromDate = exactDate == null ? resolveFromDate(r.range(), now.toLocalDate()) : null;
+
+        List<StoredNewsRow> rows = repository.queryByDateWindow(exactDate, fromDate, 600);
+        List<NewsItemView> filtered = applyFilters(
+                rows, now, userHoldings, r.targets(), r.onlyHoldings(), r.polarity(), r.tier(), "ALL", r.keyword());
+        List<NewsItemView> importantEffective = NewsRadarRuleEngine.selectImportantEffective(filtered, 10);
+        List<TargetHeatItem> hotTargets = NewsRadarRuleEngine.computeHotTargets(filtered, userHoldings, 8);
+        String scopeLabel = buildScopeLabel(exactDate, r);
+
+        if (filtered.isEmpty()) {
+            return new AiSummaryResponse(
+                    scopeLabel, 0, false,
+                    NewsRadarRuleEngine.buildRuleSummaryMarkdown(scopeLabel, importantEffective, filtered, hotTargets),
+                    now.format(DT_SEC_FMT),
+                    NewsRadarDTO.DISCLAIMER);
+        }
+
+        // Demo 账号或不配置 AI 时直接返回零消耗纯规则版总结
+        if (!demoReadOnly && aiClientService != null) {
+            try {
+                String sysPrompt = "你是 BriefMind 实时金融资讯分析师。请严格基于用户提供的真实财经新闻清单，提炼客观清晰的中文 Markdown 聚焦总结（约 450–700 字）。\n"
+                        + "硬性要求：\n"
+                        + "1. 只能引用输入中真实存在的新闻与标的，严禁编造；\n"
+                        + "2. 严禁出现「必涨、稳赚、保证收益、目标价、建议满仓、立即买入、推荐股票、上涨概率、下跌概率、翻倍」等违规承诺词；\n"
+                        + "3. 按以下三节输出：\n"
+                        + "   ### 一、当前最核心催化脉络（优先点出仍在生效的 L1/L2 重磅消息）\n"
+                        + "   ### 二、多空力量与受影响标的拆解（说清对哪些 ETF 偏利好、对哪些偏利空）\n"
+                        + "   ### 三、后续跟踪观察要点（客观指出盘面需验证的信号或风险点）";
+
+                StringBuilder facts = new StringBuilder();
+                facts.append("【筛选范围】").append(scopeLabel).append("\n");
+                facts.append("【命中条数】共 ").append(filtered.size()).append(" 条，其中目前生效重要资讯 ")
+                        .append(importantEffective.size()).append(" 条。\n\n");
+                facts.append("【重要且目前有效资讯】\n");
+                List<NewsItemView> sample = !importantEffective.isEmpty()
+                        ? importantEffective
+                        : filtered.stream().limit(12).toList();
+                for (NewsItemView n : sample) {
+                    facts.append("- [").append(n.publishedAt()).append(" | ").append(n.tierLabel())
+                            .append(" | ").append(n.polarityLabel()).append(" | ").append(n.validityBadge()).append("] ")
+                            .append(n.title());
+                    if (!n.impacts().isEmpty()) {
+                        facts.append(" => 关联：");
+                        for (ImpactTarget it : n.impacts()) {
+                            facts.append(it.directionLabel()).append(it.name()).append("；");
+                        }
+                    }
+                    facts.append("\n");
+                }
+                facts.append("\n【最新时间线补充（节选）】\n");
+                for (NewsItemView n : filtered.stream().limit(10).toList()) {
+                    facts.append("- [").append(n.publishedAt()).append(" | ").append(n.polarityLabel()).append("] ")
+                            .append(n.title()).append("\n");
+                }
+
+                String reply = aiClientService.chat(
+                        List.of(new AiMessage("system", sysPrompt), new AiMessage("user", facts.toString())),
+                        0.25, 1300, aiTimeoutMs);
+                if (reply != null && reply.length() >= 80
+                        && !reply.startsWith("AI 服务暂未配置")
+                        && !reply.startsWith("AI 调用失败")
+                        && !NewsRadarRuleEngine.containsBannedAdviceWord(reply)) {
+                    return new AiSummaryResponse(
+                            scopeLabel, filtered.size(), true, reply.trim(),
+                            now.format(DT_SEC_FMT), NewsRadarDTO.DISCLAIMER);
+                }
+            } catch (Exception e) {
+                log.warn("实时资讯 AI 聚焦总结降级纯规则版：{}", e.getMessage());
+            }
+        }
+
+        String fallback = NewsRadarRuleEngine.buildRuleSummaryMarkdown(scopeLabel, importantEffective, filtered, hotTargets);
+        return new AiSummaryResponse(
+                scopeLabel, filtered.size(), false, fallback,
+                now.format(DT_SEC_FMT), NewsRadarDTO.DISCLAIMER);
+    }
+
+    // ------------------------------------------------------------------
+    // 内部筛选与辅助方法
+    // ------------------------------------------------------------------
+
+    private List<NewsItemView> applyFilters(
+            List<StoredNewsRow> rows,
+            LocalDateTime now,
+            Map<String, String> userHoldings,
+            List<String> targetCodes,
+            boolean onlyHoldings,
+            String polarity,
+            String tier,
+            String source,
+            String keyword) {
+
+        Set<String> selectedCanonicalCodes = new LinkedHashSet<>();
+        Set<String> selectedRawKeywords = new LinkedHashSet<>();
+        if (targetCodes != null) {
+            for (String raw : targetCodes) {
+                if (raw == null || raw.isBlank()) continue;
+                String t = raw.trim();
+                String holdingName = userHoldings.get(t);
+                String canon = NewsRadarRuleEngine.canonicalTargetCode(t, holdingName);
+                if (canon != null && NewsRadarRuleEngine.findTarget(canon) != null) {
+                    selectedCanonicalCodes.add(canon);
+                } else {
+                    selectedCanonicalCodes.add(t);
+                    selectedRawKeywords.add(t);
+                    if (holdingName != null && holdingName.length() >= 2) {
+                        selectedRawKeywords.add(holdingName);
+                    }
+                }
+            }
+        }
+
+        String normPol = polarity == null ? "ALL" : polarity.trim().toUpperCase(Locale.ROOT);
+        String normTier = tier == null ? "ALL" : tier.trim().toUpperCase(Locale.ROOT);
+        String normSource = source == null ? "ALL" : source.trim();
+        String normKw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+
+        List<NewsItemView> out = new ArrayList<>();
+        for (StoredNewsRow row : rows) {
+            NewsItemView view = NewsRadarRuleEngine.toView(row.id(), row.news(), now, userHoldings);
+
+            // 1. 仅看我持仓相关
+            if (onlyHoldings && !view.hitsUserHolding()) continue;
+
+            // 2. 精准标的筛选（例如单选 沪深300ETF 510300 时，仅显示与它相关的新闻！）
+            if (!NewsRadarRuleEngine.matchesTargetFilter(view, selectedCanonicalCodes, selectedRawKeywords)) {
+                continue;
+            }
+
+            // 3. 方向筛选：若选定了特定标的，优先按该标的自身的利好/利空方向筛选，更符合交易直觉！
+            if (!"ALL".equals(normPol) && !normPol.isEmpty()) {
+                if (!selectedCanonicalCodes.isEmpty()) {
+                    boolean targetDirMatched = view.impacts().stream()
+                            .filter(it -> selectedCanonicalCodes.contains(it.code()))
+                            .anyMatch(it -> normPol.equals(it.direction()));
+                    boolean overallFallback = view.impacts().stream()
+                            .noneMatch(it -> selectedCanonicalCodes.contains(it.code()))
+                            && normPol.equals(view.polarity());
+                    if (!targetDirMatched && !overallFallback) continue;
+                } else if (!normPol.equals(view.polarity())) {
+                    continue;
+                }
+            }
+
+            // 4. 重要度级别筛选
+            if ("L1".equals(normTier) && !NewsRadarDTO.TIER_L1.equals(view.tier())) continue;
+            if ("L1_L2".equals(normTier)
+                    && !NewsRadarDTO.TIER_L1.equals(view.tier())
+                    && !NewsRadarDTO.TIER_L2.equals(view.tier())) continue;
+
+            // 5. 资讯来源筛选
+            if (!"ALL".equalsIgnoreCase(normSource) && !normSource.isEmpty()) {
+                boolean srcMatch = normSource.equals(view.source())
+                        || (view.corroboratedSources() != null && view.corroboratedSources().contains(normSource));
+                if (!srcMatch) continue;
+            }
+
+            // 6. 自由关键词搜索
+            if (!normKw.isEmpty()) {
+                boolean hit = view.title().toLowerCase(Locale.ROOT).contains(normKw)
+                        || view.content().toLowerCase(Locale.ROOT).contains(normKw)
+                        || view.impacts().stream().anyMatch(it ->
+                                it.name().toLowerCase(Locale.ROOT).contains(normKw)
+                                        || it.code().contains(normKw)
+                                        || it.reason().toLowerCase(Locale.ROOT).contains(normKw));
+                if (!hit) continue;
+            }
+
+            out.add(view);
+        }
+        return out;
+    }
+
+    private Map<String, String> loadUserHoldingsMap(Long userId, boolean demoReadOnly) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (demoReadOnly || userId == null || portfolioRepository == null) {
+            return map;
+        }
+        try {
+            for (HoldingRow h : portfolioRepository.listHoldings(userId)) {
+                if (h.rawCode() != null && !h.rawCode().isBlank()) {
+                    map.put(h.rawCode().trim(), h.name() == null ? h.rawCode() : h.name().trim());
+                }
+            }
+        } catch (Exception e) {
+            log.debug("读取用户持仓联动映射跳过：{}", e.getMessage());
+        }
+        return map;
+    }
+
+    private static List<TargetCatalogItem> buildUserHoldingItems(Map<String, String> userHoldings) {
+        List<TargetCatalogItem> list = new ArrayList<>();
+        for (Map.Entry<String, String> e : userHoldings.entrySet()) {
+            String code = e.getKey();
+            String name = e.getValue();
+            String canon = NewsRadarRuleEngine.canonicalTargetCode(code, name);
+            list.add(new TargetCatalogItem(code, name, "portfolio", "我的实盘持仓", true, name, canon));
+        }
+        return list;
+    }
+
+    private List<CrawlSourceStatus> currentSourceStatuses() {
+        List<CrawlSourceStatus> out = new ArrayList<>();
+        for (String name : List.of(NewsRadarDTO.SOURCE_SINA, NewsRadarDTO.SOURCE_THS, NewsRadarDTO.SOURCE_WSCN)) {
+            CrawlSourceStatus st = sourceStatusMap.get(name);
+            if (st != null) {
+                out.add(st);
+            } else {
+                out.add(new CrawlSourceStatus(name, true, 0, null, "待首轮抓取"));
+            }
+        }
+        CrawlSourceStatus em = sourceStatusMap.get(NewsRadarDTO.SOURCE_EASTMONEY);
+        if (em != null) out.add(em);
+        return out;
+    }
+
+    private LocalDateTime resolveLastCrawledAt() {
+        if (lastCrawlTime != null) return lastCrawlTime;
+        try {
+            return repository.latestCrawledAt();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static LocalDate resolveFromDate(String range, LocalDate today) {
+        if (range == null || range.isBlank() || "today".equalsIgnoreCase(range)) {
+            return today;
+        }
+        return switch (range.toLowerCase(Locale.ROOT)) {
+            case "3d" -> today.minusDays(2);
+            case "7d" -> today.minusDays(6);
+            case "all" -> null;
+            default -> today;
+        };
+    }
+
+    private static LocalDate parseDateQuietly(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return LocalDate.parse(raw.trim());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String buildScopeLabel(LocalDate exactDate, AiSummaryRequest r) {
+        List<String> parts = new ArrayList<>();
+        if (exactDate != null) {
+            parts.add(exactDate.toString());
+        } else {
+            String rng = r.range() == null ? "today" : r.range();
+            parts.add(switch (rng) {
+                case "3d" -> "近 3 天";
+                case "7d" -> "近 7 天";
+                case "all" -> "全部已入库";
+                default -> "今日";
+            });
+        }
+        if (r.onlyHoldings()) parts.add("我的实盘持仓");
+        if (r.targets() != null && !r.targets().isEmpty()) {
+            List<String> names = r.targets().stream().map(c -> {
+                TargetSpec s = NewsRadarRuleEngine.findTarget(c);
+                return s != null ? s.name() : c;
+            }).toList();
+            parts.add(String.join(" + ", names));
+        }
+        if (r.keyword() != null && !r.keyword().isBlank()) {
+            parts.add("关键词「" + r.keyword().trim() + "」");
+        }
+        return String.join(" · ", parts);
+    }
+}

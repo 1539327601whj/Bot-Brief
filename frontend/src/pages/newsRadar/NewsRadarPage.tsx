@@ -1,0 +1,1155 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import ReactMarkdown from 'react-markdown'
+import {
+  fetchNewsRadarAiSummary,
+  fetchNewsRadarCatalog,
+  fetchNewsRadarFeed,
+  triggerNewsRadarCrawl,
+  type AiSummaryResponse,
+  type CatalogResponse,
+  type DateRangePreset,
+  type ImpactTarget,
+  type NewsItemView,
+  type NewsRadarFeedResponse,
+  type TargetCatalogItem,
+} from '../../api/newsRadar'
+import { safeHttpUrl } from '../../utils/safeUrl'
+import './NewsRadarPage.css'
+
+const RANGE_OPTIONS: { key: DateRangePreset; label: string }[] = [
+  { key: 'today', label: '今天' },
+  { key: '3d', label: '近 3 天' },
+  { key: '7d', label: '近 7 天' },
+  { key: 'all', label: '全部已存' },
+]
+
+const POLARITY_OPTIONS: { key: string; label: string }[] = [
+  { key: 'ALL', label: '全部方向' },
+  { key: 'BULLISH', label: '只看利好' },
+  { key: 'BEARISH', label: '只看利空' },
+  { key: 'MIXED', label: '多空交织' },
+]
+
+const TIER_OPTIONS: { key: string; label: string }[] = [
+  { key: 'ALL', label: '全部级别' },
+  { key: 'L1_L2', label: 'L1 + L2 重磅' },
+  { key: 'L1', label: '仅 L1 政策' },
+]
+
+const GROUP_TABS: { key: string; label: string }[] = [
+  { key: 'popular', label: '热门高频' },
+  { key: 'broad', label: '核心宽基' },
+  { key: 'tech', label: '科技成长' },
+  { key: 'consumer', label: '消费医药农业' },
+  { key: 'finance', label: '金融地产' },
+  { key: 'dividend_cyc', label: '红利周期军工' },
+  { key: 'overseas_gold', label: '黄金与海外' },
+]
+
+const POPULAR_CODES = new Set([
+  '510300', '159915', '588000', '512480', '515070', '518880',
+  '513180', '513050', '513100', '512890', '512000', '159672',
+  '159847', '512200', '159865', '159206',
+])
+
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+
+function formatDateHeading(dateStr: string): string {
+  const parts = dateStr.split('-').map(Number)
+  if (parts.length !== 3) return dateStr
+  const d = new Date(parts[0], parts[1] - 1, parts[2])
+  const wd = WEEKDAYS[d.getDay()] || ''
+  return `${dateStr} ${wd}`
+}
+
+function shortTime(publishedAt: string): string {
+  if (!publishedAt) return '--:--'
+  const idx = publishedAt.indexOf(' ')
+  return idx >= 0 ? publishedAt.slice(idx + 1, idx + 6) : publishedAt
+}
+
+function polaritySymbol(polarity: string): string {
+  if (polarity === 'BULLISH') return '▲'
+  if (polarity === 'BEARISH') return '▼'
+  if (polarity === 'MIXED') return '⇅'
+  return '●'
+}
+
+function prioritizeImpacts(impacts: ImpactTarget[], selectedCodes: string[]): ImpactTarget[] {
+  if (!selectedCodes.length || impacts.length <= 1) return impacts
+  const set = new Set(selectedCodes)
+  return [...impacts].sort((a, b) => {
+    const ah = set.has(a.code) ? 0 : 1
+    const bh = set.has(b.code) ? 0 : 1
+    if (ah !== bh) return ah - bh
+    return b.relevanceScore - a.relevanceScore
+  })
+}
+
+export default function NewsRadarPage() {
+  const [catalog, setCatalog] = useState<CatalogResponse | null>(null)
+  const [feed, setFeed] = useState<NewsRadarFeedResponse | null>(null)
+  const [timelineItems, setTimelineItems] = useState<NewsItemView[]>([])
+
+  // 筛选状态
+  const [range, setRange] = useState<DateRangePreset>('3d')
+  const [exactDate, setExactDate] = useState<string>('')
+  const [selectedTargets, setSelectedTargets] = useState<string[]>([])
+  const [onlyHoldings, setOnlyHoldings] = useState<boolean>(false)
+  const [polarity, setPolarity] = useState<string>('ALL')
+  const [tier, setTier] = useState<string>('ALL')
+  const [source, setSource] = useState<string>('ALL')
+  const [effectiveOnly, setEffectiveOnly] = useState<boolean>(false)
+  const [keywordInput, setKeywordInput] = useState<string>('')
+  const [appliedKeyword, setAppliedKeyword] = useState<string>('')
+  const [targetSearch, setTargetSearch] = useState<string>('')
+  const [activeGroupTab, setActiveGroupTab] = useState<string>('popular')
+
+  // 交互状态
+  const [loading, setLoading] = useState<boolean>(true)
+  const [loadingMore, setLoadingMore] = useState<boolean>(false)
+  const [crawling, setCrawling] = useState<boolean>(false)
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(true)
+  const [notice, setNotice] = useState<string>('')
+  const [errorMsg, setErrorMsg] = useState<string>('')
+
+  // AI 聚焦总结 & 详情弹窗
+  const [aiLoading, setAiLoading] = useState<boolean>(false)
+  const [aiSummary, setAiSummary] = useState<AiSummaryResponse | null>(null)
+  const [activeDetail, setActiveDetail] = useState<NewsItemView | null>(null)
+
+  const pageSize = 40
+  const reqIdRef = useRef(0)
+
+  const loadCatalog = useCallback(async () => {
+    try {
+      const c = await fetchNewsRadarCatalog()
+      setCatalog(c)
+    } catch {
+      // 容错：主列表会继续加载
+    }
+  }, [])
+
+  const loadFeed = useCallback(
+    async (opts?: { silent?: boolean; appendOffset?: number }) => {
+      const reqId = ++reqIdRef.current
+      const isAppend = (opts?.appendOffset ?? 0) > 0
+      if (!opts?.silent && !isAppend) setLoading(true)
+      if (isAppend) setLoadingMore(true)
+      setErrorMsg('')
+      try {
+        const res = await fetchNewsRadarFeed({
+          date: exactDate || undefined,
+          range: exactDate ? undefined : range,
+          targets: selectedTargets,
+          onlyHoldings,
+          polarity,
+          tier,
+          source,
+          effectiveOnly,
+          keyword: appliedKeyword || undefined,
+          limit: pageSize,
+          offset: opts?.appendOffset ?? 0,
+        })
+        if (reqId !== reqIdRef.current) return
+        setFeed(res)
+        if (isAppend) {
+          setTimelineItems((prev) => {
+            const seen = new Set(prev.map((x) => x.fingerprint))
+            const next = [...prev]
+            for (const item of res.timeline) {
+              if (!seen.has(item.fingerprint)) next.push(item)
+            }
+            return next
+          })
+        } else {
+          setTimelineItems(res.timeline)
+        }
+      } catch (err) {
+        if (reqId !== reqIdRef.current) return
+        setErrorMsg(err instanceof Error ? err.message : '加载实时资讯失败')
+      } finally {
+        if (reqId === reqIdRef.current) {
+          setLoading(false)
+          setLoadingMore(false)
+        }
+      }
+    },
+    [exactDate, range, selectedTargets, onlyHoldings, polarity, tier, source, effectiveOnly, appliedKeyword],
+  )
+
+  useEffect(() => {
+    loadCatalog()
+  }, [loadCatalog])
+
+  useEffect(() => {
+    loadFeed()
+  }, [loadFeed])
+
+  // 每 60 秒无感自动刷新最新资讯
+  useEffect(() => {
+    if (!autoRefresh) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadFeed({ silent: true })
+      }
+    }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [autoRefresh, loadFeed])
+
+  // Esc 关闭详情弹窗
+  useEffect(() => {
+    if (!activeDetail) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveDetail(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [activeDetail])
+
+  // 标的目录按名称查表
+  const targetNameByCode = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const t of catalog?.targets ?? []) map.set(t.code, t.name)
+    for (const h of catalog?.userHoldings ?? []) map.set(h.code, h.name)
+    return map
+  }, [catalog])
+
+  // 当前分组/搜索展示的可选 ETF 芯片
+  const visibleCatalogTargets = useMemo<TargetCatalogItem[]>(() => {
+    const all = catalog?.targets ?? []
+    const q = targetSearch.trim().toLowerCase()
+    if (q) {
+      return all.filter(
+        (t) =>
+          t.code.includes(q) ||
+          t.name.toLowerCase().includes(q) ||
+          t.groupLabel.toLowerCase().includes(q) ||
+          (t.holdingName && t.holdingName.toLowerCase().includes(q)),
+      )
+    }
+    if (activeGroupTab === 'popular') {
+      return all.filter((t) => POPULAR_CODES.has(t.code))
+    }
+    if (activeGroupTab === 'dividend_cyc') {
+      return all.filter((t) => ['dividend', 'cyclical', 'defense', 'media'].includes(t.groupKey))
+    }
+    return all.filter((t) => t.groupKey === activeGroupTab)
+  }, [catalog, activeGroupTab, targetSearch])
+
+  function toggleTarget(code: string) {
+    setSelectedTargets((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]))
+  }
+
+  function focusSingleTarget(code: string) {
+    setSelectedTargets((prev) => (prev.length === 1 && prev[0] === code ? [] : [code]))
+    setOnlyHoldings(false)
+  }
+
+  function clearAllFilters() {
+    setExactDate('')
+    setRange('3d')
+    setSelectedTargets([])
+    setOnlyHoldings(false)
+    setPolarity('ALL')
+    setTier('ALL')
+    setSource('ALL')
+    setEffectiveOnly(false)
+    setKeywordInput('')
+    setAppliedKeyword('')
+    setTargetSearch('')
+    setAiSummary(null)
+  }
+
+  const hasActiveFilters =
+    Boolean(exactDate) ||
+    selectedTargets.length > 0 ||
+    onlyHoldings ||
+    polarity !== 'ALL' ||
+    tier !== 'ALL' ||
+    source !== 'ALL' ||
+    effectiveOnly ||
+    Boolean(appliedKeyword)
+
+  async function handleManualCrawl(focusCode?: string) {
+    setCrawling(true)
+    setErrorMsg('')
+    setNotice('')
+    try {
+      const res = await triggerNewsRadarCrawl(focusCode, !focusCode)
+      setNotice(res.message)
+      await Promise.all([loadCatalog(), loadFeed({ silent: true })])
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '手动实时爬取失败')
+    } finally {
+      setCrawling(false)
+    }
+  }
+
+  async function handleAiSummary() {
+    setAiLoading(true)
+    setErrorMsg('')
+    try {
+      const res = await fetchNewsRadarAiSummary({
+        date: exactDate || null,
+        range: exactDate ? undefined : range,
+        targets: selectedTargets,
+        onlyHoldings,
+        polarity,
+        tier,
+        keyword: appliedKeyword || null,
+      })
+      setAiSummary(res)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '生成 AI 聚焦总结失败')
+    } finally {
+      setAiLoading(false)
+    }
+  }
+
+  function handleKeywordSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    setAppliedKeyword(keywordInput.trim())
+  }
+
+  const stats = feed?.stats
+  const bullPct = useMemo(() => {
+    if (!stats) return 50
+    const dirTotal = stats.bullishCount + stats.bearishCount
+    if (dirTotal === 0) return 50
+    return Math.round((stats.bullishCount / dirTotal) * 100)
+  }, [stats])
+
+  const singleSelectedCode = selectedTargets.length === 1 ? selectedTargets[0] : null
+  const singleSelectedName = singleSelectedCode ? targetNameByCode.get(singleSelectedCode) || singleSelectedCode : null
+
+  return (
+    <div className="nr-page">
+      {/* 顶部 Hero 与多源爬虫实时状态栏 */}
+      <section className="nr-hero">
+        <div className="nr-hero-main">
+          <div className="nr-eyebrow">
+            <span className="nr-live-badge">
+              <span className={`nr-live-dot ${autoRefresh ? 'is-pulsing' : ''}`} />
+              <span>7×24 多源实时爬取</span>
+            </span>
+            <span className="nr-pill">已沉淀 {stats?.totalStoredInDb ?? catalog?.totalStoredCount ?? 0} 条</span>
+            {feed?.lastCrawledAt && <span className="nr-pill">最近更新 {feed.lastCrawledAt.slice(5, 16)}</span>}
+            {feed?.readOnlyDemo && <span className="nr-pill nr-pill-warn">公开 Demo 只读</span>}
+          </div>
+          <h1 className="nr-hero-title">实时财经资讯雷达 · 利好利空一目了然</h1>
+          <p className="nr-hero-desc">
+            自动抓取新浪 7×24、同花顺快讯、华尔街见闻实时电报，智能标注每条消息「对什么 ETF 利好/利空」与有效时效；上区聚焦最重要且目前生效要闻，下区按时间由近及远完整呈现。
+          </p>
+          <div className="nr-source-strip">
+            {(feed?.sourceStatuses ?? catalog?.sourceStatuses ?? []).map((st) => (
+              <span
+                key={st.sourceName}
+                className={`nr-source-chip ${st.healthy ? 'is-ok' : 'is-warn'}`}
+                title={st.note || undefined}
+              >
+                <span className="nr-source-dot" />
+                <span>{st.sourceName}</span>
+                {st.lastFetchedCount > 0 && <em className="tabular-nums">+{st.lastFetchedCount}</em>}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <div className="nr-hero-actions">
+          <label className="nr-switch-pill" title="每 60 秒自动静默拉取最新入库资讯">
+            <input
+              type="checkbox"
+              checked={autoRefresh}
+              onChange={(e) => setAutoRefresh(e.target.checked)}
+            />
+            <span>60s 自动刷新</span>
+          </label>
+          <button
+            type="button"
+            className="nr-btn"
+            onClick={handleAiSummary}
+            disabled={aiLoading || loading}
+          >
+            {aiLoading ? 'AI 归纳中…' : 'AI 聚焦总结'}
+          </button>
+          {singleSelectedCode && !feed?.readOnlyDemo && (
+            <button
+              type="button"
+              className="nr-btn nr-btn-teal"
+              onClick={() => handleManualCrawl(singleSelectedCode)}
+              disabled={crawling}
+              title={`针对 ${singleSelectedName} 定向补充东财专项深度资讯`}
+            >
+              {crawling ? '深挖中…' : `定向深挖 ${singleSelectedName}`}
+            </button>
+          )}
+          <button
+            type="button"
+            className="nr-btn nr-btn-primary"
+            onClick={() => handleManualCrawl()}
+            disabled={crawling || Boolean(feed?.readOnlyDemo)}
+          >
+            {crawling ? '正在实时爬取…' : '立即实时爬取'}
+          </button>
+        </div>
+      </section>
+
+      {notice && (
+        <div className="nr-banner nr-banner-ok" role="status">
+          <span>{notice}</span>
+          <button type="button" className="nr-banner-close" onClick={() => setNotice('')}>
+            关闭
+          </button>
+        </div>
+      )}
+      {errorMsg && (
+        <div className="nr-banner nr-banner-err" role="alert">
+          <span>{errorMsg}</span>
+          <button type="button" className="nr-banner-close" onClick={() => setErrorMsg('')}>
+            关闭
+          </button>
+        </div>
+      )}
+
+      {/* 多维精准筛选控制台 */}
+      <section className="nr-card nr-filter-panel" aria-label="多维资讯筛选">
+        {/* 第一行：时间 + 方向 + 级别 + 来源 + 关键词 */}
+        <div className="nr-filter-row">
+          <div className="nr-filter-group">
+            <span className="nr-filter-label">时间范围</span>
+            <div className="nr-seg-group">
+              {RANGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  className={`nr-chip ${!exactDate && range === opt.key ? 'active' : ''}`}
+                  onClick={() => {
+                    setExactDate('')
+                    setRange(opt.key)
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <div className="nr-date-picker-wrap">
+              <span className="nr-sub-label">或指定某天：</span>
+              <input
+                type="date"
+                className="nr-date-input"
+                value={exactDate}
+                onChange={(e) => setExactDate(e.target.value)}
+                aria-label="指定某一天日期"
+              />
+              {exactDate && (
+                <button
+                  type="button"
+                  className="nr-chip-clear"
+                  onClick={() => setExactDate('')}
+                  title="清除指定日期"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+            {catalog && catalog.availableDates.length > 0 && (
+              <div className="nr-quick-dates">
+                {catalog.availableDates.slice(0, 5).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`nr-mini-date ${exactDate === d ? 'active' : ''}`}
+                    onClick={() => setExactDate(exactDate === d ? '' : d)}
+                  >
+                    {d.slice(5)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="nr-filter-row nr-filter-row-split">
+          <div className="nr-filter-group">
+            <span className="nr-filter-label">多空方向</span>
+            <div className="nr-seg-group">
+              {POLARITY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  className={`nr-chip nr-chip-pol-${opt.key} ${polarity === opt.key ? 'active' : ''}`}
+                  onClick={() => setPolarity(opt.key)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="nr-filter-group">
+            <span className="nr-filter-label">重要度</span>
+            <div className="nr-seg-group">
+              {TIER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  className={`nr-chip ${tier === opt.key ? 'active' : ''}`}
+                  onClick={() => setTier(opt.key)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="nr-filter-group">
+            <span className="nr-filter-label">来源</span>
+            <select
+              className="nr-select"
+              value={source}
+              onChange={(e) => setSource(e.target.value)}
+              aria-label="资讯来源筛选"
+            >
+              <option value="ALL">全部来源</option>
+              {(catalog?.sources ?? []).map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <form className="nr-search-form" onSubmit={handleKeywordSubmit}>
+            <input
+              type="text"
+              className="nr-search-input"
+              placeholder="搜新闻关键词（如 降准 / 英伟达 / 猪价）…"
+              value={keywordInput}
+              onChange={(e) => {
+                setKeywordInput(e.target.value)
+                if (!e.target.value.trim()) setAppliedKeyword('')
+              }}
+            />
+            <button type="submit" className="nr-btn nr-btn-sm">
+              搜索
+            </button>
+          </form>
+        </div>
+
+        {/* 第二行：精准 ETF / 标的筛选器 + 持仓一键联动 */}
+        <div className="nr-target-filter-box">
+          <div className="nr-target-header">
+            <div className="nr-target-header-left">
+              <span className="nr-filter-label">按 ETF / 板块精准筛选</span>
+              <button
+                type="button"
+                className={`nr-holding-toggle ${onlyHoldings ? 'active' : ''}`}
+                onClick={() => setOnlyHoldings((v) => !v)}
+              >
+                仅看我持仓相关
+                {catalog && catalog.userHoldings.length > 0 && (
+                  <span className="tabular-nums">（{catalog.userHoldings.length}）</span>
+                )}
+              </button>
+              <div className="nr-group-tabs">
+                {GROUP_TABS.map((g) => (
+                  <button
+                    key={g.key}
+                    type="button"
+                    className={`nr-group-tab ${activeGroupTab === g.key && !targetSearch ? 'active' : ''}`}
+                    onClick={() => {
+                      setTargetSearch('')
+                      setActiveGroupTab(g.key)
+                    }}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              type="text"
+              className="nr-target-search"
+              placeholder="快找标的（如 沪深300 / 510300 / 黄金）"
+              value={targetSearch}
+              onChange={(e) => setTargetSearch(e.target.value)}
+            />
+          </div>
+
+          {/* 若用户有实盘持仓，展示一行快捷持仓标的胶囊 */}
+          {catalog && catalog.userHoldings.length > 0 && (
+            <div className="nr-holding-chips-row">
+              <span className="nr-sub-label">我的持仓：</span>
+              {catalog.userHoldings.map((h) => {
+                const targetKey = h.canonicalCode || h.code
+                const active = selectedTargets.includes(targetKey)
+                return (
+                  <button
+                    key={h.code}
+                    type="button"
+                    className={`nr-etf-chip is-holding ${active ? 'active' : ''}`}
+                    onClick={() => toggleTarget(targetKey)}
+                    title={`点击精准筛选「${h.name}（${h.code}）」相关新闻`}
+                  >
+                    <span>{h.name}</span>
+                    <em className="tabular-nums">{h.code}</em>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {/* 标准 ETF 池快选胶囊（默认沪深300ETF在首位） */}
+          <div className="nr-etf-chips-wrap">
+            {visibleCatalogTargets.map((t) => {
+              const active = selectedTargets.includes(t.code)
+              return (
+                <button
+                  key={t.code}
+                  type="button"
+                  className={`nr-etf-chip ${t.inUserPortfolio ? 'is-holding' : ''} ${active ? 'active' : ''}`}
+                  onClick={() => toggleTarget(t.code)}
+                  title={`点击切换筛选：${t.name}（${t.code}）`}
+                >
+                  <span>{t.name}</span>
+                  <em className="tabular-nums">{t.code}</em>
+                  {t.inUserPortfolio && <b className="nr-etf-hold-dot" title="已持有" />}
+                </button>
+              )
+            })}
+            {visibleCatalogTargets.length === 0 && (
+              <span className="nr-empty-inline">未找到匹配标的，可直接用上方关键词框全文检索。</span>
+            )}
+          </div>
+
+          {/* 已激活筛选状态条 */}
+          {hasActiveFilters && (
+            <div className="nr-active-bar">
+              <div className="nr-active-tags">
+                <span className="nr-active-title">当前精准聚焦：</span>
+                {exactDate && <span className="nr-active-pill">日期 {exactDate}</span>}
+                {onlyHoldings && <span className="nr-active-pill">仅看我的实盘持仓</span>}
+                {selectedTargets.map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    className="nr-active-pill is-removable"
+                    onClick={() => toggleTarget(code)}
+                    title="点击取消该标的筛选"
+                  >
+                    <span>{targetNameByCode.get(code) || code}</span>
+                    <em className="tabular-nums">{code}</em>
+                    <span>×</span>
+                  </button>
+                ))}
+                {polarity !== 'ALL' && (
+                  <span className="nr-active-pill">
+                    方向：{POLARITY_OPTIONS.find((x) => x.key === polarity)?.label}
+                  </span>
+                )}
+                {tier !== 'ALL' && (
+                  <span className="nr-active-pill">
+                    级别：{TIER_OPTIONS.find((x) => x.key === tier)?.label}
+                  </span>
+                )}
+                {appliedKeyword && <span className="nr-active-pill">关键词「{appliedKeyword}」</span>}
+                {selectedTargets.length === 1 && (
+                  <span className="nr-active-hint">
+                    上下两区已严格锁定，仅展示与「{singleSelectedName}」直接或宏观政策相关的资讯
+                  </span>
+                )}
+              </div>
+              <button type="button" className="nr-clear-all-btn" onClick={clearAllFilters}>
+                清空全部筛选
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 动态情绪雷达总览 + 当前受影响最热 ETF 榜单 */}
+      {stats && (
+        <section className="nr-stats-bar">
+          <div className="nr-stats-metrics">
+            <div className="nr-stat-tile">
+              <span className="nr-stat-label">当前命中资讯</span>
+              <strong className="nr-stat-val tabular-nums">{stats.totalMatched}</strong>
+              <span className="nr-stat-sub">目前生效中 {stats.effectiveCount} 条</span>
+            </div>
+            <div className="nr-stat-tile is-teal">
+              <span className="nr-stat-label">重要且有效（上区）</span>
+              <strong className="nr-stat-val tabular-nums">{stats.importantEffectiveCount}</strong>
+              <span className="nr-stat-sub">高权重仍在窗口期</span>
+            </div>
+            <div className="nr-stat-sentiment">
+              <div className="nr-sentiment-head">
+                <span className="is-bull tabular-nums">▲ 利好 {stats.bullishCount}</span>
+                <span className="is-mixed tabular-nums">⇅ 多空 {stats.mixedCount}</span>
+                <span className="is-bear tabular-nums">▼ 利空 {stats.bearishCount}</span>
+                <span className="is-neutral tabular-nums">● 中性 {stats.neutralCount}</span>
+              </div>
+              <div className="nr-sentiment-track" aria-label="多空情绪占比条">
+                <div className="nr-sentiment-bull" style={{ width: `${bullPct}%` }} />
+                <div className="nr-sentiment-bear" style={{ width: `${100 - bullPct}%` }} />
+              </div>
+            </div>
+          </div>
+
+          {feed && feed.hotTargets.length > 0 && (
+            <div className="nr-hot-targets">
+              <span className="nr-hot-label">本范围受影响最多 ETF（点击一键聚焦）：</span>
+              <div className="nr-hot-list">
+                {feed.hotTargets.map((h) => {
+                  const active = selectedTargets.length === 1 && selectedTargets[0] === h.code
+                  return (
+                    <button
+                      key={h.code}
+                      type="button"
+                      className={`nr-hot-chip ${active ? 'active' : ''} ${h.inUserPortfolio ? 'is-holding' : ''}`}
+                      onClick={() => focusSingleTarget(h.code)}
+                      title={`点击只看与 ${h.name}（${h.code}）相关的新闻`}
+                    >
+                      <span className="nr-hot-name">{h.name}</span>
+                      {h.bullishCount > 0 && (
+                        <span className="nr-hot-bull tabular-nums">利好{h.bullishCount}</span>
+                      )}
+                      {h.bearishCount > 0 && (
+                        <span className="nr-hot-bear tabular-nums">利空{h.bearishCount}</span>
+                      )}
+                      {h.bullishCount === 0 && h.bearishCount === 0 && (
+                        <span className="nr-hot-neu tabular-nums">{h.totalCount}条</span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 可折叠 AI 聚焦总结卡片 */}
+      {aiSummary && (
+        <section className="nr-card nr-ai-card">
+          <div className="nr-section-head">
+            <div>
+              <h2 className="nr-section-title">
+                AI 聚焦研判总结 · {aiSummary.scopeLabel}
+                <span className="nr-pill nr-pill-teal">
+                  {aiSummary.aiGenerated ? 'DeepSeek 深度提炼' : '规则提炼版'} · {aiSummary.analyzedCount} 条样本
+                </span>
+              </h2>
+            </div>
+            <button type="button" className="nr-btn nr-btn-sm" onClick={() => setAiSummary(null)}>
+              收起总结
+            </button>
+          </div>
+          <div className="nr-ai-markdown">
+            <ReactMarkdown>{aiSummary.summaryMarkdown}</ReactMarkdown>
+          </div>
+        </section>
+      )}
+
+      {loading && !feed ? (
+        <div className="nr-loading-box">正在实时拉取并分析多源财经资讯…</div>
+      ) : (
+        <>
+          {/* ========================================================== */}
+          {/* 上区：筛选出来「最重要且目前有效」的精选要闻                */}
+          {/* ========================================================== */}
+          <section className="nr-card nr-zone-top" aria-label="最重要且目前有效资讯">
+            <div className="nr-section-head">
+              <div>
+                <h2 className="nr-section-title">
+                  <span className="nr-zone-tag is-hot">核心精选</span>
+                  <span>最重要且目前有效的资讯</span>
+                  <span className="nr-count-badge tabular-nums">
+                    {feed?.importantEffective.length ?? 0} 条
+                  </span>
+                </h2>
+                <p className="nr-section-sub">
+                  按当前筛选条件自动筛出仍在生效窗口内（政策 3–7 天 / 行业数据 48h / 热点催化 24h）的高权重 L1/L2 与标红重磅消息，已过时效或普通快讯自动归入下方时间线。
+                </p>
+              </div>
+            </div>
+
+            {feed && feed.importantEffective.length > 0 ? (
+              <div className="nr-important-grid">
+                {feed.importantEffective.map((item) => {
+                  const orderedImpacts = prioritizeImpacts(item.impacts, selectedTargets)
+                  return (
+                    <article
+                      key={item.fingerprint}
+                      className={`nr-imp-card is-pol-${item.polarity}`}
+                      onClick={() => setActiveDetail(item)}
+                    >
+                      <div className="nr-imp-top">
+                        <span className={`nr-pol-badge is-${item.polarity}`}>
+                          {polaritySymbol(item.polarity)} {item.polarityLabel}
+                        </span>
+                        <span className={`nr-tier-badge is-${item.tier}`}>{item.tierLabel}</span>
+                        <span className="nr-valid-badge is-active">{item.validityBadge}</span>
+                        {item.corroboratedSources.length >= 2 && (
+                          <span className="nr-corr-badge">
+                            多源印证 ×{item.corroboratedSources.length}
+                          </span>
+                        )}
+                        {item.hitsUserHolding && (
+                          <span className="nr-hold-badge">
+                            命中持仓：{item.matchedHoldingNames.slice(0, 2).join('、')}
+                          </span>
+                        )}
+                      </div>
+
+                      <h3 className="nr-imp-title">{item.title}</h3>
+
+                      {/* 一眼看清对什么利好、对什么利空 */}
+                      {orderedImpacts.length > 0 && (
+                        <div className="nr-impacts-row" onClick={(e) => e.stopPropagation()}>
+                          {orderedImpacts.map((imp) => {
+                            const isPinned = selectedTargets.includes(imp.code)
+                            return (
+                              <span
+                                key={imp.code}
+                                className={`nr-impact-pill is-${imp.direction} ${isPinned ? 'is-pinned' : ''}`}
+                                title={imp.reason}
+                              >
+                                <button
+                                  type="button"
+                                  className="nr-impact-btn"
+                                  onClick={() => focusSingleTarget(imp.code)}
+                                >
+                                  <b>{imp.directionLabel}</b>
+                                  <span>{imp.name}</span>
+                                </button>
+                                <Link
+                                  to={`/code-lookup?code=${imp.code}`}
+                                  className="nr-impact-jump"
+                                  title={`查看 ${imp.name}（${imp.code}）估值与体检`}
+                                >
+                                  ↗
+                                </Link>
+                              </span>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      <p className="nr-imp-snippet">{item.content}</p>
+
+                      <div className="nr-imp-foot">
+                        <span className="nr-meta-time tabular-nums">
+                          {item.publishedAt} · {item.timeAgoLabel}
+                        </span>
+                        <span className="nr-meta-source">
+                          {item.source} · 权重 {item.importanceScore}
+                        </span>
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            ) : (
+              <div className="nr-empty-zone">
+                {stats && stats.totalMatched > 0 ? (
+                  <>
+                    <strong>当前筛选条件下暂无仍在生效窗口内的高权重重磅消息</strong>
+                    <span>
+                      提示：历史日期的短线快讯已自然超过时效窗口（或本批以常规中性播报为主），下方时间线已为您完整保留全部 {stats.totalMatched} 条相关新闻。
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <strong>当前筛选条件下暂无匹配资讯</strong>
+                    <span>
+                      可以放宽时间范围（如切到「近 7 天」/「全部已存」），或点击右上角「{singleSelectedCode ? `定向深挖 ${singleSelectedName}` : '立即实时爬取'}」补充最新数据。
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* ========================================================== */}
+          {/* 下区：按时间由近及远排列的全量实时资讯时间线                */}
+          {/* ========================================================== */}
+          <section className="nr-card nr-zone-bottom" aria-label="实时资讯时间线">
+            <div className="nr-section-head">
+              <div>
+                <h2 className="nr-section-title">
+                  <span className="nr-zone-tag is-time">时间线</span>
+                  <span>全部匹配资讯（由近及远）</span>
+                  <span className="nr-count-badge tabular-nums">
+                    共 {feed?.timelineTotal ?? 0} 条
+                  </span>
+                </h2>
+                <p className="nr-section-sub">
+                  严格按发布时间从新到旧排列，完整保留同条件下的所有快讯与历史参考，点击任意一条可查看完整正文与逐标的利好/利空传导理由。
+                </p>
+              </div>
+              <label className="nr-switch-pill">
+                <input
+                  type="checkbox"
+                  checked={effectiveOnly}
+                  onChange={(e) => setEffectiveOnly(e.target.checked)}
+                />
+                <span>时间线仅看生效中</span>
+              </label>
+            </div>
+
+            {timelineItems.length > 0 ? (
+              <div className="nr-timeline">
+                {timelineItems.map((item, idx) => {
+                  const prevDate = idx > 0 ? timelineItems[idx - 1].publishDate : null
+                  const showDateDivider = idx === 0 || prevDate !== item.publishDate
+                  const orderedImpacts = prioritizeImpacts(item.impacts, selectedTargets)
+                  const safeLink = safeHttpUrl(item.url)
+
+                  return (
+                    <div key={item.fingerprint}>
+                      {showDateDivider && (
+                        <div className="nr-date-divider">
+                          <span>{formatDateHeading(item.publishDate)}</span>
+                        </div>
+                      )}
+                      <div
+                        className={`nr-tl-row ${item.effectiveNow ? '' : 'is-expired'}`}
+                        onClick={() => setActiveDetail(item)}
+                      >
+                        <div className="nr-tl-time-col">
+                          <span className="nr-tl-hm tabular-nums">{shortTime(item.publishedAt)}</span>
+                          <span className="nr-tl-ago">{item.timeAgoLabel}</span>
+                        </div>
+
+                        <div className="nr-tl-axis">
+                          <span className={`nr-tl-dot is-${item.polarity}`} />
+                          <span className="nr-tl-line" />
+                        </div>
+
+                        <div className="nr-tl-body">
+                          <div className="nr-tl-head">
+                            <span className={`nr-pol-badge is-sm is-${item.polarity}`}>
+                              {polaritySymbol(item.polarity)} {item.polarityLabel}
+                            </span>
+                            {item.tier !== 'L3' && (
+                              <span className={`nr-tier-badge is-${item.tier}`}>{item.tier}</span>
+                            )}
+                            <h3 className="nr-tl-title">{item.title}</h3>
+                          </div>
+
+                          {/* 标的利好/利空胶囊 */}
+                          {orderedImpacts.length > 0 && (
+                            <div className="nr-impacts-row is-compact" onClick={(e) => e.stopPropagation()}>
+                              {orderedImpacts.map((imp) => {
+                                const isPinned = selectedTargets.includes(imp.code)
+                                return (
+                                  <span
+                                    key={imp.code}
+                                    className={`nr-impact-pill is-sm is-${imp.direction} ${isPinned ? 'is-pinned' : ''}`}
+                                    title={imp.reason}
+                                  >
+                                    <button
+                                      type="button"
+                                      className="nr-impact-btn"
+                                      onClick={() => focusSingleTarget(imp.code)}
+                                    >
+                                      <b>{imp.directionLabel}</b>
+                                      <span>{imp.name}</span>
+                                    </button>
+                                  </span>
+                                )
+                              })}
+                            </div>
+                          )}
+
+                          {item.content && item.content !== item.title && (
+                            <p className="nr-tl-snippet">{item.content}</p>
+                          )}
+
+                          <div className="nr-tl-meta" onClick={(e) => e.stopPropagation()}>
+                            <span className={`nr-valid-badge ${item.effectiveNow ? 'is-active' : 'is-expired'}`}>
+                              {item.effectiveNow ? item.validityBadge : '历史参考'}
+                            </span>
+                            <span>{item.source}</span>
+                            {item.corroboratedSources.length >= 2 && (
+                              <span className="nr-corr-inline">
+                                多源印证：{item.corroboratedSources.join(' / ')}
+                              </span>
+                            )}
+                            {item.hitsUserHolding && (
+                              <span className="nr-hold-inline">
+                                命中持仓：{item.matchedHoldingNames.join('、')}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              className="nr-link-btn"
+                              onClick={() => setActiveDetail(item)}
+                            >
+                              查看详情与理由
+                            </button>
+                            {safeLink && (
+                              <a
+                                href={safeLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="nr-ext-link"
+                              >
+                                原文 ↗
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+
+                {feed?.hasMoreTimeline && (
+                  <div className="nr-load-more-wrap">
+                    <button
+                      type="button"
+                      className="nr-btn"
+                      disabled={loadingMore}
+                      onClick={() => loadFeed({ appendOffset: timelineItems.length })}
+                    >
+                      {loadingMore
+                        ? '加载中…'
+                        : `加载更多（已显示 ${timelineItems.length} / ${feed.timelineTotal} 条）`}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="nr-empty-zone">
+                <strong>时间线暂无匹配记录</strong>
+                <span>试试切换日期范围、清除部分筛选条件，或点击「立即实时爬取」获取最新快讯。</span>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      <footer className="nr-disclaimer">{feed?.disclaimer}</footer>
+
+      {/* 新闻详情与逐标的影响拆解弹窗 */}
+      {activeDetail && (
+        <div
+          className="nr-modal-mask"
+          role="dialog"
+          aria-modal="true"
+          aria-label="资讯详情与利好利空解析"
+          onClick={() => setActiveDetail(null)}
+        >
+          <div className="nr-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="nr-modal-head">
+              <div className="nr-modal-badges">
+                <span className={`nr-pol-badge is-${activeDetail.polarity}`}>
+                  {polaritySymbol(activeDetail.polarity)} {activeDetail.polarityLabel}
+                </span>
+                <span className={`nr-tier-badge is-${activeDetail.tier}`}>{activeDetail.tierLabel}</span>
+                <span className={`nr-valid-badge ${activeDetail.effectiveNow ? 'is-active' : 'is-expired'}`}>
+                  {activeDetail.validityBadge}
+                </span>
+                <span className="nr-pill">综合权重 {activeDetail.importanceScore}</span>
+              </div>
+              <button
+                type="button"
+                className="nr-btn nr-btn-sm"
+                onClick={() => setActiveDetail(null)}
+              >
+                关闭
+              </button>
+            </div>
+
+            <h2 className="nr-modal-title">{activeDetail.title}</h2>
+            <div className="nr-modal-sub tabular-nums">
+              <span>发布时间：{activeDetail.publishedAt}</span>
+              <span>主来源：{activeDetail.source}</span>
+              <span>时效周期：{activeDetail.validityLabel}（有效至 {activeDetail.validUntil}）</span>
+              {activeDetail.corroboratedSources.length >= 2 && (
+                <span>多源印证：{activeDetail.corroboratedSources.join(' / ')}</span>
+              )}
+            </div>
+
+            {activeDetail.polarityReason && (
+              <div className="nr-modal-reason">
+                <strong>方向判定依据：</strong>
+                <span>{activeDetail.polarityReason}</span>
+              </div>
+            )}
+
+            {/* 逐标的利好/利空映射拆解 */}
+            <div className="nr-modal-section">
+              <h3 className="nr-modal-sec-title">
+                受影响标的与利好/利空传导解析（{activeDetail.impacts.length} 项）
+              </h3>
+              {activeDetail.impacts.length > 0 ? (
+                <div className="nr-modal-impacts">
+                  {activeDetail.impacts.map((imp) => (
+                    <div key={imp.code} className={`nr-modal-impact-row is-${imp.direction}`}>
+                      <div className="nr-modal-impact-left">
+                        <span className={`nr-pol-badge is-sm is-${imp.direction}`}>
+                          {polaritySymbol(imp.direction)} {imp.directionLabel}
+                        </span>
+                        <strong>{imp.name}</strong>
+                        <span className="nr-code-mono tabular-nums">{imp.code}</span>
+                        <span className="nr-sector-tag">{imp.sector}</span>
+                      </div>
+                      <p className="nr-modal-impact-reason">{imp.reason}</p>
+                      <div className="nr-modal-impact-actions">
+                        <button
+                          type="button"
+                          className="nr-btn nr-btn-xs"
+                          onClick={() => {
+                            focusSingleTarget(imp.code)
+                            setActiveDetail(null)
+                          }}
+                        >
+                          只看此标的资讯
+                        </button>
+                        <Link
+                          to={`/code-lookup?code=${imp.code}`}
+                          className="nr-btn nr-btn-xs nr-btn-teal"
+                          onClick={() => setActiveDetail(null)}
+                        >
+                          去代码查询体检 ↗
+                        </Link>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="nr-empty-inline">该条属综合/海外常态新闻，未触发单一核心 ETF 定向映射。</p>
+              )}
+            </div>
+
+            <div className="nr-modal-section">
+              <h3 className="nr-modal-sec-title">完整资讯正文</h3>
+              <div className="nr-modal-body">
+                {activeDetail.content.split('\n').map((para, i) =>
+                  para.trim() ? <p key={i}>{para}</p> : null,
+                )}
+              </div>
+            </div>
+
+            {safeHttpUrl(activeDetail.url) && (
+              <div className="nr-modal-foot">
+                <a
+                  href={safeHttpUrl(activeDetail.url)!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="nr-btn nr-btn-primary"
+                >
+                  打开媒体原文链接 ↗
+                </a>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

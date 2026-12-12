@@ -79,6 +79,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/strategy-backtest", "/api/strategy-backtest/**").authenticated()
                         // 「个人实盘持仓监控」：已登录用户可访问；公开 Demo 只读静态示例，写操作/导入/推送在 Controller 内拦截。
                         .requestMatchers("/api/portfolio", "/api/portfolio/**").authenticated()
+                        // 「实时资讯雷达」：已登录用户及公开 Demo 可浏览筛选；手动爬取写操作在 Controller 内拦截 Demo。
+                        .requestMatchers("/api/news-radar", "/api/news-radar/**").authenticated()
                         .requestMatchers("/api/subscription", "/api/subscription/**", "/api/channels", "/api/channels/**")
                                 .access(new WebExpressionAuthorizationManager(
                                         "isAuthenticated() and (hasAuthority('ACCOUNT_NORMAL') or hasRole('ADMIN'))"))

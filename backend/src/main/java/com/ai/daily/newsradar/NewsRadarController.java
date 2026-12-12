@@ -1,0 +1,106 @@
+package com.ai.daily.newsradar;
+
+import com.ai.daily.dto.Result;
+import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryRequest;
+import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.CatalogResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.CrawlResultResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.NewsRadarFeedResponse;
+import com.ai.daily.security.SecurityUtils;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * 「实时资讯雷达（/news-radar）」REST 控制器（ADR-026）。
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/news-radar")
+@RequiredArgsConstructor
+public class NewsRadarController {
+
+    private final NewsRadarService newsRadarService;
+
+    @GetMapping("/catalog")
+    public Result<CatalogResponse> catalog() {
+        try {
+            boolean demo = SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
+            Long userId = demo ? null : SecurityUtils.requireUserId();
+            return Result.ok(newsRadarService.catalog(userId, demo));
+        } catch (RuntimeException e) {
+            log.error("加载实时资讯目录失败", e);
+            return Result.error(500, "加载实时资讯目录失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/feed")
+    public Result<NewsRadarFeedResponse> feed(
+            @RequestParam(name = "date", required = false) String date,
+            @RequestParam(name = "range", defaultValue = "3d") String range,
+            @RequestParam(name = "targets", required = false) String targets,
+            @RequestParam(name = "onlyHoldings", defaultValue = "false") boolean onlyHoldings,
+            @RequestParam(name = "polarity", defaultValue = "ALL") String polarity,
+            @RequestParam(name = "tier", defaultValue = "ALL") String tier,
+            @RequestParam(name = "source", defaultValue = "ALL") String source,
+            @RequestParam(name = "effectiveOnly", defaultValue = "false") boolean effectiveOnly,
+            @RequestParam(name = "keyword", required = false) String keyword,
+            @RequestParam(name = "limit", defaultValue = "50") int limit,
+            @RequestParam(name = "offset", defaultValue = "0") int offset) {
+        try {
+            boolean demo = SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
+            Long userId = demo ? null : SecurityUtils.requireUserId();
+            List<String> targetList = parseTargets(targets);
+            return Result.ok(newsRadarService.queryFeed(
+                    userId, demo, date, range, targetList, onlyHoldings,
+                    polarity, tier, source, effectiveOnly, keyword, limit, offset));
+        } catch (RuntimeException e) {
+            log.error("查询实时资讯列表失败", e);
+            return Result.error(500, "查询实时资讯失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/crawl")
+    public Result<CrawlResultResponse> crawlNow(
+            @RequestParam(name = "targetCode", required = false) String targetCode,
+            @RequestParam(name = "deep", defaultValue = "false") boolean deep) {
+        if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
+            return Result.error(403, "公开 Demo 账户为只读演示，登录正式账户后可手动触发实时抓取。");
+        }
+        try {
+            return Result.ok(newsRadarService.crawlNow(targetCode, deep, true));
+        } catch (RuntimeException e) {
+            log.error("手动实时抓取失败", e);
+            return Result.error(500, "实时抓取失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/ai-summary")
+    public Result<AiSummaryResponse> aiSummary(@RequestBody(required = false) AiSummaryRequest request) {
+        try {
+            boolean demo = SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
+            Long userId = demo ? null : SecurityUtils.requireUserId();
+            return Result.ok(newsRadarService.summarizeFiltered(userId, demo, request));
+        } catch (RuntimeException e) {
+            log.error("生成实时资讯 AI 总结失败", e);
+            return Result.error(500, "生成 AI 总结失败：" + e.getMessage());
+        }
+    }
+
+    private static List<String> parseTargets(String raw) {
+        if (raw == null || raw.isBlank()) return List.of();
+        return Arrays.stream(raw.split("[,，\\s]+"))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .distinct()
+                .toList();
+    }
+}

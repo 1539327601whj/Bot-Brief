@@ -1,0 +1,471 @@
+package com.ai.daily.newsradar;
+
+import com.ai.daily.screener.MarketDataClient;
+import com.ai.daily.screener.MarketDataException;
+import com.ai.daily.screener.MarketPulseClient;
+import com.ai.daily.screener.MarketPulseRuleEngine.RawNews;
+import com.ai.daily.screener.ScreenerCache;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestTemplate;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 多源 7×24 实时财经新闻抓取客户端（ADR-026）。
+ *
+ * <p>并发/隔离抓取三大稳定低风控国内快讯源（各源独立冷却桶，绝不连累行情主链）：
+ * <ol>
+ *   <li><b>新浪财经 7×24</b>（综合 + A股 + 宏观 + 行业 + 国际）；</li>
+ *   <li><b>同花顺 7×24 快讯</b>（自带官方 {@code import} 标红与个股/板块标签）；</li>
+ *   <li><b>华尔街见闻 7×24</b>（A股频道 + 全球宏观频道，自带 {@code score} 重要度分级）。</li>
+ * </ol>
+ * 当用户主动针对某只 ETF 点击「定向深挖」时，按需温和复用 {@link MarketPulseClient#fetchEastMoneyNewsWithContent} 补充专项深度资讯。
+ */
+@Slf4j
+@Component
+public class NewsRadarCrawlerClient {
+
+    public static final String PROVIDER_THS_7X24 = "ths-7x24";
+    public static final String PROVIDER_WSCN_7X24 = "wscn-7x24";
+
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final DateTimeFormatter STANDARD_DT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final String UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+    private static final String SINA_HOST = "https://zhibo.sina.com.cn/api/zhibo/feed";
+    private static final String SINA_REFERER = "https://finance.sina.com.cn/7x24/";
+    private static final List<Integer> SINA_TAGS = List.of(0, 10, 9, 2, 102);
+
+    private static final String THS_HOST = "https://news.10jqka.com.cn/tapp/news/push/stock/";
+    private static final String THS_REFERER = "https://news.10jqka.com.cn/realtimenews.html";
+
+    private static final String WSCN_HOST = "https://api-one-wscn.awtmt.com/apiv1/content/lives";
+    private static final String WSCN_REFERER = "https://wallstreetcn.com/live/global";
+    private static final List<String> WSCN_CHANNELS = List.of("a-stock-channel", "global-channel");
+
+    private static final ObjectMapper MAPPER =
+            new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+    private final RestTemplate restTemplate;
+    private final ScreenerCache screenerCache;
+    private final MarketPulseClient marketPulseClient;
+
+    public NewsRadarCrawlerClient(
+            @Qualifier("marketRestTemplate") RestTemplate restTemplate,
+            ScreenerCache screenerCache,
+            MarketPulseClient marketPulseClient) {
+        this.restTemplate = restTemplate;
+        this.screenerCache = screenerCache;
+        this.marketPulseClient = marketPulseClient;
+    }
+
+    /** 原始爬取新闻条目（保留原媒体重要度标红与关联代码线索）。 */
+    public record RawCrawledNews(
+            String rawTitle,
+            String rawContent,
+            LocalDateTime publishedAt,
+            String source,
+            String url,
+            List<String> tags,
+            boolean sourceImportant,
+            List<String> stockCodeHints
+    ) {}
+
+    public record SourceFetchBatch(
+            String sourceName,
+            boolean healthy,
+            String note,
+            List<RawCrawledNews> items
+    ) {}
+
+    /**
+     * 执行一轮全源实时抓取。
+     *
+     * @param deepPages true=启动/手动抓取多翻 1~2 页铺满当日与昨日底库；false=定时轻量抓取最新 1 页。
+     */
+    public List<SourceFetchBatch> fetchAllSources(boolean deepPages) {
+        List<SourceFetchBatch> batches = new ArrayList<>(3);
+        batches.add(fetchSina(deepPages ? 2 : 1));
+        batches.add(fetchThs(deepPages ? 3 : 1));
+        batches.add(fetchWscn(deepPages ? 45 : 25));
+        return batches;
+    }
+
+    /** 按需定向补充检索某具体 ETF / 主题的东财专项深度资讯（遵守独立限流冷却）。 */
+    public SourceFetchBatch fetchTargetedEastMoney(String keyword, int limit) {
+        if (keyword == null || keyword.isBlank() || marketPulseClient == null) {
+            return new SourceFetchBatch(NewsRadarDTO.SOURCE_EASTMONEY, true, "未指定定向关键词", List.of());
+        }
+        try {
+            List<RawNews> raw = marketPulseClient.fetchEastMoneyNewsWithContent(keyword.trim(), Math.min(20, Math.max(4, limit)));
+            List<RawCrawledNews> out = new ArrayList<>(raw.size());
+            for (RawNews n : raw) {
+                out.add(new RawCrawledNews(
+                        n.rawTitle(),
+                        n.rawContent(),
+                        n.publishedAt(),
+                        n.source() == null || n.source().isBlank() ? NewsRadarDTO.SOURCE_EASTMONEY : n.source(),
+                        n.url(),
+                        n.tags() == null ? List.of(keyword.trim()) : n.tags(),
+                        false,
+                        List.of()));
+            }
+            return new SourceFetchBatch(
+                    NewsRadarDTO.SOURCE_EASTMONEY,
+                    true,
+                    out.isEmpty() ? "暂未检索到更多东财专项资讯（或冷却保护中）" : "定向补充 " + out.size() + " 条",
+                    out);
+        } catch (RuntimeException e) {
+            return new SourceFetchBatch(
+                    NewsRadarDTO.SOURCE_EASTMONEY,
+                    false,
+                    "东财定向检索异常：" + MarketDataClient.shortReason(e),
+                    List.of());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 1. 新浪财经 7×24
+    // ------------------------------------------------------------------
+
+    public SourceFetchBatch fetchSina(int pages) {
+        if (screenerCache.inCooldown(MarketPulseClient.PROVIDER_SINA_7X24)) {
+            return new SourceFetchBatch(NewsRadarDTO.SOURCE_SINA, false, "源冷却保护中", List.of());
+        }
+        Map<String, RawCrawledNews> dedup = new LinkedHashMap<>();
+        int pageCount = Math.max(1, Math.min(3, pages));
+        int ok = 0;
+        String lastErr = null;
+        for (int tagId : SINA_TAGS) {
+            int maxP = tagId == 0 ? pageCount : 1;
+            for (int page = 1; page <= maxP; page++) {
+                String url = SINA_HOST + "?page=" + page + "&page_size=28&zhibo_id=152&tag_id=" + tagId + "&dire=f&dpc=1";
+                try {
+                    String body = fetchUtf8(URI.create(url), SINA_REFERER);
+                    List<RawCrawledNews> parsed = parseSinaJson(body);
+                    ok++;
+                    for (RawCrawledNews item : parsed) {
+                        String key = item.url() != null ? item.url() : (item.publishedAt() + "|" + item.rawContent());
+                        dedup.putIfAbsent(key, item);
+                    }
+                } catch (MarketDataException.MarketDataRateLimitedException e) {
+                    screenerCache.enterCooldown(MarketPulseClient.PROVIDER_SINA_7X24);
+                    return new SourceFetchBatch(NewsRadarDTO.SOURCE_SINA, false, "触发限流冷却保护", List.copyOf(dedup.values()));
+                } catch (RuntimeException e) {
+                    lastErr = MarketDataClient.shortReason(e);
+                    log.debug("新浪 7x24 抓取跳过 tagId={} page={}: {}", tagId, page, lastErr);
+                }
+            }
+        }
+        boolean healthy = ok > 0;
+        String note = healthy ? ("正常（本次抓回 " + dedup.size() + " 条）") : ("暂不可达：" + (lastErr == null ? "网络异常" : lastErr));
+        return new SourceFetchBatch(NewsRadarDTO.SOURCE_SINA, healthy, note, List.copyOf(dedup.values()));
+    }
+
+    static List<RawCrawledNews> parseSinaJson(String jsonText) {
+        if (jsonText == null || jsonText.isBlank()) return List.of();
+        try {
+            JsonNode list = MAPPER.readTree(jsonText).path("result").path("data").path("feed").path("list");
+            if (!list.isArray()) return List.of();
+            List<RawCrawledNews> out = new ArrayList<>();
+            for (JsonNode item : list) {
+                String richText = item.path("rich_text").asText("").trim();
+                if (richText.isEmpty()) continue;
+                LocalDateTime pub = parseStandardTime(item.path("create_time").asText(""));
+                String docUrl = item.path("docurl").asText("").trim();
+                if (docUrl.isEmpty()) docUrl = item.path("wapurl").asText("").trim();
+                List<String> tags = new ArrayList<>();
+                boolean important = false;
+                JsonNode tagArr = item.path("tag");
+                if (tagArr.isArray()) {
+                    for (JsonNode t : tagArr) {
+                        String name = t.path("name").asText("").trim();
+                        if (!name.isEmpty()) {
+                            tags.add(name);
+                            if ("焦点".equals(name) || "宏观".equals(name)) {
+                                important = true;
+                            }
+                        }
+                    }
+                }
+                if (item.path("top_value").asInt(0) > 0) {
+                    important = true;
+                }
+                out.add(new RawCrawledNews(
+                        "",
+                        richText,
+                        pub,
+                        NewsRadarDTO.SOURCE_SINA,
+                        docUrl.isEmpty() ? null : docUrl,
+                        tags,
+                        important,
+                        List.of()));
+            }
+            return out;
+        } catch (Exception e) {
+            log.warn("解析新浪 7x24 JSON 失败：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 2. 同花顺 7×24 实时快讯
+    // ------------------------------------------------------------------
+
+    public SourceFetchBatch fetchThs(int pages) {
+        if (screenerCache.inCooldown(PROVIDER_THS_7X24)) {
+            return new SourceFetchBatch(NewsRadarDTO.SOURCE_THS, false, "源冷却保护中", List.of());
+        }
+        Map<String, RawCrawledNews> dedup = new LinkedHashMap<>();
+        int pageCount = Math.max(1, Math.min(4, pages));
+        int ok = 0;
+        String lastErr = null;
+        for (int page = 1; page <= pageCount; page++) {
+            String url = THS_HOST + "?page=" + page + "&tag=&track=website&pagesize=40";
+            try {
+                String body = fetchUtf8(URI.create(url), THS_REFERER);
+                List<RawCrawledNews> parsed = parseThsJson(body);
+                ok++;
+                for (RawCrawledNews item : parsed) {
+                    String key = item.url() != null ? item.url() : (item.publishedAt() + "|" + item.rawTitle());
+                    dedup.putIfAbsent(key, item);
+                }
+            } catch (MarketDataException.MarketDataRateLimitedException e) {
+                screenerCache.enterCooldown(PROVIDER_THS_7X24);
+                return new SourceFetchBatch(NewsRadarDTO.SOURCE_THS, false, "触发限流冷却保护", List.copyOf(dedup.values()));
+            } catch (RuntimeException e) {
+                lastErr = MarketDataClient.shortReason(e);
+                log.debug("同花顺 7x24 抓取跳过 page={}: {}", page, lastErr);
+            }
+        }
+        boolean healthy = ok > 0;
+        String note = healthy ? ("正常（本次抓回 " + dedup.size() + " 条）") : ("暂不可达：" + (lastErr == null ? "网络异常" : lastErr));
+        return new SourceFetchBatch(NewsRadarDTO.SOURCE_THS, healthy, note, List.copyOf(dedup.values()));
+    }
+
+    static List<RawCrawledNews> parseThsJson(String jsonText) {
+        if (jsonText == null || jsonText.isBlank()) return List.of();
+        try {
+            JsonNode list = MAPPER.readTree(jsonText).path("data").path("list");
+            if (!list.isArray()) return List.of();
+            List<RawCrawledNews> out = new ArrayList<>();
+            for (JsonNode item : list) {
+                String title = item.path("title").asText("").trim();
+                String digest = item.path("digest").asText("").trim();
+                if (digest.isEmpty()) digest = item.path("short").asText("").trim();
+                if (title.isEmpty() && digest.isEmpty()) continue;
+
+                LocalDateTime pub = parseEpochSeconds(item.path("ctime").asText(""));
+                if (pub == null) pub = parseEpochSeconds(item.path("rtime").asText(""));
+                String url = item.path("url").asText("").trim();
+
+                boolean important = false;
+                String impStr = item.path("import").asText("0").trim();
+                String colorStr = item.path("color").asText("1").trim();
+                if (!"0".equals(impStr) && !impStr.isEmpty()) important = true;
+                if ("2".equals(colorStr) || "3".equals(colorStr)) important = true;
+
+                List<String> tags = new ArrayList<>();
+                JsonNode tagsArr = item.path("tags");
+                if (tagsArr.isArray()) {
+                    for (JsonNode t : tagsArr) {
+                        String name = t.path("name").asText("").trim();
+                        if (!name.isEmpty()) tags.add(name);
+                    }
+                }
+                List<String> stockHints = new ArrayList<>();
+                JsonNode stockArr = item.path("stock");
+                if (stockArr.isArray()) {
+                    for (JsonNode s : stockArr) {
+                        String code = s.path("stockCode").asText("").trim();
+                        if (code.matches("\\d{6}")) stockHints.add(code);
+                    }
+                }
+
+                out.add(new RawCrawledNews(
+                        title,
+                        digest.isEmpty() ? title : digest,
+                        pub,
+                        NewsRadarDTO.SOURCE_THS,
+                        url.isEmpty() ? null : url,
+                        tags,
+                        important,
+                        stockHints));
+            }
+            return out;
+        } catch (Exception e) {
+            log.warn("解析同花顺 7x24 JSON 失败：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 3. 华尔街见闻 7×24
+    // ------------------------------------------------------------------
+
+    public SourceFetchBatch fetchWscn(int limitPerChannel) {
+        if (screenerCache.inCooldown(PROVIDER_WSCN_7X24)) {
+            return new SourceFetchBatch(NewsRadarDTO.SOURCE_WSCN, false, "源冷却保护中", List.of());
+        }
+        Map<String, RawCrawledNews> dedup = new LinkedHashMap<>();
+        int lim = Math.max(10, Math.min(60, limitPerChannel));
+        int ok = 0;
+        String lastErr = null;
+        for (String channel : WSCN_CHANNELS) {
+            String url = WSCN_HOST + "?channel=" + channel + "&limit=" + lim;
+            try {
+                String body = fetchUtf8(URI.create(url), WSCN_REFERER);
+                List<RawCrawledNews> parsed = parseWscnJson(body, channel);
+                ok++;
+                for (RawCrawledNews item : parsed) {
+                    String key = item.url() != null ? item.url() : (item.publishedAt() + "|" + item.rawContent());
+                    dedup.putIfAbsent(key, item);
+                }
+            } catch (MarketDataException.MarketDataRateLimitedException e) {
+                screenerCache.enterCooldown(PROVIDER_WSCN_7X24);
+                return new SourceFetchBatch(NewsRadarDTO.SOURCE_WSCN, false, "触发限流冷却保护", List.copyOf(dedup.values()));
+            } catch (RuntimeException e) {
+                lastErr = MarketDataClient.shortReason(e);
+                log.debug("华尔街见闻 7x24 抓取跳过 channel={}: {}", channel, lastErr);
+            }
+        }
+        boolean healthy = ok > 0;
+        String note = healthy ? ("正常（本次抓回 " + dedup.size() + " 条）") : ("暂不可达：" + (lastErr == null ? "网络异常" : lastErr));
+        return new SourceFetchBatch(NewsRadarDTO.SOURCE_WSCN, healthy, note, List.copyOf(dedup.values()));
+    }
+
+    static List<RawCrawledNews> parseWscnJson(String jsonText, String channel) {
+        if (jsonText == null || jsonText.isBlank()) return List.of();
+        try {
+            JsonNode items = MAPPER.readTree(jsonText).path("data").path("items");
+            if (!items.isArray()) return List.of();
+            List<RawCrawledNews> out = new ArrayList<>();
+            for (JsonNode item : items) {
+                String title = item.path("title").asText("").trim();
+                String content = item.path("content_text").asText("").trim();
+                if (content.isEmpty()) content = item.path("content").asText("").trim();
+                if (title.isEmpty() && content.isEmpty()) continue;
+
+                long epoch = item.path("display_time").asLong(0L);
+                LocalDateTime pub = epoch > 0 ? LocalDateTime.ofInstant(Instant.ofEpochSecond(epoch), SHANGHAI) : null;
+                int score = item.path("score").asInt(1);
+                boolean important = score >= 2;
+                long id = item.path("id").asLong(0L);
+                String url = id > 0 ? ("https://wallstreetcn.com/livenews/" + id) : null;
+
+                List<String> tags = new ArrayList<>();
+                if ("a-stock-channel".equals(channel)) tags.add("A股");
+                else if ("global-channel".equals(channel)) tags.add("全球宏观");
+                JsonNode tagArr = item.path("tags");
+                if (tagArr.isArray()) {
+                    for (JsonNode t : tagArr) {
+                        String name = t.path("name").asText("").trim();
+                        if (!name.isEmpty()) tags.add(name);
+                    }
+                }
+                List<String> stockHints = new ArrayList<>();
+                JsonNode symbolsArr = item.path("symbols");
+                if (symbolsArr.isArray()) {
+                    for (JsonNode s : symbolsArr) {
+                        String k = s.path("key").asText("").trim();
+                        String digits = k.replaceAll("\\D", "");
+                        if (digits.length() == 6) stockHints.add(digits);
+                    }
+                }
+
+                out.add(new RawCrawledNews(
+                        title,
+                        content.isEmpty() ? title : content,
+                        pub,
+                        NewsRadarDTO.SOURCE_WSCN,
+                        url,
+                        tags,
+                        important,
+                        stockHints));
+            }
+            return out;
+        } catch (Exception e) {
+            log.warn("解析华尔街见闻 7x24 JSON 失败：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 底层 HTTP 与时间解析工具
+    // ------------------------------------------------------------------
+
+    private String fetchUtf8(URI uri, String referer) {
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.set("Referer", referer);
+            headers.set("User-Agent", UA);
+            ResponseEntity<byte[]> resp = restTemplate.exchange(
+                    uri, HttpMethod.GET, new HttpEntity<>(headers), byte[].class);
+            byte[] raw = resp.getBody();
+            return raw == null ? "" : new String(raw, StandardCharsets.UTF_8);
+        } catch (RuntimeException e) {
+            if (isThrottled(e)) {
+                throw new MarketDataException.MarketDataRateLimitedException(
+                        "资讯源触发限流（" + MarketDataClient.shortReason(e) + "）", e);
+            }
+            throw e;
+        }
+    }
+
+    private static boolean isThrottled(Throwable err) {
+        Throwable cur = err;
+        for (int depth = 0; cur != null && depth < 6; depth++, cur = cur.getCause()) {
+            if (cur instanceof org.springframework.web.client.HttpStatusCodeException hse) {
+                int code = hse.getStatusCode().value();
+                if (code == 429 || code == 403 || code == 418) return true;
+            }
+            String msg = cur.getMessage();
+            if (msg != null && (msg.contains("429") || msg.contains("Too Many Requests") || msg.contains("rate limit"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static LocalDateTime parseStandardTime(String s) {
+        if (s == null || s.isBlank()) return null;
+        String t = s.trim();
+        try {
+            if (t.length() == 19) return LocalDateTime.parse(t, STANDARD_DT);
+            if (t.length() == 16) return LocalDateTime.parse(t + ":00", STANDARD_DT);
+        } catch (RuntimeException ignored) {}
+        return null;
+    }
+
+    private static LocalDateTime parseEpochSeconds(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            long sec = Long.parseLong(raw.trim());
+            if (sec > 1_000_000_000_000L) sec = sec / 1000L;
+            if (sec <= 0) return null;
+            return LocalDateTime.ofInstant(Instant.ofEpochSecond(sec), SHANGHAI);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+}

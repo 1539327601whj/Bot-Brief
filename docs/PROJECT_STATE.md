@@ -8,6 +8,12 @@
 
 ## 已完成
 
+- 2026-12-12：完成侧边栏独立「实时资讯雷达（`/news-radar`）」全栈落地（ADR-026）：
+  - **多源 7×24 实时抓取与持久化库**：新增 `V20__realtime_news_radar.sql`（同步 `init.sql`）与启动幂等补表 `NewsRadarSchemaRepair` / `NewsRadarSchemaRepairRunner`，建表 `market_news_item`（30 天滚动留存）；新增 `com.ai.daily.newsradar` 包（`NewsRadarDTO`、`NewsRadarCrawlerClient`、`NewsRadarRuleEngine`、`NewsRadarRepository`、`NewsRadarService`、`NewsRadarController`），隔离接入新浪财经 7×24、同花顺 7×24 快讯、华尔街见闻 7×24 三大低风控实时源（`MarketProviders` 增设 `ths-7x24` / `wscn-7x24` 独立冷却桶），支持定时每 3 分钟自动抓取、跨源 3-gram 去重与多源印证提权，以及单选 ETF 时的按需定向深挖。
+  - **逐标的利好/利空映射、有效时效模型与上下双区检索**：内置 30 只核心 ETF 映射字典（含姐妹 ETF 别名兼容与用户实盘持仓联动）及跨资产专项传导规则（美联储鹰鸽/避险黄金/国产替代/猪周期/医药集采/宽基政策），支持按指定某一天或时间区间 + 单选/多选 ETF（如仅看沪深 300ETF）+ 仅看持仓 + 利好/利空 + 重要度 + 来源 + 关键词精准过滤；自动区分政策 7 天 / 宏观 3 天 / 数据 48h / 热点 24h / 盘面 12h 有效时长，上区呈现「最重要且目前有效」核心精选，下区呈现「由近及远」完整时间线，并提供一键 DeepSeek「AI 聚焦总结」（带合规拦截与规则降级）。
+  - **前端侧边栏工作台**：在 `App.tsx`「投研与行情」分组中于「我的持仓」与「策略回测」之间新增 `/news-radar`（「实时资讯」）入口与 `IconNewsRadar`；新增 `frontend/src/api/newsRadar.ts`、`NewsRadarPage.tsx` 与 `NewsRadarPage.css`（100% 复用 `index.css` 语义 Token，0 硬编码色值），含 60s 自动无感刷新、动态多空比例条、受影响最热 ETF 热度榜及逐标的传导理由详情弹窗。
+  - **验证**：新增 `NewsRadarRuleEngineTest`、`NewsRadarCrawlerClientTest`、`NewsRadarSchemaRepairTest` 并扩展 `SecurityConfigTest`；前端 `npm run test`、`npm run build`、CSS 硬编码色值与合规禁止词扫描全绿。
+
 - 2026-12-12：完成个人持仓「每日三时段（盘前/午间/盘后）新闻政策研判与未持有优质 ETF 推荐」（ADR-025）：
   - **三时段归档表与启动自动补建**：新增 `V19__portfolio_briefing_reports.sql`（同步 `init.sql`）并扩展 `PortfolioSchemaRepair` / `PortfolioSchemaRepairRunner` 幂等补建 `user_portfolio_briefing`，按 `(user_id, trade_date, session_type)` 归档盘前（`PRE_MARKET`）、午间（`MIDDAY`）、盘后（`POST_MARKET`）研判与近 21 期历史回看。
   - **新闻政策/外盘映射与未持有 ETF 精选引擎**：新增 `PortfolioBriefingDTO`、`PortfolioBriefingEngine`、`PortfolioBriefingRepository` 与 `PortfolioBriefingService`；复用新浪 7×24 L1/L2/L3 快讯与全球隔夜外盘自动映射至 15+ 行业持仓，判定逐只利好/利空/多空/中性并分别产出短线（1–2 周）与长线（6–24 个月）策略对照；基于本地 47 只核心 ETF 池 + 单次腾讯批量行情（排除已持有及溢价 ≥1.5% 标的）筛选「长线低估互补」与「短线催化观察」推荐 ETF，并由 DeepSeek 生成综合总结（异常自动降级纯规则版）。
