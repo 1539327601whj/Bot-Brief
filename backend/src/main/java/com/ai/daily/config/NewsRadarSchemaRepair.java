@@ -8,13 +8,14 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 「实时资讯雷达（/news-radar）」表结构启动幂等补建定义（与 {@code V20__realtime_news_radar.sql} 对齐）。
+ * 「实时资讯雷达（/news-radar）」表结构与增量列启动幂等补建定义（与 {@code V20} / {@code V21} 对齐）。
  */
 public final class NewsRadarSchemaRepair {
 
     public static final String TABLE_NEWS_ITEM = "market_news_item";
 
     static final Map<String, String> CREATE_SQL = new LinkedHashMap<>();
+    static final Map<String, String> EXTRA_COLUMN_SQL = new LinkedHashMap<>();
 
     static {
         CREATE_SQL.put(TABLE_NEWS_ITEM, """
@@ -43,6 +44,12 @@ public final class NewsRadarSchemaRepair {
                     impacts_json MEDIUMTEXT NOT NULL COMMENT 'JSON数组：每条具体利好/利空对象（代码、名称、板块、方向、理由）',
                     target_codes VARCHAR(500) DEFAULT NULL COMMENT '逗号包裹的关联代码串（如 ,510300,512000,）',
                     raw_tags VARCHAR(255) DEFAULT NULL COMMENT '原始媒体标签',
+                    ai_refined TINYINT NOT NULL DEFAULT 0 COMMENT '是否已完成 DeepSeek 语义精标',
+                    ai_note VARCHAR(500) DEFAULT NULL COMMENT 'DeepSeek 一句话传导逻辑精解',
+                    stock_codes VARCHAR(400) DEFAULT NULL COMMENT '逗号包裹的关联 A 股个股 6 位代码串',
+                    lead_etf_code VARCHAR(16) DEFAULT NULL COMMENT '头号受影响代表 ETF 代码（用于 T+N 兑现回测）',
+                    t1_return_pct DECIMAL(10, 4) DEFAULT NULL COMMENT '头号 ETF 发布后 T+1 交易日涨跌幅%',
+                    t3_return_pct DECIMAL(10, 4) DEFAULT NULL COMMENT '头号 ETF 发布后 T+3 交易日累计涨跌幅%',
                     UNIQUE KEY uk_market_news_fingerprint (fingerprint),
                     INDEX idx_market_news_pub_date_time (publish_date, published_at DESC),
                     INDEX idx_market_news_pub_time (published_at DESC),
@@ -50,6 +57,19 @@ public final class NewsRadarSchemaRepair {
                     INDEX idx_market_news_polarity_date (polarity, publish_date)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='多源实时财经新闻与利好利空标的映射库'
                 """);
+
+        EXTRA_COLUMN_SQL.put("ai_refined",
+                "ALTER TABLE market_news_item ADD COLUMN ai_refined TINYINT NOT NULL DEFAULT 0 COMMENT '是否已完成 DeepSeek 语义精标'");
+        EXTRA_COLUMN_SQL.put("ai_note",
+                "ALTER TABLE market_news_item ADD COLUMN ai_note VARCHAR(500) DEFAULT NULL COMMENT 'DeepSeek 一句话传导逻辑精解'");
+        EXTRA_COLUMN_SQL.put("stock_codes",
+                "ALTER TABLE market_news_item ADD COLUMN stock_codes VARCHAR(400) DEFAULT NULL COMMENT '逗号包裹的关联 A 股个股 6 位代码串'");
+        EXTRA_COLUMN_SQL.put("lead_etf_code",
+                "ALTER TABLE market_news_item ADD COLUMN lead_etf_code VARCHAR(16) DEFAULT NULL COMMENT '头号受影响代表 ETF 代码'");
+        EXTRA_COLUMN_SQL.put("t1_return_pct",
+                "ALTER TABLE market_news_item ADD COLUMN t1_return_pct DECIMAL(10, 4) DEFAULT NULL COMMENT 'T+1交易日涨跌幅%'");
+        EXTRA_COLUMN_SQL.put("t3_return_pct",
+                "ALTER TABLE market_news_item ADD COLUMN t3_return_pct DECIMAL(10, 4) DEFAULT NULL COMMENT 'T+3交易日累计涨跌幅%'");
     }
 
     private NewsRadarSchemaRepair() {}
@@ -73,6 +93,25 @@ public final class NewsRadarSchemaRepair {
         String sql = CREATE_SQL.get(table);
         if (sql == null) {
             throw new IllegalArgumentException("未知实时资讯雷达表: " + table);
+        }
+        return sql;
+    }
+
+    public static List<String> missingColumns(Iterable<String> existingColumns) {
+        Set<String> present = SubscriptionSchemaRepair.normalizeNames(existingColumns);
+        List<String> missing = new ArrayList<>();
+        for (String col : EXTRA_COLUMN_SQL.keySet()) {
+            if (!present.contains(col.toLowerCase(Locale.ROOT))) {
+                missing.add(col);
+            }
+        }
+        return missing;
+    }
+
+    public static String addColumnSql(String column) {
+        String sql = EXTRA_COLUMN_SQL.get(column);
+        if (sql == null) {
+            throw new IllegalArgumentException("未知增量列: " + column);
         }
         return sql;
     }

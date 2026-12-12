@@ -1,10 +1,14 @@
 package com.ai.daily.portfolio;
 
+import com.ai.daily.screener.ChinaTradingCalendar;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+
+import java.time.LocalDate;
+import java.time.ZoneId;
 
 /**
  * 个人持仓每日三时段研判与风控巡检调度器（ADR-024 / ADR-025）：
@@ -51,8 +55,15 @@ public class PortfolioMonitorScheduler {
         runIntradayCheck("尾盘前");
     }
 
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+
     private void runSession(String sessionType, String label) {
         if (!enabled) return;
+        LocalDate today = LocalDate.now(SHANGHAI);
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            log.info("个人持仓{}研判跳过：{}（{}）", label, today, ChinaTradingCalendar.nonTradingReason(today));
+            return;
+        }
         try {
             int count = briefingService.runScheduledSession(sessionType);
             if (count > 0) {
@@ -65,6 +76,11 @@ public class PortfolioMonitorScheduler {
 
     private void runIntradayCheck(String label) {
         if (!enabled) return;
+        LocalDate today = LocalDate.now(SHANGHAI);
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            log.debug("{}个人持仓风控巡检跳过：{}（{}）", label, today, ChinaTradingCalendar.nonTradingReason(today));
+            return;
+        }
         try {
             int count = portfolioService.dispatchIntradayHighRiskAlerts();
             if (count > 0) {

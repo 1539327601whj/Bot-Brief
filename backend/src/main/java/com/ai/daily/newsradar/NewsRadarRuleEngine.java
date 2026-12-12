@@ -7,6 +7,7 @@ import com.ai.daily.newsradar.NewsRadarDTO.NewsItemView;
 import com.ai.daily.newsradar.NewsRadarDTO.TargetCatalogItem;
 import com.ai.daily.newsradar.NewsRadarDTO.TargetHeatItem;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -45,6 +46,7 @@ public final class NewsRadarRuleEngine {
     private static final Pattern HTML_TAG = Pattern.compile("<[^>]*>");
     private static final Pattern MULTI_SPACE = Pattern.compile("[ \\t\\x0B\\f\\r]+");
     private static final Pattern MULTI_NL = Pattern.compile("\\n{3,}");
+    private static final Pattern STOCK_CODE_6 = Pattern.compile("(?<!\\d)((?:00|30|60|68|83|87|92)\\d{4})(?!\\d)");
 
     /** 严禁在 AI 聚焦总结出现的违规承诺词汇。 */
     public static final List<String> BANNED_ADVICE_WORDS = List.of(
@@ -84,8 +86,29 @@ public final class NewsRadarRuleEngine {
             String validityLabel,
             List<ImpactTarget> impacts,
             String targetCodesCsv,
-            List<String> rawTags
-    ) {}
+            List<String> rawTags,
+            boolean aiRefined,
+            String aiNote,
+            List<String> stockCodes,
+            String leadEtfCode,
+            BigDecimal t1ReturnPct,
+            BigDecimal t3ReturnPct
+    ) {
+        public AnalyzedNews(
+                String fingerprint, String title, String content, String source,
+                List<String> corroboratedSources, String url, LocalDateTime publishedAt,
+                LocalDate publishDate, String tier, String tierLabel, int importanceScore,
+                boolean sourceImportant, String polarity, String polarityLabel, String polarityReason,
+                int validityHours, LocalDateTime validUntil, String validityLabel,
+                List<ImpactTarget> impacts, String targetCodesCsv, List<String> rawTags) {
+            this(fingerprint, title, content, source, corroboratedSources, url, publishedAt,
+                    publishDate, tier, tierLabel, importanceScore, sourceImportant, polarity,
+                    polarityLabel, polarityReason, validityHours, validUntil, validityLabel,
+                    impacts, targetCodesCsv, rawTags, false, null, List.of(),
+                    (impacts != null && !impacts.isEmpty()) ? impacts.get(0).code() : null,
+                    null, null);
+        }
+    }
 
     public static final List<TargetSpec> TARGET_CATALOG = List.of(
             // —— 核心宽基 ——
@@ -522,6 +545,9 @@ public final class NewsRadarRuleEngine {
             }
         }
 
+        List<String> extractedStocks = extractStockCodes(combined, stockCodeHints);
+        String leadEtf = impacts.isEmpty() ? null : impacts.get(0).code();
+
         return new AnalyzedNews(
                 fingerprint,
                 truncate(title, 310),
@@ -543,7 +569,13 @@ public final class NewsRadarRuleEngine {
                 validity.label(),
                 impacts,
                 codesCsv.toString(),
-                cleanTags);
+                cleanTags,
+                false,
+                null,
+                extractedStocks,
+                leadEtf,
+                null,
+                null);
     }
 
     /** 将数据库/分析实体转成前端展示视图，动态计算「目前是否有效」「剩余生效时间」与「是否命中用户持仓」。 */
@@ -603,7 +635,13 @@ public final class NewsRadarRuleEngine {
                 news.impacts(),
                 news.rawTags(),
                 !matchedHoldingNames.isEmpty(),
-                matchedHoldingNames);
+                matchedHoldingNames,
+                news.aiRefined(),
+                news.aiNote(),
+                news.stockCodes() == null ? List.of() : news.stockCodes(),
+                news.leadEtfCode(),
+                news.t1ReturnPct(),
+                news.t3ReturnPct());
     }
 
     /** 判断某条新闻是否命中用户选择的标的筛选（精准单选/多选过滤）。 */
@@ -616,6 +654,13 @@ public final class NewsRadarRuleEngine {
             for (ImpactTarget it : item.impacts()) {
                 if (selectedCanonicalCodes.contains(it.code())) {
                     return true;
+                }
+            }
+            if (item.stockCodes() != null) {
+                for (String sc : item.stockCodes()) {
+                    if (selectedCanonicalCodes.contains(sc)) {
+                        return true;
+                    }
                 }
             }
         }
@@ -1087,6 +1132,24 @@ public final class NewsRadarRuleEngine {
             out.add(s.substring(i, i + 3));
         }
         return out;
+    }
+
+    private static List<String> extractStockCodes(String text, List<String> hints) {
+        Set<String> out = new LinkedHashSet<>();
+        if (hints != null) {
+            for (String h : hints) {
+                if (h != null && h.trim().matches("\\d{6}")) {
+                    out.add(h.trim());
+                }
+            }
+        }
+        if (text != null && !text.isBlank()) {
+            Matcher m = STOCK_CODE_6.matcher(text);
+            while (m.find() && out.size() < 10) {
+                out.add(m.group(1));
+            }
+        }
+        return List.copyOf(out);
     }
 
     private static List<String> sanitizeTags(List<String> raw) {

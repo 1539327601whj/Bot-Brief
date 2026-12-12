@@ -10,13 +10,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
 import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -24,7 +24,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 实时财经新闻与利好/利空标的映射库持久化仓储（{@code market_news_item}）。
+ * 实时财经新闻与利好/利空标的映射库持久化仓储（{@code market_news_item}，V20/V21）。
  */
 @Slf4j
 @Repository
@@ -34,6 +34,13 @@ public class NewsRadarRepository {
     private static final ObjectMapper MAPPER =
             new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
+    private static final String SELECT_COLS =
+            "id, fingerprint, title, content, source, corroborated_sources, url, "
+                    + "published_at, publish_date, crawled_at, tier, tier_label, importance_score, "
+                    + "source_important, polarity, polarity_label, polarity_reason, "
+                    + "validity_hours, valid_until, validity_label, impacts_json, target_codes, raw_tags, "
+                    + "ai_refined, ai_note, stock_codes, lead_etf_code, t1_return_pct, t3_return_pct ";
+
     private final JdbcTemplate jdbcTemplate;
 
     public record StoredNewsRow(
@@ -42,21 +49,20 @@ public class NewsRadarRepository {
             LocalDateTime crawledAt
     ) {}
 
-    public record UpsertSummary(int inserted, int updated) {}
+    public record UpsertSummary(int inserted, int updated, List<String> newlyInsertedFingerprints) {}
 
-    /**
-     * 批量幂等写入或合并多源印证（同一 fingerprint 已存在时合并 corroborated_sources 与更高重要度）。
-     */
     public UpsertSummary upsertAll(List<AnalyzedNews> items) {
-        if (items == null || items.isEmpty()) return new UpsertSummary(0, 0);
+        if (items == null || items.isEmpty()) return new UpsertSummary(0, 0, List.of());
         int inserted = 0;
         int updated = 0;
+        List<String> newFps = new java.util.ArrayList<>();
         for (AnalyzedNews item : items) {
             try {
                 Optional<StoredNewsRow> existingOpt = findByFingerprint(item.fingerprint());
                 if (existingOpt.isEmpty()) {
                     insertOne(item);
                     inserted++;
+                    newFps.add(item.fingerprint());
                 } else {
                     StoredNewsRow existing = existingOpt.get();
                     if (mergeAndUpdateIfImproved(existing, item)) {
@@ -67,29 +73,27 @@ public class NewsRadarRepository {
                 log.debug("写入实时新闻跳过 fp={}: {}", item.fingerprint(), e.getMessage());
             }
         }
-        return new UpsertSummary(inserted, updated);
+        return new UpsertSummary(inserted, updated, newFps);
     }
 
-    private Optional<StoredNewsRow> findByFingerprint(String fingerprint) {
+    public Optional<StoredNewsRow> findByFingerprint(String fingerprint) {
         List<StoredNewsRow> rows = jdbcTemplate.query(
-                "SELECT id, fingerprint, title, content, source, corroborated_sources, url, "
-                        + "published_at, publish_date, crawled_at, tier, tier_label, importance_score, "
-                        + "source_important, polarity, polarity_label, polarity_reason, "
-                        + "validity_hours, valid_until, validity_label, impacts_json, target_codes, raw_tags "
-                        + "FROM market_news_item WHERE fingerprint = ?",
+                "SELECT " + SELECT_COLS + "FROM market_news_item WHERE fingerprint = ?",
                 (rs, i) -> mapRow(rs),
                 fingerprint);
         return rows.stream().findFirst();
     }
 
     private void insertOne(AnalyzedNews n) {
+        String stockCsv = formatCodeCsv(n.stockCodes());
         jdbcTemplate.update("""
                 INSERT INTO market_news_item
                     (fingerprint, title, content, source, corroborated_sources, url,
                      published_at, publish_date, tier, tier_label, importance_score,
                      source_important, polarity, polarity_label, polarity_reason,
-                     validity_hours, valid_until, validity_label, impacts_json, target_codes, raw_tags)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     validity_hours, valid_until, validity_label, impacts_json, target_codes, raw_tags,
+                     ai_refined, ai_note, stock_codes, lead_etf_code, t1_return_pct, t3_return_pct)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP
                 """,
                 n.fingerprint(),
@@ -112,7 +116,13 @@ public class NewsRadarRepository {
                 n.validityLabel(),
                 writeJson(n.impacts()),
                 n.targetCodesCsv(),
-                String.join(",", n.rawTags()));
+                String.join(",", n.rawTags()),
+                n.aiRefined() ? 1 : 0,
+                n.aiNote(),
+                stockCsv,
+                n.leadEtfCode(),
+                n.t1ReturnPct(),
+                n.t3ReturnPct());
     }
 
     private boolean mergeAndUpdateIfImproved(StoredNewsRow existingRow, AnalyzedNews incoming) {
@@ -120,12 +130,16 @@ public class NewsRadarRepository {
         Set<String> mergedSources = new LinkedHashSet<>(ex.corroboratedSources());
         mergedSources.addAll(incoming.corroboratedSources());
 
+        Set<String> mergedStocks = new LinkedHashSet<>(ex.stockCodes() == null ? List.of() : ex.stockCodes());
+        if (incoming.stockCodes() != null) mergedStocks.addAll(incoming.stockCodes());
+
         boolean sourceAdded = mergedSources.size() > ex.corroboratedSources().size();
+        boolean stockAdded = mergedStocks.size() > (ex.stockCodes() == null ? 0 : ex.stockCodes().size());
         boolean betterContent = incoming.content() != null && incoming.content().length() > ex.content().length() + 15;
         boolean betterUrl = (ex.url() == null || ex.url().isBlank()) && incoming.url() != null && !incoming.url().isBlank();
         boolean upgradedImportant = !ex.sourceImportant() && incoming.sourceImportant();
 
-        if (!sourceAdded && !betterContent && !betterUrl && !upgradedImportant) {
+        if (!sourceAdded && !stockAdded && !betterContent && !betterUrl && !upgradedImportant) {
             return false;
         }
         int newScore = Math.min(100, Math.max(ex.importanceScore(), incoming.importanceScore()) + (sourceAdded ? 8 : 0));
@@ -140,6 +154,7 @@ public class NewsRadarRepository {
                        url = ?,
                        importance_score = ?,
                        source_important = ?,
+                       stock_codes = ?,
                        updated_at = CURRENT_TIMESTAMP
                  WHERE id = ?
                 """,
@@ -148,20 +163,16 @@ public class NewsRadarRepository {
                 newUrl,
                 newScore,
                 newImp ? 1 : 0,
+                formatCodeCsv(List.copyOf(mergedStocks)),
                 existingRow.id());
         return true;
     }
 
-    /** 按日期或起止日期查询新闻（严格按 published_at DESC 由近及远）。 */
     public List<StoredNewsRow> queryByDateWindow(LocalDate exactDate, LocalDate fromDate, int maxRows) {
         int lim = Math.max(20, Math.min(1500, maxRows));
         if (exactDate != null) {
             return jdbcTemplate.query(
-                    "SELECT id, fingerprint, title, content, source, corroborated_sources, url, "
-                            + "published_at, publish_date, crawled_at, tier, tier_label, importance_score, "
-                            + "source_important, polarity, polarity_label, polarity_reason, "
-                            + "validity_hours, valid_until, validity_label, impacts_json, target_codes, raw_tags "
-                            + "FROM market_news_item WHERE publish_date = ? "
+                    "SELECT " + SELECT_COLS + "FROM market_news_item WHERE publish_date = ? "
                             + "ORDER BY published_at DESC, id DESC LIMIT ?",
                     (rs, i) -> mapRow(rs),
                     Date.valueOf(exactDate),
@@ -169,28 +180,135 @@ public class NewsRadarRepository {
         }
         if (fromDate != null) {
             return jdbcTemplate.query(
-                    "SELECT id, fingerprint, title, content, source, corroborated_sources, url, "
-                            + "published_at, publish_date, crawled_at, tier, tier_label, importance_score, "
-                            + "source_important, polarity, polarity_label, polarity_reason, "
-                            + "validity_hours, valid_until, validity_label, impacts_json, target_codes, raw_tags "
-                            + "FROM market_news_item WHERE publish_date >= ? "
+                    "SELECT " + SELECT_COLS + "FROM market_news_item WHERE publish_date >= ? "
                             + "ORDER BY published_at DESC, id DESC LIMIT ?",
                     (rs, i) -> mapRow(rs),
                     Date.valueOf(fromDate),
                     lim);
         }
         return jdbcTemplate.query(
-                "SELECT id, fingerprint, title, content, source, corroborated_sources, url, "
-                        + "published_at, publish_date, crawled_at, tier, tier_label, importance_score, "
-                        + "source_important, polarity, polarity_label, polarity_reason, "
-                        + "validity_hours, valid_until, validity_label, impacts_json, target_codes, raw_tags "
-                        + "FROM market_news_item "
+                "SELECT " + SELECT_COLS + "FROM market_news_item "
                         + "ORDER BY published_at DESC, id DESC LIMIT ?",
                 (rs, i) -> mapRow(rs),
                 lim);
     }
 
-    /** 查询最近已入库的可用日期列表（用于日期快选）。 */
+    /** 按精确起始时间拉取（供盘前/午间/盘后持仓研判读取完整隔夜/半日多源新闻流）。 */
+    public List<StoredNewsRow> queryPublishedSince(LocalDateTime since, int maxRows) {
+        int lim = Math.max(10, Math.min(500, maxRows));
+        return jdbcTemplate.query(
+                "SELECT " + SELECT_COLS + "FROM market_news_item WHERE published_at >= ? "
+                        + "ORDER BY importance_score DESC, published_at DESC LIMIT ?",
+                (rs, i) -> mapRow(rs),
+                Timestamp.valueOf(since),
+                lim);
+    }
+
+    /** 零外呼按标的/个股代码拉取近 N 天关联新闻（供代码查询、AI 对话与低估精选横向排雷调用）。 */
+    public List<StoredNewsRow> queryRecentForCode(String canonicalCode, String rawCode, LocalDate fromDate, int limit) {
+        int lim = Math.max(1, Math.min(40, limit));
+        String cLike = canonicalCode != null && !canonicalCode.isBlank() ? ("%," + canonicalCode.trim() + ",%") : null;
+        String rLike = rawCode != null && !rawCode.isBlank() ? ("%," + rawCode.trim() + ",%") : null;
+        if (cLike == null && rLike == null) return List.of();
+        if (cLike != null && rLike != null && !cLike.equals(rLike)) {
+            return jdbcTemplate.query(
+                    "SELECT " + SELECT_COLS + "FROM market_news_item "
+                            + "WHERE publish_date >= ? AND (target_codes LIKE ? OR target_codes LIKE ? OR stock_codes LIKE ?) "
+                            + "ORDER BY importance_score DESC, published_at DESC LIMIT ?",
+                    (rs, i) -> mapRow(rs),
+                    Date.valueOf(fromDate), cLike, rLike, rLike, lim);
+        }
+        String pat = cLike != null ? cLike : rLike;
+        return jdbcTemplate.query(
+                "SELECT " + SELECT_COLS + "FROM market_news_item "
+                        + "WHERE publish_date >= ? AND (target_codes LIKE ? OR stock_codes LIKE ?) "
+                        + "ORDER BY importance_score DESC, published_at DESC LIMIT ?",
+                (rs, i) -> mapRow(rs),
+                Date.valueOf(fromDate), pat, pat, lim);
+    }
+
+    /** 查出尚未做过 DeepSeek 精标的高权重 L1 / 标红重磅新闻。 */
+    public List<StoredNewsRow> findUnrefinedHighPriority(LocalDateTime since, int limit) {
+        int lim = Math.max(1, Math.min(20, limit));
+        return jdbcTemplate.query(
+                "SELECT " + SELECT_COLS + "FROM market_news_item "
+                        + "WHERE ai_refined = 0 AND published_at >= ? "
+                        + "  AND (tier = 'L1' OR source_important = 1 OR importance_score >= 62) "
+                        + "ORDER BY importance_score DESC, published_at DESC LIMIT ?",
+                (rs, i) -> mapRow(rs),
+                Timestamp.valueOf(since),
+                lim);
+    }
+
+    /** 回写 DeepSeek 语义精标结果（更新方向、传导逻辑、有效时长与受影响 ETF 列表）。 */
+    public void applyAiRefinement(
+            Long id,
+            String polarity,
+            String polarityLabel,
+            String aiNote,
+            int validityHours,
+            LocalDateTime validUntil,
+            String validityLabel,
+            List<ImpactTarget> impacts,
+            int boostedScore) {
+        StringBuilder codesCsv = new StringBuilder();
+        if (impacts != null && !impacts.isEmpty()) {
+            codesCsv.append(",");
+            for (ImpactTarget it : impacts) codesCsv.append(it.code()).append(",");
+        }
+        String leadEtf = (impacts != null && !impacts.isEmpty()) ? impacts.get(0).code() : null;
+        jdbcTemplate.update("""
+                UPDATE market_news_item
+                   SET ai_refined = 1,
+                       ai_note = ?,
+                       polarity = ?,
+                       polarity_label = ?,
+                       validity_hours = ?,
+                       valid_until = ?,
+                       validity_label = ?,
+                       impacts_json = ?,
+                       target_codes = ?,
+                       lead_etf_code = COALESCE(?, lead_etf_code),
+                       importance_score = ?,
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?
+                """,
+                aiNote,
+                polarity,
+                polarityLabel,
+                validityHours,
+                Timestamp.valueOf(validUntil),
+                validityLabel,
+                writeJson(impacts),
+                codesCsv.toString(),
+                leadEtf,
+                Math.min(100, boostedScore),
+                id);
+    }
+
+    /** 查出需要回填 T+1 / T+3 事后真实涨跌幅的历史 L1/L2 新闻。 */
+    public List<StoredNewsRow> findUnsettledForTrackBackfill(LocalDate fromDate, LocalDate maxPublishDate, int limit) {
+        int lim = Math.max(1, Math.min(200, limit));
+        return jdbcTemplate.query(
+                "SELECT " + SELECT_COLS + "FROM market_news_item "
+                        + "WHERE lead_etf_code IS NOT NULL AND lead_etf_code <> '' "
+                        + "  AND tier IN ('L1','L2') "
+                        + "  AND publish_date >= ? AND publish_date <= ? "
+                        + "  AND (t1_return_pct IS NULL OR t3_return_pct IS NULL) "
+                        + "ORDER BY publish_date DESC LIMIT ?",
+                (rs, i) -> mapRow(rs),
+                Date.valueOf(fromDate),
+                Date.valueOf(maxPublishDate),
+                lim);
+    }
+
+    public void updateTrackReturns(Long id, BigDecimal t1ReturnPct, BigDecimal t3ReturnPct) {
+        jdbcTemplate.update(
+                "UPDATE market_news_item SET t1_return_pct = COALESCE(?, t1_return_pct), "
+                        + "t3_return_pct = COALESCE(?, t3_return_pct) WHERE id = ?",
+                t1ReturnPct, t3ReturnPct, id);
+    }
+
     public List<String> listAvailableDates(int limit) {
         return jdbcTemplate.queryForList(
                 "SELECT DISTINCT DATE_FORMAT(publish_date, '%Y-%m-%d') AS d "
@@ -209,7 +327,6 @@ public class NewsRadarRepository {
         return ts == null ? null : ts.toLocalDateTime();
     }
 
-    /** 清理超过保留天数的历史快讯，保持数据表轻量高速。 */
     public int deleteOlderThan(LocalDate cutoffDate) {
         return jdbcTemplate.update("DELETE FROM market_news_item WHERE publish_date < ?", Date.valueOf(cutoffDate));
     }
@@ -231,6 +348,7 @@ public class NewsRadarRepository {
         }
         List<ImpactTarget> impacts = parseImpacts(rs.getString("impacts_json"));
         List<String> rawTags = splitCsv(rs.getString("raw_tags"));
+        List<String> stockCodes = splitCsv(rs.getString("stock_codes"));
 
         AnalyzedNews news = new AnalyzedNews(
                 rs.getString("fingerprint"),
@@ -253,12 +371,27 @@ public class NewsRadarRepository {
                 rs.getString("validity_label"),
                 impacts,
                 rs.getString("target_codes"),
-                rawTags);
+                rawTags,
+                rs.getInt("ai_refined") == 1,
+                rs.getString("ai_note"),
+                stockCodes,
+                rs.getString("lead_etf_code"),
+                rs.getBigDecimal("t1_return_pct"),
+                rs.getBigDecimal("t3_return_pct"));
 
         return new StoredNewsRow(
                 rs.getLong("id"),
                 news,
                 crawledTs == null ? publishedAt : crawledTs.toLocalDateTime());
+    }
+
+    private static String formatCodeCsv(List<String> codes) {
+        if (codes == null || codes.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(",");
+        for (String c : codes) {
+            if (c != null && !c.isBlank()) sb.append(c.trim()).append(",");
+        }
+        return sb.length() <= 1 ? "" : sb.toString();
     }
 
     private static List<String> splitCsv(String raw) {

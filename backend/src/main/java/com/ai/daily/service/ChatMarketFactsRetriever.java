@@ -2,6 +2,8 @@ package com.ai.daily.service;
 
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
+import com.ai.daily.newsradar.NewsRadarRepository;
+import com.ai.daily.newsradar.NewsRadarRuleEngine;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
 import com.ai.daily.screener.IndexFundPool;
 import com.ai.daily.screener.PricePosition;
@@ -88,17 +90,29 @@ public class ChatMarketFactsRetriever {
     private final MarketValuationHistoryService valuationHistoryService;
     private final EtfPriceHistoryService etfPriceHistoryService;
     private final WarehouseRepository warehouseRepository;
+    @Nullable
+    private final NewsRadarRepository newsRadarRepository;
 
     @Autowired
     public ChatMarketFactsRetriever(
             @Nullable IndexFundPool indexFundPool,
             @Nullable MarketValuationHistoryService valuationHistoryService,
             @Nullable EtfPriceHistoryService etfPriceHistoryService,
-            @Nullable WarehouseRepository warehouseRepository) {
+            @Nullable WarehouseRepository warehouseRepository,
+            @Nullable NewsRadarRepository newsRadarRepository) {
         this.indexFundPool = indexFundPool;
         this.valuationHistoryService = valuationHistoryService;
         this.etfPriceHistoryService = etfPriceHistoryService;
         this.warehouseRepository = warehouseRepository;
+        this.newsRadarRepository = newsRadarRepository;
+    }
+
+    public ChatMarketFactsRetriever(
+            @Nullable IndexFundPool indexFundPool,
+            @Nullable MarketValuationHistoryService valuationHistoryService,
+            @Nullable EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable WarehouseRepository warehouseRepository) {
+        this(indexFundPool, valuationHistoryService, etfPriceHistoryService, warehouseRepository, null);
     }
 
     public record FactPassage(
@@ -118,7 +132,8 @@ public class ChatMarketFactsRetriever {
             LocalDate today = LocalDate.now(SHANGHAI);
             List<Target> targets = detectTargets(query);
             if (targets.isEmpty()) {
-                return List.of();
+                FactPassage generalNews = buildGeneralNewsRadarPassage(query, today);
+                return generalNews == null ? List.of() : List.of(generalNews);
             }
             List<FactPassage> out = new ArrayList<>();
             for (Target target : targets) {
@@ -286,6 +301,7 @@ public class ChatMarketFactsRetriever {
         } else {
             sb.append("价格与长期年化：本地日线暂未同步，可前往代码查询页实时拉取\n");
         }
+        appendRecentRadarNews(sb, etfCode, target.name(), today);
         sb.append("数据说明：以上均为本地数仓确定性计算事实，仅供参考核对，不构成投资建议。");
 
         return new FactPassage(
@@ -362,6 +378,7 @@ public class ChatMarketFactsRetriever {
                     .append("，归母净利同比=").append(fmtSignedPct(latestFin.netProfitYoy()))
                     .append("，ROE=").append(fmtPct(latestFin.roe())).append("\n");
         }
+        appendRecentRadarNews(sb, target.code(), target.name(), today);
         sb.append("数据说明：以上均为本地数仓确定性计算事实，仅供参考核对，不构成投资建议。");
 
         return new FactPassage(
@@ -406,6 +423,60 @@ public class ChatMarketFactsRetriever {
                 fromWarehouse.size()
         );
         return preferHistory ? fromHistory : fromWarehouse;
+    }
+
+    private void appendRecentRadarNews(StringBuilder sb, String rawCode, String name, LocalDate today) {
+        if (newsRadarRepository == null || rawCode == null) return;
+        try {
+            String canon = NewsRadarRuleEngine.canonicalTargetCode(rawCode, name);
+            List<NewsRadarRepository.StoredNewsRow> news =
+                    newsRadarRepository.queryRecentForCode(canon, rawCode, today.minusDays(7), 3);
+            if (news.isEmpty()) return;
+            sb.append("近 7 天多源实时资讯（新浪/同花顺/华尔街见闻入库）：\n");
+            for (NewsRadarRepository.StoredNewsRow row : news) {
+                NewsRadarRuleEngine.AnalyzedNews n = row.news();
+                sb.append("  - [").append(n.publishDate()).append(" · ").append(n.tierLabel())
+                        .append(" · ").append(n.polarityLabel()).append(n.aiRefined() ? " · AI精标" : "")
+                        .append("] ").append(n.title());
+                if (n.aiNote() != null && !n.aiNote().isBlank()) {
+                    sb.append("（").append(n.aiNote()).append("）");
+                }
+                sb.append("\n");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private FactPassage buildGeneralNewsRadarPassage(String query, LocalDate today) {
+        if (newsRadarRepository == null) return null;
+        if (!query.contains("新闻") && !query.contains("消息") && !query.contains("利好")
+                && !query.contains("利空") && !query.contains("政策") && !query.contains("资讯")) {
+            return null;
+        }
+        try {
+            List<NewsRadarRepository.StoredNewsRow> rows =
+                    newsRadarRepository.queryPublishedSince(today.minusDays(2).atStartOfDay(), 8);
+            if (rows.isEmpty()) return null;
+            StringBuilder sb = new StringBuilder("近 48 小时多源实时财经重磅资讯摘要（新浪/同花顺/华尔街见闻）：\n");
+            for (NewsRadarRepository.StoredNewsRow r : rows.stream().limit(6).toList()) {
+                NewsRadarRuleEngine.AnalyzedNews n = r.news();
+                sb.append("- [").append(n.publishedAt().toString().replace('T', ' '))
+                        .append(" · ").append(n.tierLabel()).append(" · ").append(n.polarityLabel())
+                        .append("] ").append(n.title());
+                if (n.aiNote() != null && !n.aiNote().isBlank()) {
+                    sb.append("｜精解：").append(n.aiNote());
+                }
+                sb.append("\n");
+            }
+            return new FactPassage(
+                    "NEWS_RADAR",
+                    "近 48 小时多源实时重磅财经资讯",
+                    today.toString(),
+                    today + " · 实时资讯雷达 · 多源重磅汇总",
+                    sb.toString());
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private MarketValuationHistory loadIndexValuation(IndexFundPool.Fund fund) {

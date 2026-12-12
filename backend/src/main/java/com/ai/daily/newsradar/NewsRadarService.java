@@ -2,6 +2,7 @@ package com.ai.daily.newsradar;
 
 import com.ai.daily.newsradar.NewsRadarCrawlerClient.RawCrawledNews;
 import com.ai.daily.newsradar.NewsRadarCrawlerClient.SourceFetchBatch;
+import com.ai.daily.newsradar.NewsRadarDTO.AiRefineResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryRequest;
 import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.CatalogResponse;
@@ -9,6 +10,7 @@ import com.ai.daily.newsradar.NewsRadarDTO.CrawlResultResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.CrawlSourceStatus;
 import com.ai.daily.newsradar.NewsRadarDTO.FeedStats;
 import com.ai.daily.newsradar.NewsRadarDTO.ImpactTarget;
+import com.ai.daily.newsradar.NewsRadarDTO.MacroCalendarResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.NewsItemView;
 import com.ai.daily.newsradar.NewsRadarDTO.NewsRadarFeedResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.TargetCatalogItem;
@@ -24,6 +26,7 @@ import com.ai.daily.service.AiClientService.AiMessage;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -40,6 +43,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 「实时资讯雷达」核心编排服务（ADR-026）。
@@ -65,6 +70,12 @@ public class NewsRadarService {
     private final NewsRadarRepository repository;
     private final PortfolioRepository portfolioRepository;
     private final AiClientService aiClientService;
+    @Nullable
+    private final NewsRadarAiRefiner aiRefiner;
+    @Nullable
+    private final NewsRadarBreakingAlertService breakingAlertService;
+    @Nullable
+    private final MacroCalendarService macroCalendarService;
     private final Clock clock;
     private final boolean schedulerEnabled;
     private final int aiTimeoutMs;
@@ -72,6 +83,11 @@ public class NewsRadarService {
     private final Object crawlLock = new Object();
     private volatile LocalDateTime lastCrawlTime;
     private final Map<String, CrawlSourceStatus> sourceStatusMap = new ConcurrentHashMap<>();
+    private final ExecutorService asyncPostWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "news-radar-post-worker");
+        t.setDaemon(true);
+        return t;
+    });
 
     @Autowired
     public NewsRadarService(
@@ -79,9 +95,13 @@ public class NewsRadarService {
             NewsRadarRepository repository,
             PortfolioRepository portfolioRepository,
             AiClientService aiClientService,
+            @Nullable NewsRadarAiRefiner aiRefiner,
+            @Nullable NewsRadarBreakingAlertService breakingAlertService,
+            @Nullable MacroCalendarService macroCalendarService,
             @Value("${news.radar.scheduler-enabled:true}") boolean schedulerEnabled,
             @Value("${news.radar.ai-timeout-ms:20000}") int aiTimeoutMs) {
         this(crawlerClient, repository, portfolioRepository, aiClientService,
+                aiRefiner, breakingAlertService, macroCalendarService,
                 Clock.system(SHANGHAI), schedulerEnabled, aiTimeoutMs);
     }
 
@@ -90,6 +110,9 @@ public class NewsRadarService {
             NewsRadarRepository repository,
             PortfolioRepository portfolioRepository,
             AiClientService aiClientService,
+            @Nullable NewsRadarAiRefiner aiRefiner,
+            @Nullable NewsRadarBreakingAlertService breakingAlertService,
+            @Nullable MacroCalendarService macroCalendarService,
             Clock clock,
             boolean schedulerEnabled,
             int aiTimeoutMs) {
@@ -97,6 +120,9 @@ public class NewsRadarService {
         this.repository = repository;
         this.portfolioRepository = portfolioRepository;
         this.aiClientService = aiClientService;
+        this.aiRefiner = aiRefiner;
+        this.breakingAlertService = breakingAlertService;
+        this.macroCalendarService = macroCalendarService;
         this.clock = clock;
         this.schedulerEnabled = schedulerEnabled;
         this.aiTimeoutMs = Math.max(4000, aiTimeoutMs);
@@ -185,6 +211,24 @@ public class NewsRadarService {
             UpsertSummary summary = repository.upsertAll(analyzed);
             lastCrawlTime = now;
 
+            // 异步非阻塞后处理：L1/标红重磅 DeepSeek 语义精标 + 持仓 L1 重磅突发直推（不阻塞主爬虫返回）
+            if (summary.inserted() > 0 || summary.updated() > 0) {
+                final LocalDateTime snapNow = now;
+                asyncPostWorker.submit(() -> {
+                    try {
+                        if (aiRefiner != null && aiRefiner.remainingQuota() > 0) {
+                            aiRefiner.refinePendingBatch(4);
+                        }
+                        if (breakingAlertService != null) {
+                            List<StoredNewsRow> recent = repository.queryPublishedSince(snapNow.minusHours(2), 30);
+                            breakingAlertService.inspectAndDispatch(recent, snapNow);
+                        }
+                    } catch (Exception e) {
+                        log.debug("实时资讯异步精标/突发推送跳过：{}", e.getMessage());
+                    }
+                });
+            }
+
             String msg = focusLabel != null
                     ? String.format("已完成全源抓取与「%s」定向深挖：共采集 %d 条，新入库 %d 条，多源印证合并 %d 条",
                             focusLabel, analyzed.size(), summary.inserted(), summary.updated())
@@ -200,6 +244,23 @@ public class NewsRadarService {
                     currentSourceStatuses(),
                     msg);
         }
+    }
+
+    /** 获取未来 N 天重磅宏观财经日历（自动标注命中的用户实盘持仓）。 */
+    public MacroCalendarResponse upcomingCalendar(Long userId, boolean demoReadOnly, int days) {
+        Map<String, String> userHoldings = loadUserHoldingsMap(userId, demoReadOnly);
+        if (macroCalendarService == null) {
+            return new MacroCalendarResponse(LocalDateTime.now(clock).format(DT_SEC_FMT), days, List.of(), 0, "财经日历服务未启用");
+        }
+        return macroCalendarService.upcomingEvents(days, userHoldings);
+    }
+
+    /** 手动触发一批高权重 L1/标红新闻的 DeepSeek 语义精标。 */
+    public AiRefineResponse refineHighPriorityNow(int batchSize) {
+        if (aiRefiner == null) {
+            return new AiRefineResponse(0, 0, 0, "AI 精标服务未启用");
+        }
+        return aiRefiner.refinePendingBatch(batchSize);
     }
 
     // ------------------------------------------------------------------

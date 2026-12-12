@@ -55,6 +55,12 @@ export interface NewsItemView {
   rawTags: string[]
   hitsUserHolding: boolean
   matchedHoldingNames: string[]
+  aiRefined: boolean
+  aiNote: string | null
+  stockCodes: string[]
+  leadEtfCode: string | null
+  t1ReturnPct: number | null
+  t3ReturnPct: number | null
 }
 
 export interface TargetCatalogItem {
@@ -151,6 +157,41 @@ export interface AiSummaryResponse {
   disclaimer: string
 }
 
+export interface AiRefineResponse {
+  candidateCount: number
+  refinedCount: number
+  remainingDailyQuota: number
+  message: string
+}
+
+export interface MacroCalendarEvent {
+  id: string
+  eventTime: string
+  eventDate: string
+  countdownLabel: string
+  country: string
+  countryCode: string
+  title: string
+  importance: number
+  actual: string
+  forecast: string
+  previous: string
+  unit: string
+  foresight: string
+  affectedCodes: string[]
+  affectedNames: string[]
+  hitsUserHolding: boolean
+  matchedHoldingNames: string[]
+}
+
+export interface MacroCalendarResponse {
+  generatedAt: string
+  days: number
+  events: MacroCalendarEvent[]
+  holdingHitCount: number
+  note: string | null
+}
+
 export interface FeedQueryParams {
   date?: string
   range?: DateRangePreset
@@ -199,4 +240,14 @@ export async function triggerNewsRadarCrawl(targetCode?: string, deep = false): 
 export async function fetchNewsRadarAiSummary(req: AiSummaryRequest): Promise<AiSummaryResponse> {
   const resp = await api.post<ApiEnvelope<AiSummaryResponse>>('/news-radar/ai-summary', req, { timeout: 45_000 })
   return unwrap(resp, '生成 AI 聚焦总结失败')
+}
+
+export async function fetchMacroCalendar(days = 7): Promise<MacroCalendarResponse> {
+  const resp = await api.get<ApiEnvelope<MacroCalendarResponse>>(`/news-radar/calendar?days=${days}`)
+  return unwrap(resp, '加载未来财经日历失败')
+}
+
+export async function triggerNewsAiRefine(batch = 6): Promise<AiRefineResponse> {
+  const resp = await api.post<ApiEnvelope<AiRefineResponse>>(`/news-radar/ai-refine?batch=${batch}`, {}, { timeout: 45_000 })
+  return unwrap(resp, '触发 L1 新闻 AI 精标失败')
 }

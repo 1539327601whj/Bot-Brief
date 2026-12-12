@@ -593,6 +593,9 @@ public class MarketPulseService {
     @Scheduled(cron = "${market.pulse.sentinel-cron:20 */5 9-15 * * MON-FRI}", zone = "Asia/Shanghai")
     public void scheduledIntradaySentinel() {
         LocalDateTime now = LocalDateTime.now(clock);
+        if (!ChinaTradingCalendar.isTradingDay(now.toLocalDate())) {
+            return;
+        }
         if (alertSentinel == null || !MarketPulseAlertSentinel.isIntradayWatchWindow(now)) {
             return;
         }
@@ -608,8 +611,13 @@ public class MarketPulseService {
         if (!dailyArchiveEnabled) {
             return;
         }
+        LocalDate today = LocalDate.now(clock);
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            log.info("每日大盘与 ETF 消息面归档跳过：{}（{}）", today, ChinaTradingCalendar.nonTradingReason(today));
+            return;
+        }
         try {
-            boolean saved = archiveDailyReport("scheduled-" + LocalDate.now(clock));
+            boolean saved = archiveDailyReport("scheduled-" + today);
             log.info("每日大盘与 ETF 消息面归档任务完成 saved={}", saved);
         } catch (Exception e) {
             log.warn("每日大盘与 ETF 消息面定时归档失败：{}", e.getMessage(), e);

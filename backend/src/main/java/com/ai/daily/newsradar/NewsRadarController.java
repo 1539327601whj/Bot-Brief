@@ -1,10 +1,12 @@
 package com.ai.daily.newsradar;
 
 import com.ai.daily.dto.Result;
+import com.ai.daily.newsradar.NewsRadarDTO.AiRefineResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryRequest;
 import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.CatalogResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.CrawlResultResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.MacroCalendarResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.NewsRadarFeedResponse;
 import com.ai.daily.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
@@ -80,6 +82,33 @@ public class NewsRadarController {
         } catch (RuntimeException e) {
             log.error("手动实时抓取失败", e);
             return Result.error(500, "实时抓取失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/calendar")
+    public Result<MacroCalendarResponse> calendar(
+            @RequestParam(name = "days", defaultValue = "7") int days) {
+        try {
+            boolean demo = SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
+            Long userId = demo ? null : SecurityUtils.requireUserId();
+            return Result.ok(newsRadarService.upcomingCalendar(userId, demo, days));
+        } catch (RuntimeException e) {
+            log.error("加载未来 7 天重磅财经日历失败", e);
+            return Result.error(500, "加载财经日历失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/ai-refine")
+    public Result<AiRefineResponse> aiRefine(
+            @RequestParam(name = "batch", defaultValue = "6") int batch) {
+        if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
+            return Result.error(403, "公开 Demo 账户为只读演示，登录正式账户后可触发 AI 语义精标。");
+        }
+        try {
+            return Result.ok(newsRadarService.refineHighPriorityNow(batch));
+        } catch (RuntimeException e) {
+            log.error("手动触发 L1 新闻 AI 精标失败", e);
+            return Result.error(500, "AI 精标失败：" + e.getMessage());
         }
     }
 

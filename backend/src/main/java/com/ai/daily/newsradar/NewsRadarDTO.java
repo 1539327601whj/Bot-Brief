@@ -1,9 +1,10 @@
 package com.ai.daily.newsradar;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 /**
- * 「实时资讯雷达（/news-radar）」全量前后端 DTO 契约（ADR-026）。
+ * 「实时资讯雷达（/news-radar）」全量前后端 DTO 契约（ADR-026 / ADR-027）。
  */
 public final class NewsRadarDTO {
 
@@ -22,7 +23,7 @@ public final class NewsRadarDTO {
     public static final String SOURCE_EASTMONEY = "东财资讯";
 
     public static final String DISCLAIMER =
-            "实时资讯由多源公开财经快讯自动抓取与规则映射整理，利好/利空标识及有效时长为客观信息分类，仅供参考，不构成任何投资承诺或交易指令。";
+            "实时资讯、AI 精标与财经日历由多源公开信息自动抓取整理，利好/利空标识及有效时长为客观信息分类，仅供参考，不构成任何投资承诺或交易指令。";
 
     private NewsRadarDTO() {}
 
@@ -64,7 +65,13 @@ public final class NewsRadarDTO {
             List<ImpactTarget> impacts,
             List<String> rawTags,
             boolean hitsUserHolding,     // 是否命中当前用户实盘持仓
-            List<String> matchedHoldingNames
+            List<String> matchedHoldingNames,
+            boolean aiRefined,           // 是否已完成 DeepSeek 语义精标
+            String aiNote,               // DeepSeek 一句话传导逻辑精解
+            List<String> stockCodes,     // 关联个股 6 位代码
+            String leadEtfCode,          // 头号代表 ETF 代码
+            BigDecimal t1ReturnPct,      // 发布后 T+1 交易日涨跌幅%
+            BigDecimal t3ReturnPct       // 发布后 T+3 交易日累计涨跌幅%
     ) {}
 
     /** 可筛选的 ETF / 标的字典项。 */
@@ -167,5 +174,42 @@ public final class NewsRadarDTO {
             String summaryMarkdown,
             String generatedAt,
             String disclaimer
+    ) {}
+
+    /** DeepSeek 重磅新闻异步精标结果。 */
+    public record AiRefineResponse(
+            int candidateCount,
+            int refinedCount,
+            int remainingDailyQuota,
+            String message
+    ) {}
+
+    /** 未来 7 天重磅宏观财经日历条目（ADR-027）。 */
+    public record MacroCalendarEvent(
+            String id,
+            String eventTime,           // yyyy-MM-dd HH:mm
+            String eventDate,           // yyyy-MM-dd
+            String countdownLabel,      // 今晚 20:30 / 明天 09:30 / 3 天后
+            String country,
+            String countryCode,
+            String title,
+            int importance,             // 1..4
+            String actual,
+            String forecast,
+            String previous,
+            String unit,
+            String foresight,           // 前瞻要点
+            List<String> affectedCodes,
+            List<String> affectedNames,
+            boolean hitsUserHolding,
+            List<String> matchedHoldingNames
+    ) {}
+
+    public record MacroCalendarResponse(
+            String generatedAt,
+            int days,
+            List<MacroCalendarEvent> events,
+            int holdingHitCount,
+            String note
     ) {}
 }

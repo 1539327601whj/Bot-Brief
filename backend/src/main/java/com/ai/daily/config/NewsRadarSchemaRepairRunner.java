@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * 启动时自动幂等检查并补建「实时资讯雷达」数据表 {@code market_news_item}。
+ * 启动时自动幂等检查并补建「实时资讯雷达」数据表 {@code market_news_item} 及增量列。
  */
 @Slf4j
 @Component
@@ -32,8 +32,19 @@ public class NewsRadarSchemaRepairRunner implements ApplicationRunner {
             log.warn("补建实时资讯雷达表: {}", table);
             jdbcTemplate.execute(NewsRadarSchemaRepair.createSql(table));
         }
-        if (!missing.isEmpty()) {
-            log.info("实时资讯雷达表已补齐 {}", missing);
+
+        // 若表已存在，幂等补齐 V21 新增列
+        List<String> cols = jdbcTemplate.queryForList(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'market_news_item'",
+                String.class);
+        List<String> missingCols = NewsRadarSchemaRepair.missingColumns(cols);
+        for (String col : missingCols) {
+            log.warn("补建 market_news_item 增量列: {}", col);
+            jdbcTemplate.execute(NewsRadarSchemaRepair.addColumnSql(col));
+        }
+        if (!missing.isEmpty() || !missingCols.isEmpty()) {
+            log.info("实时资讯雷达表结构已补齐 tables={} cols={}", missing, missingCols);
         }
     }
 }

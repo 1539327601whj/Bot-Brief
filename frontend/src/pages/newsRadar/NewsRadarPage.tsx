@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import {
+  fetchMacroCalendar,
   fetchNewsRadarAiSummary,
   fetchNewsRadarCatalog,
   fetchNewsRadarFeed,
+  triggerNewsAiRefine,
   triggerNewsRadarCrawl,
   type AiSummaryResponse,
   type CatalogResponse,
   type DateRangePreset,
   type ImpactTarget,
+  type MacroCalendarResponse,
   type NewsItemView,
   type NewsRadarFeedResponse,
   type TargetCatalogItem,
@@ -88,14 +91,19 @@ function prioritizeImpacts(impacts: ImpactTarget[], selectedCodes: string[]): Im
 }
 
 export default function NewsRadarPage() {
+  const [searchParams] = useSearchParams()
+  const initialTarget = searchParams.get('target')?.trim() || ''
+
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null)
+  const [calendar, setCalendar] = useState<MacroCalendarResponse | null>(null)
+  const [calendarExpanded, setCalendarExpanded] = useState<boolean>(true)
   const [feed, setFeed] = useState<NewsRadarFeedResponse | null>(null)
   const [timelineItems, setTimelineItems] = useState<NewsItemView[]>([])
 
   // 筛选状态
-  const [range, setRange] = useState<DateRangePreset>('3d')
+  const [range, setRange] = useState<DateRangePreset>(initialTarget ? '7d' : '3d')
   const [exactDate, setExactDate] = useState<string>('')
-  const [selectedTargets, setSelectedTargets] = useState<string[]>([])
+  const [selectedTargets, setSelectedTargets] = useState<string[]>(initialTarget ? [initialTarget] : [])
   const [onlyHoldings, setOnlyHoldings] = useState<boolean>(false)
   const [polarity, setPolarity] = useState<string>('ALL')
   const [tier, setTier] = useState<string>('ALL')
@@ -110,6 +118,7 @@ export default function NewsRadarPage() {
   const [loading, setLoading] = useState<boolean>(true)
   const [loadingMore, setLoadingMore] = useState<boolean>(false)
   const [crawling, setCrawling] = useState<boolean>(false)
+  const [refining, setRefining] = useState<boolean>(false)
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true)
   const [notice, setNotice] = useState<string>('')
   const [errorMsg, setErrorMsg] = useState<string>('')
@@ -181,6 +190,7 @@ export default function NewsRadarPage() {
 
   useEffect(() => {
     loadCatalog()
+    fetchMacroCalendar(7).then(setCalendar).catch(() => {})
   }, [loadCatalog])
 
   useEffect(() => {
@@ -287,6 +297,21 @@ export default function NewsRadarPage() {
     }
   }
 
+  async function handleAiRefine() {
+    setRefining(true)
+    setErrorMsg('')
+    setNotice('')
+    try {
+      const res = await triggerNewsAiRefine(6)
+      setNotice(`${res.message}（今日剩余精标配额 ${res.remainingDailyQuota} 条）`)
+      await loadFeed({ silent: true })
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '触发 AI 语义精标失败')
+    } finally {
+      setRefining(false)
+    }
+  }
+
   async function handleAiSummary() {
     setAiLoading(true)
     setErrorMsg('')
@@ -369,6 +394,15 @@ export default function NewsRadarPage() {
           <button
             type="button"
             className="nr-btn"
+            onClick={handleAiRefine}
+            disabled={refining || loading || Boolean(feed?.readOnlyDemo)}
+            title="调用 DeepSeek 对近期 L1/标红重磅新闻做精准利好/利空语义精标"
+          >
+            {refining ? 'DeepSeek 精标中…' : '✦ AI 精标重磅'}
+          </button>
+          <button
+            type="button"
+            className="nr-btn"
             onClick={handleAiSummary}
             disabled={aiLoading || loading}
           >
@@ -411,6 +445,77 @@ export default function NewsRadarPage() {
             关闭
           </button>
         </div>
+      )}
+
+      {/* 未来 7 天重磅财经日历（事前预警） */}
+      {calendar && calendar.events.length > 0 && (
+        <section className="nr-card nr-cal-card" aria-label="未来7天重磅财经日历">
+          <div className="nr-section-head">
+            <div className="nr-cal-head-left">
+              <h2 className="nr-section-title">
+                <span className="nr-zone-tag is-cal">事前预警</span>
+                <span>未来 7 天重磅财经日历</span>
+                <span className="nr-count-badge tabular-nums">{calendar.events.length} 项日程</span>
+                {calendar.holdingHitCount > 0 && (
+                  <span className="nr-hold-badge">命中您持仓 {calendar.holdingHitCount} 项</span>
+                )}
+              </h2>
+            </div>
+            <button
+              type="button"
+              className="nr-btn nr-btn-xs"
+              onClick={() => setCalendarExpanded((v) => !v)}
+            >
+              {calendarExpanded ? '收起日历' : '展开日历'}
+            </button>
+          </div>
+          {calendarExpanded && (
+            <div className="nr-cal-grid">
+              {calendar.events.slice(0, 8).map((ev) => (
+                <div
+                  key={ev.id}
+                  className={`nr-cal-item ${ev.hitsUserHolding ? 'is-holding-hit' : ''}`}
+                >
+                  <div className="nr-cal-top">
+                    <span className="nr-cal-countdown">{ev.countdownLabel}</span>
+                    <span className="nr-cal-country">{ev.country}</span>
+                    <span className="nr-cal-stars" title={`重要度 ${ev.importance} 星`}>
+                      {'★'.repeat(Math.min(4, Math.max(1, ev.importance)))}
+                    </span>
+                    {ev.hitsUserHolding && (
+                      <span className="nr-hold-badge">
+                        持仓：{ev.matchedHoldingNames.slice(0, 2).join('、')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="nr-cal-title">{ev.title}</div>
+                  {(ev.forecast || ev.previous) && (
+                    <div className="nr-cal-nums tabular-nums">
+                      {ev.previous && <span>前值 {ev.previous}{ev.unit}</span>}
+                      {ev.forecast && <span>预期 {ev.forecast}{ev.unit}</span>}
+                      {ev.actual && <span className="is-actual">公布 {ev.actual}{ev.unit}</span>}
+                    </div>
+                  )}
+                  {ev.affectedCodes.length > 0 && (
+                    <div className="nr-cal-etfs">
+                      {ev.affectedCodes.slice(0, 3).map((code, i) => (
+                        <button
+                          key={code}
+                          type="button"
+                          className="nr-cal-etf-btn"
+                          onClick={() => focusSingleTarget(code)}
+                          title={`点击聚焦 ${ev.affectedNames[i] || code} 相关新闻`}
+                        >
+                          {ev.affectedNames[i] || code}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* 多维精准筛选控制台 */}
@@ -791,6 +896,11 @@ export default function NewsRadarPage() {
                         </span>
                         <span className={`nr-tier-badge is-${item.tier}`}>{item.tierLabel}</span>
                         <span className="nr-valid-badge is-active">{item.validityBadge}</span>
+                        {item.aiRefined && (
+                          <span className="nr-ai-badge" title="已由 DeepSeek 完成语义与标的传导精标">
+                            ✦ AI 精标
+                          </span>
+                        )}
                         {item.corroboratedSources.length >= 2 && (
                           <span className="nr-corr-badge">
                             多源印证 ×{item.corroboratedSources.length}
@@ -804,6 +914,11 @@ export default function NewsRadarPage() {
                       </div>
 
                       <h3 className="nr-imp-title">{item.title}</h3>
+                      {item.aiNote && (
+                        <p className="nr-ai-note-line">
+                          <b>✦ AI 传导精解：</b>{item.aiNote}
+                        </p>
+                      )}
 
                       {/* 一眼看清对什么利好、对什么利空 */}
                       {orderedImpacts.length > 0 && (
@@ -936,6 +1051,7 @@ export default function NewsRadarPage() {
                             {item.tier !== 'L3' && (
                               <span className={`nr-tier-badge is-${item.tier}`}>{item.tier}</span>
                             )}
+                            {item.aiRefined && <span className="nr-ai-badge">✦ AI 精标</span>}
                             <h3 className="nr-tl-title">{item.title}</h3>
                           </div>
 
@@ -1074,6 +1190,12 @@ export default function NewsRadarPage() {
               )}
             </div>
 
+            {activeDetail.aiNote && (
+              <div className="nr-modal-ai-note">
+                <strong>✦ DeepSeek 传导逻辑精解：</strong>
+                <span>{activeDetail.aiNote}</span>
+              </div>
+            )}
             {activeDetail.polarityReason && (
               <div className="nr-modal-reason">
                 <strong>方向判定依据：</strong>

@@ -4,6 +4,10 @@ import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
 import com.ai.daily.entity.PushChannel;
 import com.ai.daily.entity.Report;
+import com.ai.daily.newsradar.MacroCalendarService;
+import com.ai.daily.newsradar.NewsRadarDTO;
+import com.ai.daily.newsradar.NewsRadarRepository;
+import com.ai.daily.newsradar.NewsRadarRuleEngine;
 import com.ai.daily.portfolio.PortfolioBriefingDTO.BriefingEventItem;
 import com.ai.daily.portfolio.PortfolioBriefingDTO.BriefingHistorySlot;
 import com.ai.daily.portfolio.PortfolioBriefingDTO.BriefingReportView;
@@ -75,6 +79,10 @@ public class PortfolioBriefingService {
     private final AiClientService aiClientService;
     private final PushChannelService pushChannelService;
     private final PushDispatcher pushDispatcher;
+    @Nullable
+    private final NewsRadarRepository newsRadarRepository;
+    @Nullable
+    private final MacroCalendarService macroCalendarService;
     private final Clock clock;
 
     @Autowired
@@ -89,10 +97,13 @@ public class PortfolioBriefingService {
             EtfPriceHistoryService etfPriceHistoryService,
             @Nullable AiClientService aiClientService,
             PushChannelService pushChannelService,
-            PushDispatcher pushDispatcher) {
+            PushDispatcher pushDispatcher,
+            @Nullable NewsRadarRepository newsRadarRepository,
+            @Nullable MacroCalendarService macroCalendarService) {
         this(briefingRepository, portfolioRepository, portfolioService, marketPulseService,
                 indexFundPool, altQuoteSource, valuationHistoryService, etfPriceHistoryService,
-                aiClientService, pushChannelService, pushDispatcher, Clock.system(SHANGHAI));
+                aiClientService, pushChannelService, pushDispatcher, newsRadarRepository,
+                macroCalendarService, Clock.system(SHANGHAI));
     }
 
     PortfolioBriefingService(
@@ -108,6 +119,26 @@ public class PortfolioBriefingService {
             PushChannelService pushChannelService,
             PushDispatcher pushDispatcher,
             Clock clock) {
+        this(briefingRepository, portfolioRepository, portfolioService, marketPulseService,
+                indexFundPool, altQuoteSource, valuationHistoryService, etfPriceHistoryService,
+                aiClientService, pushChannelService, pushDispatcher, null, null, clock);
+    }
+
+    PortfolioBriefingService(
+            PortfolioBriefingRepository briefingRepository,
+            PortfolioRepository portfolioRepository,
+            PortfolioService portfolioService,
+            @Nullable MarketPulseService marketPulseService,
+            IndexFundPool indexFundPool,
+            AltQuoteSource altQuoteSource,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable AiClientService aiClientService,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher,
+            @Nullable NewsRadarRepository newsRadarRepository,
+            @Nullable MacroCalendarService macroCalendarService,
+            Clock clock) {
         this.briefingRepository = briefingRepository;
         this.portfolioRepository = portfolioRepository;
         this.portfolioService = portfolioService;
@@ -119,6 +150,8 @@ public class PortfolioBriefingService {
         this.aiClientService = aiClientService;
         this.pushChannelService = pushChannelService;
         this.pushDispatcher = pushDispatcher;
+        this.newsRadarRepository = newsRadarRepository;
+        this.macroCalendarService = macroCalendarService;
         this.clock = clock;
     }
 
@@ -195,9 +228,12 @@ public class PortfolioBriefingService {
         // 2. 零东财外呼构建 47 池候选 ETF 事实（1 次腾讯批量报价 + 本地批量估值与日线）
         List<PortfolioBriefingEngine.EtfCandidateFacts> candidates = buildEtfCandidates(pulse, targetDate);
 
+        // 2.5 接通多源实时资讯库（新浪 + 同花顺 + 华尔街见闻持久化完整隔夜/当日流）+ 未来 48h 财经日历前瞻
+        List<BriefingEventItem> radarAndCalendarEvents = loadNewsRadarAndCalendarEvents(session, now, overview);
+
         // 3. 规则引擎完成新闻匹配、逐只利好/利空与短长线底座 + 未持有 ETF 精选
         PortfolioBriefingEngine.ComputedBriefing computed = PortfolioBriefingEngine.compute(
-                session, overview, pulse, List.of(), candidates);
+                session, overview, pulse, radarAndCalendarEvents, candidates);
 
         // 4. 调用 DeepSeek 生成综合总结（失败自动回退规则完整总结）
         boolean aiGenerated = false;
@@ -497,6 +533,89 @@ public class PortfolioBriefingService {
         Set<Long> set = new LinkedHashSet<>(boundIds);
         List<PushChannel> filtered = enabled.stream().filter(c -> set.contains(c.getId())).toList();
         return filtered.isEmpty() ? enabled : filtered;
+    }
+
+    private List<BriefingEventItem> loadNewsRadarAndCalendarEvents(
+            String session, LocalDateTime now, PortfolioOverviewView overview) {
+        List<BriefingEventItem> out = new ArrayList<>();
+
+        // 1. 拉取对应时段窗口的持久化多源实时资讯（隔夜 15:00 至早盘 / 午间半日 / 全天）
+        if (newsRadarRepository != null) {
+            try {
+                LocalDateTime since = switch (session) {
+                    case PortfolioBriefingDTO.SESSION_PRE_MARKET -> now.toLocalDate().minusDays(1).atTime(15, 0);
+                    case PortfolioBriefingDTO.SESSION_MIDDAY -> now.toLocalDate().atTime(8, 30);
+                    default -> now.toLocalDate().atStartOfDay();
+                };
+                List<NewsRadarRepository.StoredNewsRow> rows = newsRadarRepository.queryPublishedSince(since, 80);
+                for (NewsRadarRepository.StoredNewsRow r : rows) {
+                    NewsRadarRuleEngine.AnalyzedNews n = r.news();
+                    String pol = switch (n.polarity()) {
+                        case NewsRadarDTO.POLARITY_BULLISH -> "POSITIVE";
+                        case NewsRadarDTO.POLARITY_BEARISH -> "NEGATIVE";
+                        default -> "NEUTRAL";
+                    };
+                    String polLabel = switch (n.polarity()) {
+                        case NewsRadarDTO.POLARITY_BULLISH -> "偏利好";
+                        case NewsRadarDTO.POLARITY_BEARISH -> "偏利空";
+                        case NewsRadarDTO.POLARITY_MIXED -> "多空交织";
+                        default -> "中性";
+                    };
+                    String title = n.aiRefined() && n.aiNote() != null && !n.aiNote().isBlank()
+                            ? (n.title() + "【AI精标：" + n.aiNote() + "】")
+                            : n.title();
+                    String src = n.corroboratedSources().size() >= 2
+                            ? String.join("/", n.corroboratedSources()) + "（多源印证）"
+                            : n.source();
+                    out.add(new BriefingEventItem(
+                            "RADAR:" + n.fingerprint(),
+                            title,
+                            src,
+                            n.publishedAt().format(TIME_FMT),
+                            n.tier(),
+                            n.tierLabel(),
+                            pol,
+                            polLabel,
+                            List.of(),
+                            List.of(),
+                            n.url()));
+                }
+            } catch (Exception e) {
+                log.debug("持仓三时段研判读取多源资讯库跳过: {}", e.getMessage());
+            }
+        }
+
+        // 2. 注入未来 48 小时命中的重磅宏观财经日程前瞻（事前预警）
+        if (macroCalendarService != null) {
+            try {
+                Map<String, String> holdingMap = new LinkedHashMap<>();
+                for (HoldingView h : overview.holdings()) {
+                    holdingMap.put(h.rawCode(), h.name());
+                }
+                NewsRadarDTO.MacroCalendarResponse cal = macroCalendarService.upcomingEvents(2, holdingMap);
+                for (NewsRadarDTO.MacroCalendarEvent ev : cal.events()) {
+                    if (ev.importance() < 3 && !ev.hitsUserHolding()) continue;
+                    String title = "【财经日程前瞻 · " + ev.countdownLabel() + "】" + ev.country() + " " + ev.title()
+                            + (ev.forecast() != null && !ev.forecast().isBlank() ? "（预期 " + ev.forecast() + ev.unit() + "）" : "");
+                    out.add(new BriefingEventItem(
+                            "CAL:" + ev.id(),
+                            title,
+                            "未来重磅财经日历",
+                            ev.eventTime(),
+                            MarketPulseDTO.TIER_L2,
+                            "日程前瞻",
+                            "NEUTRAL",
+                            "重磅日程",
+                            List.of(),
+                            List.of(),
+                            null));
+                    if (out.size() >= 90) break;
+                }
+            } catch (Exception e) {
+                log.debug("持仓三时段研判注入财经日历跳过: {}", e.getMessage());
+            }
+        }
+        return out;
     }
 
     private static Report buildVirtualReport(LocalDate today, LocalDateTime now,
