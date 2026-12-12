@@ -128,5 +128,24 @@ class MarketPulseGateTests(unittest.TestCase):
         self.assertFalse(poll_loop.sync_market_pulse_once(market_pulse_sync=module, now=due))
 
 
+class DockerfilePackagingTests(unittest.TestCase):
+    """防止 automation/Dockerfile 漏拷贝 poll_loop / warehouse 运行时依赖脚本。"""
+
+    def test_dockerfile_copies_all_runtime_scripts(self):
+        dockerfile = (Path(__file__).parents[1] / "Dockerfile").read_text(encoding="utf-8")
+        required_scripts = (
+            "scripts/logging_setup.py",
+            "scripts/daily_report.py",
+            "scripts/etf_report.py",
+            "scripts/index_pool_sync.py",
+            "scripts/etf_allocation_analyst.py",
+            "scripts/market_pulse_sync.py",
+            "scripts/warehouse_sync.py",
+            "scripts/verify_warehouse_schema.py",
+        )
+        for rel in required_scripts:
+            self.assertIn(rel, dockerfile, f"automation/Dockerfile 缺少 {rel}")
+
+
 if __name__ == "__main__":
     unittest.main()

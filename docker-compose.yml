@@ -1,9 +1,17 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "3"
+
 services:
   backend:
     image: ${BACKEND_IMAGE:-bot-brief-backend:local}
     build:
       context: ./backend
     container_name: bot-brief-backend
+    mem_limit: ${BACKEND_MEM_LIMIT:-1280m}
+    logging: *default-logging
     ports:
       - "127.0.0.1:8081:8081"
     extra_hosts:
@@ -39,6 +47,7 @@ services:
       # 注意本地直接跑（不走 compose）时不用设：不设就自动跟随终端编码。
       LOG_CONSOLE_CHARSET: ${LOG_CONSOLE_CHARSET:-UTF-8}
       LOG_FILE_NAME: /app/logs/app.log
+      LOG_ERROR_FILE: /app/logs/error.log
       LOG_LEVEL_APP: ${LOG_LEVEL_APP:-INFO}
       # 想看 SQL 就设 DEBUG
       LOG_SQL_LEVEL: ${LOG_SQL_LEVEL:-INFO}
@@ -52,6 +61,8 @@ services:
     build:
       context: ./automation
     container_name: bot-brief-poller
+    mem_limit: ${POLLER_MEM_LIMIT:-256m}
+    logging: *default-logging
     depends_on:
       - backend
     extra_hosts:
@@ -78,6 +89,8 @@ services:
     build:
       context: ./automation
     container_name: bot-brief-warehouse
+    mem_limit: ${WAREHOUSE_MEM_LIMIT:-384m}
+    logging: *default-logging
     depends_on:
       - backend
     extra_hosts:
@@ -120,6 +133,8 @@ services:
     build:
       context: ./frontend
     container_name: bot-brief-frontend
+    mem_limit: ${FRONTEND_MEM_LIMIT:-128m}
+    logging: *default-logging
     ports:
       - "127.0.0.1:8080:80"
     restart: always

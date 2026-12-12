@@ -215,20 +215,28 @@ jobs:
           mv -f "$DEPLOY_DIR/.env.deploy.new" "$DEPLOY_DIR/.env.deploy"
           install -m 644 docker-compose.yml "$DEPLOY_DIR/docker-compose.yml.new"
           mv -f "$DEPLOY_DIR/docker-compose.yml.new" "$DEPLOY_DIR/docker-compose.yml"
-          warehouse_schema_ready=$(MYSQL_PWD="$(awk -F= '$1 == "DB_PASSWORD" {sub(/^[^=]*=/, ""); print; exit}' backend.env)" mysql \
-            --protocol=TCP --connect-timeout=10 -N -s \
+          db_host="$(awk -F= '$1 == "DB_HOST" {sub(/^[^=]*=/, ""); gsub(/\r/, ""); print; exit}' backend.env)"
+          db_port="$(awk -F= '$1 == "DB_PORT" {sub(/^[^=]*=/, ""); gsub(/\r/, ""); print; exit}' backend.env)"
+          db_user="$(awk -F= '$1 == "DB_USER" {sub(/^[^=]*=/, ""); gsub(/\r/, ""); print; exit}' backend.env)"
+          db_name="$(awk -F= '$1 == "DB_NAME" {sub(/^[^=]*=/, ""); gsub(/\r/, ""); print; exit}' backend.env)"
+          db_password="$(awk -F= '$1 == "DB_PASSWORD" {sub(/^[^=]*=/, ""); gsub(/\r/, ""); print; exit}' backend.env)"
+          warehouse_schema_ready=$(docker run --rm --pull=never \
+            --add-host=host.docker.internal:host-gateway \
+            -e MYSQL_PWD="$db_password" \
+            mysql:8.0 \
+            mysql -N -s --connect-timeout=10 \
             -h "$db_host" \
-            -P "$(awk -F= '$1 == "DB_PORT" {print $2; exit}' backend.env)" \
-            -u "$(awk -F= '$1 == "DB_USER" {print $2; exit}' backend.env)" \
-            "$(awk -F= '$1 == "DB_NAME" {print $2; exit}' backend.env)" \
-            -e "SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'md_sync_job';" 2>/dev/null || echo "0")
+            -P "$db_port" \
+            -u "$db_user" \
+            "$db_name" \
+            -e "SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'md_sync_job';")
           compose_services="backend poller"
           if [ "$(printf '%s' "$warehouse_schema_ready" | tr -d '\r\n')" = "1" ]; then
             compose_services="backend poller warehouse"
           fi
           cd "$DEPLOY_DIR"
 
-          BACKEND_IMAGE="$IMAGE_TAG" POLLER_IMAGE="$POLLER_TAG" docker compose --env-file .env.deploy up -d --no-build --force-recreate $compose_services
+          BACKEND_IMAGE="$IMAGE_TAG" POLLER_IMAGE="$POLLER_TAG" docker compose --env-file .env.deploy up -d --no-build --force-recreate --no-deps $compose_services
           healthy=false
           for attempt in $(seq 1 30); do
             if curl -fsS --max-time 5 http://127.0.0.1:8081/api/health >/dev/null; then
@@ -238,8 +246,13 @@ jobs:
             sleep 2
           done
           poller_running="$(docker inspect -f '{{.State.Running}}' bot-brief-poller 2>/dev/null || true)"
+          warehouse_ok="true"
+          if [ "$(printf '%s' "$warehouse_schema_ready" | tr -d '\r\n')" = "1" ]; then
+            warehouse_running="$(docker inspect -f '{{.State.Running}}' bot-brief-warehouse 2>/dev/null || true)"
+            [ "$warehouse_running" = "true" ] || warehouse_ok="false"
+          fi
 
-          if [ "$healthy" != "true" ] || [ "$poller_running" != "true" ]; then
+          if [ "$healthy" != "true" ] || [ "$poller_running" != "true" ] || [ "$warehouse_ok" != "true" ]; then
             echo "Backend or poller health check failed"
             docker logs --tail 200 bot-brief-backend || true
             docker logs --tail 200 bot-brief-poller || true

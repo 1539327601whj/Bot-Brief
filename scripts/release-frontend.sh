@@ -6,8 +6,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/Bot-Brief}"
 IMAGE_REPOSITORY="${IMAGE_REPOSITORY:-bot-brief-frontend}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
-if [ -n "${GITHUB_SHA:-}" ]; then
-  short_sha="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
+TARGET_SHA="${TARGET_SHA:-${GITHUB_SHA:-}}"
+if [ -n "$TARGET_SHA" ]; then
+  short_sha="$(printf '%s' "$TARGET_SHA" | cut -c1-12)"
 elif git -C "$ROOT" rev-parse --short=12 HEAD >/dev/null 2>&1; then
   short_sha="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
 else
@@ -43,16 +44,37 @@ cp -a "$ROOT/frontend/dist/." "$stage/dist/"
 cp "$ROOT/frontend/nginx.conf" "$stage/default.conf"
 
 base_image=""
-# 优先选纯净 nginx:alpine，避免每次基于上次产物叠加层最终撞破 Docker 127 层上限。
-for candidate in nginx:alpine bot-brief-frontend:local bot-brief-frontend:previous; do
-  if docker image inspect "$candidate" >/dev/null 2>&1; then
-    base_image="$candidate"
-    break
-  fi
-done
+# 必须优先使用纯净 nginx:alpine；本地没有时先尝试国内镜像拉取，绝不轻易基于上次产物无限叠层。
+if docker image inspect nginx:alpine >/dev/null 2>&1; then
+  base_image="nginx:alpine"
+else
+  for mirror in \
+    docker.m.daocloud.io/library/nginx:alpine \
+    m.daocloud.io/docker.io/library/nginx:alpine \
+    docker.1ms.run/library/nginx:alpine \
+    nginx:alpine; do
+    echo "Pulling clean base image via $mirror"
+    if docker pull "$mirror"; then
+      [ "$mirror" = "nginx:alpine" ] || docker tag "$mirror" nginx:alpine
+      base_image="nginx:alpine"
+      break
+    fi
+  done
+fi
+
+if [ -z "$base_image" ]; then
+  for candidate in bot-brief-frontend:local bot-brief-frontend:previous; do
+    if docker image inspect "$candidate" >/dev/null 2>&1; then
+      echo "WARNING: Falling back to $candidate; pull nginx:alpine soon to avoid layer bloat!"
+      base_image="$candidate"
+      break
+    fi
+  done
+fi
 if [ -z "$base_image" ]; then
   running_image="$(docker inspect --format '{{.Config.Image}}' bot-brief-frontend 2>/dev/null || true)"
   if [ -n "$running_image" ] && docker image inspect "$running_image" >/dev/null 2>&1; then
+    echo "WARNING: Falling back to running image $running_image; pull nginx:alpine soon!"
     base_image="$running_image"
   fi
 fi
@@ -62,6 +84,7 @@ if [ -z "$base_image" ]; then
   echo "  docker tag docker.m.daocloud.io/library/nginx:alpine nginx:alpine"
   exit 1
 fi
+echo "Using frontend base image: $base_image"
 
 printf '%s\n' \
   "FROM $base_image" \
@@ -71,9 +94,12 @@ printf '%s\n' \
 
 previous_image="$(docker inspect --format '{{.Config.Image}}' bot-brief-frontend 2>/dev/null || true)"
 docker build --no-cache -t "$image_tag" "$stage"
+layer_count="$(docker inspect --format '{{len .RootFS.Layers}}' "$image_tag" 2>/dev/null || echo unknown)"
+echo "Built $image_tag (layers=$layer_count)"
+
 install -m 644 "$ROOT/docker-compose.yml" "$DEPLOY_DIR/docker-compose.yml"
 cd "$DEPLOY_DIR"
-FRONTEND_IMAGE="$image_tag" docker compose up -d --no-build --force-recreate frontend
+FRONTEND_IMAGE="$image_tag" docker compose up -d --no-build --force-recreate --no-deps frontend
 
 healthy=false
 for _ in $(seq 1 20); do
@@ -88,7 +114,7 @@ if [ "$healthy" != "true" ]; then
   echo "Frontend health check failed"
   docker logs --tail 200 bot-brief-frontend || true
   if [ -n "$previous_image" ] && docker image inspect "$previous_image" >/dev/null 2>&1; then
-    FRONTEND_IMAGE="$previous_image" docker compose up -d --no-build --force-recreate frontend
+    FRONTEND_IMAGE="$previous_image" docker compose up -d --no-build --force-recreate --no-deps frontend
   fi
   docker image rm "$image_tag" >/dev/null 2>&1 || true
   exit 1
@@ -109,5 +135,6 @@ while IFS= read -r old_image; do
     docker image rm "$old_image" >/dev/null 2>&1 || true
   fi
 done < <(docker image ls bot-brief-frontend --format '{{.Repository}}:{{.Tag}}' | grep -E '^bot-brief-frontend:[0-9a-f]{12,}$' || true)
-docker image prune -f
+docker image prune -f >/dev/null 2>&1 || true
+docker builder prune --filter 'until=168h' -f >/dev/null 2>&1 || true
 echo "Frontend deployed: $image_tag"

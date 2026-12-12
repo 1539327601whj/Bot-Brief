@@ -6,8 +6,13 @@ on:
       - 'automation/**'
       - 'backend/**'
       - 'frontend/**'
+      - 'docker-compose.yml'
+      - 'scripts/release-frontend.sh'
+      - 'scripts/release-backend.sh'
+      - 'scripts/checkout-via-proxy.sh'
       - '.github/workflows/etf-daily.yml'
       - '.github/workflows/market-data-tests.yml'
+      - '.github/workflows/deploy-on-server.yml'
   push:
     branches:
       - main
@@ -16,8 +21,13 @@ on:
       - 'automation/**'
       - 'backend/**'
       - 'frontend/**'
+      - 'docker-compose.yml'
+      - 'scripts/release-frontend.sh'
+      - 'scripts/release-backend.sh'
+      - 'scripts/checkout-via-proxy.sh'
       - '.github/workflows/etf-daily.yml'
       - '.github/workflows/market-data-tests.yml'
+      - '.github/workflows/deploy-on-server.yml'
 
 jobs:
   python-tests:
@@ -47,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '20'
           cache: 'npm'

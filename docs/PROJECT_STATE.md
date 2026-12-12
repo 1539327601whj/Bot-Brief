@@ -8,6 +8,12 @@
 
 ## 已完成
 
+- 2026-12-12：完成生产服务器巡检加固、容器镜像修复与 CI/CD 测试门禁流水线升级：
+  - **容器打包与编排加固**：补齐 `automation/Dockerfile` 遗漏的 `scripts/market_pulse_sync.py`（消除线上 `poller` 每分钟 `ModuleNotFoundError`），并在 `automation/tests/test_poll_loop.py` 新增 `DockerfilePackagingTests` 守护测试；为 `docker-compose.yml` 全部 4 个容器配置内存上限（`backend 1280m` / `warehouse 384m` / `poller 256m` / `frontend 128m`）、`json-file` 日志轮转（20m × 3）与显式 `LOG_ERROR_FILE`。
+  - **发布脚本与串行测试门禁流水线**：修复 `scripts/release-backend.sh` 在宿主机调用 `mysql -h host.docker.internal` 导致 `bot-brief-warehouse` 7 周未更新的缺陷（改为容器内 `mysql:8.0` 检测并校验升级后容器镜像与 schema），支持 `DEPLOY_SCOPE=all|backend|automation` 独立发布并新增 7 天 BuildKit 缓存自动清理；优化 `scripts/release-frontend.sh` 优先拉取纯净 `nginx:alpine` 杜绝 238 层 / 817 MB 叠层膨胀；优化 `scripts/checkout-via-proxy.sh` 为精确 SHA 拉取与两段式快速切换超时；将 `.github/workflows/deploy-on-server.yml` 升级为 `workflow_run` 串行门禁（仅 `main` 分支 `push` 的「市场数据链路测试」全绿后才触发部署，并按 `.last-deployed-sha` 精确判定三端目标）；升级 `market-data-tests.yml` 至 `actions/setup-node@v6` 并修复 `deploy-backend.yml` 未定义 `$db_host` 缺陷。
+  - **生产服务器清理与安全加固**：安全释放 ~18 GB 磁盘空间（62% → 30%）；拉取纯净 `nginx:alpine`；配置 `2G` Swap（`swappiness=10`）；调优 MySQL（`performance_schema=OFF`、`max_connections=100`、`skip-name-resolve`、2 天 binlog），`mysqld` 内存由 `1,004 MB` 降至 `196 MB`；UFW 封闭公网 3306 仅放行 Docker 内网段；SSH 关闭密码登录仅留公钥；配置每日 03:30 MySQL 自动压缩备份（14 天保留）；优化外层 Nginx 恢复 `/assets/` 1 年强缓存、`/api/` 120s 超时与 10m 上传上限并收紧 TLS 1.2/1.3。
+  - **验证**：Python 全量单测 `573/573` 全绿；3 个发布脚本与 `docker-compose.yml` 均在生产环境通过 `bash -n` 与 `docker compose config -q` 校验；`Deploy on server` 端到端验证通过。
+
 - 2026-12-12：完成个人实盘持仓监控中心与同花顺零风控打通（方案 A / ADR-024）：
   - **云端持仓表与启动自动补表**：新增 `V18__user_portfolio_monitor.sql`（同步 `init.sql`）与 `PortfolioSchemaRepair` / `PortfolioSchemaRepairRunner`，启动幂等补建 `user_portfolio_account`、`user_portfolio_holding`（股票与 ETF 统一持仓）与 `user_portfolio_sync_log`（同步审计日志），并为未来 `MINIQMT` 全自动桥接预留同步来源字段。
   - **同花顺 0 元多格式导入与三层截图识图**：新增 `TonghuashunHoldingsParser`（纯 Java 零新增依赖解析 GBK/UTF-8 CSV、TSV、HTML 表格 `.xls`、纯 JDK ZIP+XML `.xlsx` 与手机截图 OCR 文本，自动剔除清仓 0 份行、提取可用资金，并支持手机同花顺无 6 位代码场景按本地 5000+ 标的字典名称反查代码）及 `PortfolioVisionOcrClient`（可选视觉 API → 本机免费 RapidOCR → 0 元手机提取文字粘贴三级降级）。
