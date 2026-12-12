@@ -1,0 +1,229 @@
+package com.ai.daily.portfolio;
+
+import com.ai.daily.dto.Result;
+import com.ai.daily.portfolio.PortfolioDTO.AccountSettingsView;
+import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmRequest;
+import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmResponse;
+import com.ai.daily.portfolio.PortfolioDTO.ImportPreviewResponse;
+import com.ai.daily.portfolio.PortfolioDTO.ImportTextRequest;
+import com.ai.daily.portfolio.PortfolioDTO.PortfolioOverviewView;
+import com.ai.daily.portfolio.PortfolioDTO.PushReportResponse;
+import com.ai.daily.portfolio.PortfolioDTO.SyncLogView;
+import com.ai.daily.portfolio.PortfolioDTO.UpdateSettingsRequest;
+import com.ai.daily.portfolio.PortfolioDTO.UpsertHoldingRequest;
+import com.ai.daily.security.SecurityUtils;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+/**
+ * 「我的持仓监控中心（/portfolio）」REST 控制器（ADR-024）。
+ *
+ * <h2>权限边界</h2>
+ * <ul>
+ *   <li>{@code GET /overview}、{@code GET /sample-csv}：已登录用户可见；公开 Demo 返回纯内存静态只读示例，不读写数据库。</li>
+ *   <li>所有写操作、同花顺导入与推送触发：仅正式注册账户（含管理员）可操作自己的个人持仓；公开 Demo 返回 403 中文提示。</li>
+ * </ul>
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/portfolio")
+@RequiredArgsConstructor
+public class PortfolioController {
+
+    private static final long MAX_FILE_BYTES = 5 * 1024 * 1024;
+    private static final long MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+    private final PortfolioService portfolioService;
+
+    @GetMapping("/overview")
+    public Result<PortfolioOverviewView> overview() {
+        try {
+            if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
+                return Result.ok(portfolioService.demoOverview());
+            }
+            Long userId = SecurityUtils.requireUserId();
+            return Result.ok(portfolioService.overview(userId));
+        } catch (RuntimeException e) {
+            log.error("加载个人持仓总览失败", e);
+            return Result.error(500, "加载个人持仓总览失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/sync-logs")
+    public Result<List<SyncLogView>> syncLogs(@RequestParam(name = "limit", defaultValue = "20") int limit) {
+        if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
+            return Result.ok(portfolioService.demoOverview().syncLogs());
+        }
+        return Result.ok(portfolioService.listSyncLogs(SecurityUtils.requireUserId(), limit));
+    }
+
+    @GetMapping("/sample-csv")
+    public ResponseEntity<byte[]> sampleCsv() {
+        byte[] body = TonghuashunHoldingsParser.sampleCsv().getBytes(StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"tonghuashun-portfolio-template.csv\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(body);
+    }
+
+    @PutMapping("/settings")
+    public Result<AccountSettingsView> updateSettings(@RequestBody UpdateSettingsRequest request) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号为只读模式，请使用正式账号登录后保存您的持仓监控设置");
+        }
+        try {
+            return Result.ok(portfolioService.updateSettings(SecurityUtils.requireUserId(), request));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("更新持仓监控设置失败", e);
+            return Result.error(500, "更新持仓监控设置失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/holdings")
+    public Result<PortfolioOverviewView> upsertHolding(@RequestBody UpsertHoldingRequest request) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号为只读模式，请登录后录入个人持仓");
+        }
+        try {
+            Long userId = SecurityUtils.requireUserId();
+            portfolioService.upsertHolding(userId, request);
+            return Result.ok(portfolioService.overview(userId));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("保存持仓记录失败", e);
+            return Result.error(500, "保存持仓失败：" + e.getMessage());
+        }
+    }
+
+    @DeleteMapping("/holdings/{rawCode}")
+    public Result<PortfolioOverviewView> deleteHolding(@PathVariable("rawCode") String rawCode) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号为只读模式，不可删除示例持仓");
+        }
+        try {
+            Long userId = SecurityUtils.requireUserId();
+            portfolioService.deleteHolding(userId, rawCode);
+            return Result.ok(portfolioService.overview(userId));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("删除持仓记录失败", e);
+            return Result.error(500, "删除持仓失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping(value = "/import/file", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Result<ImportPreviewResponse> previewFile(@RequestParam("file") MultipartFile file) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持导入持仓文件，请使用正式账号登录");
+        }
+        if (file == null || file.isEmpty()) {
+            return Result.error(400, "请选择同花顺导出的 CSV / XLS / XLSX / TXT 文件");
+        }
+        if (file.getSize() > MAX_FILE_BYTES) {
+            return Result.error(400, "导入文件大小不能超过 5MB");
+        }
+        try {
+            return Result.ok(portfolioService.previewImportFile(file.getBytes(), file.getOriginalFilename()));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (Exception e) {
+            log.warn("解析同花顺持仓文件失败: {}", e.getMessage());
+            return Result.error(400, "解析持仓文件失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/import/text")
+    public Result<ImportPreviewResponse> previewText(@RequestBody ImportTextRequest request) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持导入持仓文本，请使用正式账号登录");
+        }
+        try {
+            String text = request == null ? "" : request.text();
+            String source = request == null ? "THS_TEXT" : request.source();
+            return Result.ok(portfolioService.previewImportText(text, source));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.warn("解析同花顺持仓文本失败: {}", e.getMessage());
+            return Result.error(400, "解析持仓文本失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping(value = "/import/screenshot", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Result<ImportPreviewResponse> previewScreenshot(@RequestParam("file") MultipartFile file) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持截图识图导入，请使用正式账号登录");
+        }
+        if (file == null || file.isEmpty()) {
+            return Result.error(400, "请上传手机同花顺持仓截图");
+        }
+        if (file.getSize() > MAX_IMAGE_BYTES) {
+            return Result.error(400, "持仓截图大小不能超过 8MB");
+        }
+        try {
+            return Result.ok(portfolioService.previewImportScreenshot(
+                    file.getBytes(), file.getContentType(), file.getOriginalFilename()));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (IllegalStateException e) {
+            return Result.error(422, e.getMessage());
+        } catch (Exception e) {
+            log.warn("识别持仓截图失败: {}", e.getMessage());
+            return Result.error(500, "识别持仓截图失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/import/confirm")
+    public Result<ImportConfirmResponse> confirmImport(@RequestBody ImportConfirmRequest request) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号为只读模式，不可写入云端持仓");
+        }
+        try {
+            return Result.ok(portfolioService.confirmImport(SecurityUtils.requireUserId(), request));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("确认导入持仓失败", e);
+            return Result.error(500, "确认导入失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/push-now")
+    public Result<PushReportResponse> pushNow() {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持触发消息推送");
+        }
+        try {
+            return Result.ok(portfolioService.pushHealthReportNow(SecurityUtils.requireUserId()));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("手动发送持仓体检报告失败", e);
+            return Result.error(500, "发送持仓体检报告失败：" + e.getMessage());
+        }
+    }
+
+    private static boolean isReadOnlyDemo() {
+        return SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
+    }
+}

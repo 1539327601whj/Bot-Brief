@@ -26,6 +26,7 @@ import {
   IconMenu,
   IconMoon,
   IconNotifications,
+  IconPortfolio,
   IconPricing,
   IconReports,
   IconShopAnalytics,
@@ -55,6 +56,7 @@ const StockPick = lazy(() => import('./pages/StockPick'))
 const CodeLookupLegacy = lazy(() => import('./pages/CodeLookup'))
 const CodeLookupV2Page = lazy(() => import('./pages/codeLookup/CodeLookupPage'))
 const StrategyLabPage = lazy(() => import('./pages/strategyLab/StrategyLabPage'))
+const PortfolioPage = lazy(() => import('./pages/portfolio/PortfolioPage'))
 const Pricing = lazy(() => import('./pages/Pricing'))
 const CreatorTools = lazy(() => import('./pages/CreatorTools'))
 const ShopAnalytics = lazy(() => import('./pages/ShopAnalytics'))
@@ -90,6 +92,7 @@ function resolveRouteMeta(pathname: string): RouteMeta {
   if (pathname.startsWith('/stock-pick')) return { group: '投研与行情', title: '低估精选', subtitle: '实时规则筛选与长期防夕阳核对' }
   if (pathname.startsWith('/code-lookup')) return { group: '投研与行情', title: '代码查询', subtitle: '规则决策、六维评分与参考区间诊断' }
   if (pathname.startsWith('/strategy-lab')) return { group: '投研与行情', title: '策略回测', subtitle: 'Python 策略沙箱回测、净值回撤对比与买卖点复盘' }
+  if (pathname.startsWith('/portfolio')) return { group: '投研与行情', title: '我的持仓', subtitle: '同花顺持仓一键导入、零外呼估值体检与异动推送' }
   if (pathname.startsWith('/creator-tools')) return { group: '增长与经营', title: '短视频分析', subtitle: '多平台创作者账号与爆款选题导览' }
   if (pathname.startsWith('/content-growth')) return { group: '增长与经营', title: '内容增长', subtitle: '作品表现追踪、选题建议与改稿工作台' }
   if (pathname.startsWith('/shop-analytics')) return { group: '增长与经营', title: '店铺分析', subtitle: '经营指标监控、商品诊断与日报生成' }
@@ -194,7 +197,16 @@ function Sidebar({
           { path: '/market-watch', icon: <IconMarketPulse size={18} />, label: '市场观察' },
           { path: '/stock-pick', icon: <IconStockPick size={18} />, label: '低估精选' },
           { path: '/code-lookup', icon: <IconCodeLookup size={18} />, label: '代码查询' },
+          { path: '/portfolio', icon: <IconPortfolio size={18} />, label: '我的持仓' },
           { path: '/strategy-lab', icon: <IconStrategyLab size={18} />, label: '策略回测' },
+        ],
+      })
+    } else if (user) {
+      groups.push({
+        key: 'invest',
+        title: '投研与行情',
+        items: [
+          { path: '/portfolio', icon: <IconPortfolio size={18} />, label: '我的持仓' },
         ],
       })
     }
@@ -522,6 +534,7 @@ export default function App() {
                         />
                         <Route path="/code-lookup/legacy" element={<CodeLookupLegacy />} />
                         <Route path="/strategy-lab" element={<StrategyLabPage />} />
+                        <Route path="/portfolio" element={<PortfolioPage />} />
                         <Route path="/pricing" element={<Pricing />} />
                         <Route path="/creator-tools" element={<CreatorTools />} />
                         <Route path="/content-growth" element={<ContentGrowth />} />

@@ -467,6 +467,18 @@ export function IconStrategyLab(props: IconProps) {
   )
 }
 
+/** 我的持仓 - 实盘资产组合与盾牌监控 */
+export function IconPortfolio(props: IconProps) {
+  return (
+    <SvgBase {...props}>
+      <rect x="3" y="7" width="18" height="13" rx="2.5" />
+      <path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+      <path d="M3 12h18" />
+      <path d="M10 12v2.5h4V12" />
+    </SvgBase>
+  )
+}
+
 /** 根据简报版次返回统一的精致 SVG 图标 */
 export function EditionSvgIcon({ edition, size = 18 }: { edition?: string; size?: number }) {
   if (edition === 'morning') return <IconSunrise size={size} />

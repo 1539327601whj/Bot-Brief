@@ -77,6 +77,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/market-pulse", "/api/market-pulse/**").authenticated()
                         // 「策略回测实验室」：管理员与公开 Demo 可读预置模板/演示，代码执行与写操作在 Controller 内限定仅管理员。
                         .requestMatchers("/api/strategy-backtest", "/api/strategy-backtest/**").authenticated()
+                        // 「个人实盘持仓监控」：已登录用户可访问；公开 Demo 只读静态示例，写操作/导入/推送在 Controller 内拦截。
+                        .requestMatchers("/api/portfolio", "/api/portfolio/**").authenticated()
                         .requestMatchers("/api/subscription", "/api/subscription/**", "/api/channels", "/api/channels/**")
                                 .access(new WebExpressionAuthorizationManager(
                                         "isAuthenticated() and (hasAuthority('ACCOUNT_NORMAL') or hasRole('ADMIN'))"))

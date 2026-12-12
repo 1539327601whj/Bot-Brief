@@ -163,6 +163,25 @@ public class MarketPulseService {
         this.clock = clock;
     }
 
+    /**
+     * 零外呼读取进程内最近一份已缓存的「市场观察」快照，供个人持仓监控等模块只读联动，不触发任何外部请求。
+     */
+    public java.util.Optional<PulseSnapshot> peekCachedSnapshot() {
+        CacheEntry defaultHit = cache.get("");
+        if (defaultHit != null && defaultHit.snapshot() != null) {
+            return java.util.Optional.of(defaultHit.snapshot());
+        }
+        CacheEntry latest = null;
+        for (CacheEntry entry : cache.values()) {
+            if (entry == null || entry.snapshot() == null) continue;
+            if (latest == null || (entry.cachedAt() != null && (latest.cachedAt() == null
+                    || entry.cachedAt().isAfter(latest.cachedAt())))) {
+                latest = entry;
+            }
+        }
+        return latest == null ? java.util.Optional.empty() : java.util.Optional.of(latest.snapshot());
+    }
+
     public PulseSnapshot snapshot(List<String> customCodes, boolean forceRefresh, boolean allowAi) {
         List<String> normalizedCustom = normalizeCustomCodes(customCodes);
         String cacheKey = String.join(",", normalizedCustom);

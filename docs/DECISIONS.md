@@ -321,3 +321,17 @@
   5. **双端快照合并 + 周末调度门控 + 滴灌拆单增量**：`ScreenerPrefetchTask` 盘后预取成功后零外呼镜像写入 `md_instrument` 与 `md_valuation_daily`（`source=eastmoney-quote-snapshot`），Python `snapshot.py` 检测到当日已有 `>= 500` 条记录即零外呼 `SKIPPED`（失败时自动兜底）；`jobs.py` 在周六/周日跳过行情/快照/目录/画像/快讯类任务，仅保留低频冷库滴灌；`eastmoney.py` / `valuations.py` 新增单页增量 `recent_limit=40`，`sync_top_stock_fundamentals` 拆开 `need_fin` 与 `need_val` 独立执行并放宽 PE/PB/金融/北交所覆盖范围。
 - 取舍：不改动任何数据库表结构（零 DDL 迁移），不改前端 DTO 结构（六维评分维度与决策四问复用既有字段），保持所有旧构造器与旧夹具 100% 向后兼容；回测引擎继续坚守纯内存沙箱隔离。
 - 回退：`FactsSnapshot` 新增字段均为空安全回退 N/A；Python `snapshot.py` 在 `md_valuation_daily` 无当日数据时自动回退原生抓取；`RULES_VERSION` 递增仅使旧分析缓存自然重算，无持久化破坏。
+
+## ADR-024 个人实盘持仓监控中心与同花顺零风控打通（方案 A）
+
+- 日期：2026-12-12
+- 状态：已采纳
+- 背景：用户实盘交易通过中国银河证券 + 同花顺完成；原先「代码查询」页里的组合持仓仅存在浏览器 `localStorage` 且只支持 ETF，无法跨设备同步、无法监控个股、无法直接承接同花顺实盘持仓，也没有盘后/盘中自动体检与推送能力。同时同花顺未向个人开放官方 REST/OAuth API，走模拟登录或桌面挂钩存在违约与封号风险。
+- 决策：
+  1. **云端三表持久化与启动幂等补建**：新增 `V18__user_portfolio_monitor.sql`（同步 `init.sql`）及启动自动补表组件 `PortfolioSchemaRepair` / `PortfolioSchemaRepairRunner`，创建 `user_portfolio_account`（账户设置、风控阈值、目标配比、推送开关及为未来 `MINIQMT` 预留的 `sync_source`）、`user_portfolio_holding`（股票与 ETF 统一持仓明细）与 `user_portfolio_sync_log`（同步审计日志）。
+  2. **同花顺零费用多格式解析与预览确认闭环**：`TonghuashunHoldingsParser` 零额外 Maven 依赖兼容 GBK/UTF-8 `.csv`/`.tsv`/`.txt`、制表符/HTML 表格伪 `.xls`、纯 JDK ZIP+XML 解析标准 `.xlsx`、以及自由文本/手机同花顺截图文字；针对手机同花顺持仓页不显示 6 位代码的特点，借助本地 `IndexFundPool` + `md_instrument` + `screener_universe_stock` 5000+ 标的字典按简称反查代码；所有导入统一先预览、支持行内修正并选择全量覆盖或增量合并再入库。
+  3. **三层截图识图策略（0 元本地优先、可选视觉 API）**：`PortfolioVisionOcrClient` 按「可选多模态视觉 API（`PORTFOLIO_VISION_API_KEY`）→ 宿主机免费离线 `rapidocr_onnxruntime` → 手机相册/微信提取文字粘贴 0 元兜底」三级优雅降级，不向后端 Docker 镜像塞入重型模型依赖。
+  4. **单次批量实时行情 + 零外呼本地数仓诊断 + 自动推送**：`PortfolioService` 对持仓标的合并为 1 次带缓存（盘中 45s / 休市 10m）的腾讯批量行情请求（同时拿到 ETF 实时 IOPV 与折溢价率），其余日线 MA20/MA60、1 年价格分位、个股/指数 PE 分位、行业与市场观察四象限全部零外呼复用本地数仓与内存缓存；`PortfolioRules` 纯函数产出组合 0–100 健康分、超配/高溢价/回撤/高位浮盈/消息面预警与再平衡核算；`PortfolioMonitorScheduler` 复用既有 `PushDispatcher` 与 CAS 幂等日志在工作日 15:15 推送收盘体检，10:30 / 14:15 执行高门槛异动巡检。
+  5. **权限与前端体验**：`SecurityConfig` 放通已登录用户访问 `/api/portfolio/**`，`PortfolioController` 内为公开 Demo 提供纯内存只读静态夹具（`DemoPortfolioFixtures`）并拦截写/导入/推送；前端新增独立懒加载页面 `/portfolio`（`PortfolioPage.tsx`、`TonghuashunImportModal.tsx`、`PortfolioPage.css`，100% 复用 `index.css` 语义 Token），并支持从旧 `localStorage` ETF 仓位一键迁移上云。
+- 取舍：不触碰同花顺账号密码，需要用户在发生调仓时通过导表或截图/粘贴文字触发一次同步（约 5 秒）；但数据库 `sync_source` 与接口契约已预留 `MINIQMT`，未来用户若在银河开通 miniQMT，仅需新增本机推送脚本即可无缝升级为全自动同步。
+- 回退：新增三张表独立于既有数仓与业务表，删除路由或将 `portfolio.monitor.enabled=false` 即可关闭自动监控推送，不影响既有任何投研功能。

@@ -1,0 +1,116 @@
+package com.ai.daily.portfolio;
+
+import com.ai.daily.portfolio.PortfolioDTO.AccountSettingsView;
+import com.ai.daily.portfolio.PortfolioDTO.PortfolioOverviewView;
+import com.ai.daily.portfolio.PortfolioDTO.ScreenshotOcrCapabilityView;
+import com.ai.daily.screener.MarketDataClient;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 个人持仓监控规则引擎、预警触发、再平衡核算与推送文案合规测试。
+ */
+class PortfolioRulesTest {
+
+    private static final List<String> BANNED_WORDS = List.of(
+            "必涨", "稳赚", "保证收益", "目标价", "建议满仓", "立即买入", "推荐股票", "上涨概率", "下跌概率"
+    );
+
+    @Test
+    void detectsOverweightHighPremiumDrawdownAndComputesRebalance() {
+        AccountSettingsView account = new AccountSettingsView(
+                "中国银河证券（同花顺）",
+                new BigDecimal("5000.00"),
+                Map.of("overseas", new BigDecimal("20.00"), "stock_core", new BigDecimal("40.00")),
+                new BigDecimal("25.00"),
+                new BigDecimal("40.00"),
+                new BigDecimal("1.50"),
+                new BigDecimal("-12.00"),
+                new BigDecimal("25.00"),
+                true,
+                List.of(),
+                "THS_CSV",
+                "2026-12-12 15:05",
+                null);
+
+        LocalDateTime now = LocalDateTime.of(2026, 12, 12, 15, 15);
+        List<PortfolioRepository.HoldingRow> holdings = List.of(
+                // 纳指 ETF：高溢价 +3.80%、浮盈 +30%、严重超配
+                new PortfolioRepository.HoldingRow(1L, 1L, "ETF:513100", "513100", "ETF", "SH",
+                        "纳指ETF", "overseas", 40000, 40000L, new BigDecimal("1.2000"),
+                        new BigDecimal("48000.00"), null, "THS_CSV", null, now),
+                // 个股：浮亏 -15% 触及复核线
+                new PortfolioRepository.HoldingRow(2L, 1L, "STOCK:600519", "600519", "STOCK", "SH",
+                        "贵州茅台", "stock_core", 20, 20L, new BigDecimal("1800.0000"),
+                        new BigDecimal("36000.00"), null, "THS_CSV", null, now)
+        );
+
+        Map<String, PortfolioRules.HoldingLocalContext> contexts = Map.of(
+                "513100", new PortfolioRules.HoldingLocalContext(
+                        new MarketDataClient.EtfQuote("513100", "纳指ETF", new BigDecimal("1.560"),
+                                new BigDecimal("1.20"), null, null, null, null, null,
+                                new BigDecimal("1.503"), new BigDecimal("3.80"), "tencent"),
+                        new BigDecimal("32.0"), new BigDecimal("88.0"), new BigDecimal("90.0"),
+                        new BigDecimal("1.50"), new BigDecimal("1.45"), null, "HIGH_HARVEST", "高位利好·防兑现"),
+                "600519", new PortfolioRules.HoldingLocalContext(
+                        new MarketDataClient.EtfQuote("600519", "贵州茅台", new BigDecimal("1530.00"),
+                                new BigDecimal("-0.80"), null, null, null, null, null, null, null, "tencent"),
+                        new BigDecimal("21.0"), new BigDecimal("18.0"), new BigDecimal("20.0"),
+                        new BigDecimal("1560.00"), new BigDecimal("1600.00"), "酿酒行业", null, null)
+        );
+
+        PortfolioOverviewView view = PortfolioRules.evaluate(
+                false, false, account, holdings, contexts, List.of(),
+                "腾讯实时行情", "2026-12-12 15:15",
+                new ScreenshotOcrCapabilityView(false, false, "TEXT_PASTE_ONLY", "tip"));
+
+        // 513100 市值 62400 + 600519 市值 30600 + 现金 5000 = 98000
+        assertThat(view.totalMarketValue()).isEqualByComparingTo("93000.00");
+        assertThat(view.totalAssets()).isEqualByComparingTo("98000.00");
+        assertThat(view.alerts()).extracting(PortfolioDTO.PortfolioAlertView::category)
+                .contains("CONCENTRATION", "PREMIUM", "DRAWDOWN", "PROFIT", "PULSE");
+        assertThat(view.alerts().stream().filter(a -> "HIGH".equals(a.severity())).count())
+                .isGreaterThanOrEqualTo(3);
+
+        // 健康分受多重风险扣减，应低于 65
+        assertThat(view.health().score()).isLessThan(65);
+
+        // 再平衡：海外实际约 63.67% vs 目标 20% -> 应产出负的建议差额（超配）
+        var overseasSlice = view.allocations().stream()
+                .filter(s -> "overseas".equals(s.groupKey())).findFirst().orElseThrow();
+        assertThat(overseasSlice.diffPct().signum()).isPositive();
+        assertThat(overseasSlice.suggestedDeltaAmount().signum()).isNegative();
+
+        // Markdown 体检报告与标题不含禁止词
+        String md = PortfolioRules.formatHealthReportMarkdown(view, LocalDate.of(2026, 12, 12));
+        String title = PortfolioRules.buildPushTitle(view, LocalDate.of(2026, 12, 12));
+        for (String banned : BANNED_WORDS) {
+            assertThat(md).doesNotContain(banned);
+            assertThat(title).doesNotContain(banned);
+        }
+    }
+
+    @Test
+    void demoPortfolioFixtureIsSelfConsistentAndCompliant() {
+        PortfolioOverviewView demo = DemoPortfolioFixtures.build(
+                LocalDateTime.of(2026, 12, 12, 14, 0),
+                new ScreenshotOcrCapabilityView(false, false, "TEXT_PASTE_ONLY", "tip"));
+
+        assertThat(demo.demoMode()).isTrue();
+        assertThat(demo.readOnly()).isTrue();
+        assertThat(demo.holdings()).hasSize(5);
+        assertThat(demo.alerts()).isNotEmpty();
+        assertThat(demo.health().score()).isBetween(1, 100);
+        String md = PortfolioRules.formatHealthReportMarkdown(demo, LocalDate.of(2026, 12, 12));
+        for (String banned : BANNED_WORDS) {
+            assertThat(md).doesNotContain(banned);
+        }
+    }
+}

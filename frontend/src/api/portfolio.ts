@@ -1,0 +1,346 @@
+import api from '../utils/api'
+
+export interface ApiEnvelope<T> {
+  code: number
+  message?: string
+  data?: T
+}
+
+export interface AssetGroupMeta {
+  key: string
+  label: string
+}
+
+export interface AccountSettingsView {
+  brokerName: string
+  cashBalance: number
+  targetAllocations: Record<string, number>
+  maxSingleWeightPct: number
+  maxGroupWeightPct: number
+  premiumWarnPct: number
+  stopLossWarnPct: number
+  takeProfitWarnPct: number
+  pushEnabled: boolean
+  pushChannelIds: number[]
+  syncSource: string
+  lastSyncAt: string | null
+  lastHealthPushDate: string | null
+}
+
+export interface UpdateSettingsRequest {
+  brokerName?: string
+  cashBalance?: number
+  targetAllocations?: Record<string, number>
+  maxSingleWeightPct?: number
+  maxGroupWeightPct?: number
+  premiumWarnPct?: number
+  stopLossWarnPct?: number
+  takeProfitWarnPct?: number
+  pushEnabled?: boolean
+  pushChannelIds?: number[]
+}
+
+export interface HoldingDiagnosisView {
+  positionKey: 'LOW' | 'NEUTRAL' | 'HIGH' | 'UNKNOWN'
+  positionLabel: string
+  trendKey: 'UP' | 'SIDEWAYS' | 'DOWN' | 'UNKNOWN'
+  trendLabel: string
+  peTtm: number | null
+  pePercentile: number | null
+  pricePercentile: number | null
+  industry: string | null
+  pulseQuadrantCode: string | null
+  pulseQuadrantLabel: string | null
+  riskTags: string[]
+  observationHint: string
+}
+
+export interface HoldingView {
+  id: number
+  instrumentCode: string
+  rawCode: string
+  assetType: 'STOCK' | 'ETF'
+  market: string | null
+  name: string
+  assetGroup: string
+  assetGroupLabel: string
+  shares: number
+  availableShares: number | null
+  avgCost: number
+  totalCost: number
+  livePrice: number | null
+  prevClose: number | null
+  pctChange: number | null
+  iopv: number | null
+  premiumRatePct: number | null
+  marketValue: number
+  pnl: number | null
+  pnlPct: number | null
+  todayPnl: number | null
+  weightPct: number
+  source: string
+  note: string | null
+  syncedAt: string | null
+  diagnosis: HoldingDiagnosisView | null
+}
+
+export interface UpsertHoldingRequest {
+  code: string
+  name?: string
+  assetGroup?: string
+  shares: number
+  availableShares?: number | null
+  avgCost: number
+  totalCost?: number | null
+  note?: string
+}
+
+export interface ImportPreviewRow {
+  rowNo: number
+  rawCode: string | null
+  instrumentCode: string | null
+  assetType: string | null
+  market: string | null
+  name: string
+  assetGroup: string
+  shares: number | null
+  availableShares: number | null
+  avgCost: number | null
+  totalCost: number | null
+  brokerMarketValue: number | null
+  status: 'READY' | 'WARNING' | 'ERROR'
+  message: string
+  nameResolvedByDict: boolean
+}
+
+export interface ImportPreviewResponse {
+  source: string
+  detectedFormat: string
+  detectedCashBalance: number | null
+  readyCount: number
+  warningCount: number
+  errorCount: number
+  skippedZeroCount: number
+  notices: string[]
+  rows: ImportPreviewRow[]
+}
+
+export interface ImportConfirmRow {
+  rawCode: string
+  name: string
+  assetGroup: string
+  shares: number
+  availableShares?: number | null
+  avgCost: number
+  totalCost?: number | null
+  brokerMarketValue?: number | null
+  note?: string
+}
+
+export interface ImportConfirmRequest {
+  source: string
+  syncMode: 'REPLACE' | 'MERGE'
+  updateCashBalance: boolean
+  cashBalance?: number | null
+  rows: ImportConfirmRow[]
+}
+
+export interface ImportConfirmResponse {
+  syncLogId: number | null
+  importedCount: number
+  totalHoldings: number
+  totalCost: number
+  summary: string
+}
+
+export interface PortfolioAlertView {
+  id: string
+  severity: 'HIGH' | 'WARN' | 'INFO'
+  category: string
+  rawCode: string | null
+  name: string | null
+  title: string
+  detail: string
+  suggestion: string
+}
+
+export interface AllocationSliceView {
+  groupKey: string
+  groupLabel: string
+  marketValue: number
+  actualPct: number
+  targetPct: number
+  diffPct: number
+  suggestedDeltaAmount: number
+}
+
+export interface PortfolioHealthView {
+  score: number
+  gradeLabel: string
+  diversificationScore: number
+  positionDisciplineScore: number
+  valuationMarginScore: number
+  riskControlScore: number
+  checklist: string[]
+}
+
+export interface SyncLogView {
+  id: number
+  syncSource: string
+  syncMode: string
+  holdingsCount: number
+  totalCost: number
+  totalMarketValue: number | null
+  summary: string
+  createdAt: string | null
+}
+
+export interface ScreenshotOcrCapabilityView {
+  visionApiConfigured: boolean
+  localOcrAvailable: boolean
+  activeMode: 'VISION_API' | 'LOCAL_OCR' | 'TEXT_PASTE_ONLY'
+  tip: string
+}
+
+export interface PortfolioOverviewView {
+  demoMode: boolean
+  readOnly: boolean
+  account: AccountSettingsView
+  totalAssets: number
+  totalMarketValue: number
+  totalCost: number
+  cashBalance: number
+  positionRatioPct: number
+  totalPnl: number
+  totalPnlPct: number | null
+  todayPnl: number | null
+  todayPnlPct: number | null
+  pricedCount: number
+  totalCount: number
+  quoteSource: string
+  quoteAsOf: string | null
+  health: PortfolioHealthView
+  alerts: PortfolioAlertView[]
+  allocations: AllocationSliceView[]
+  holdings: HoldingView[]
+  syncLogs: SyncLogView[]
+  assetGroups: AssetGroupMeta[]
+  ocrCapability: ScreenshotOcrCapabilityView
+  disclaimer: string
+}
+
+export interface PushReportResponse {
+  sentChannels: number
+  failedChannels: number
+  title: string
+  summary: string
+  markdownPreview: string
+}
+
+export interface UserPushChannelOption {
+  id: number
+  name: string
+  channelType: string
+  enabled: boolean
+}
+
+function unwrap<T>(payload: ApiEnvelope<T>, fallbackMsg: string): T {
+  if (payload.code !== 200 || payload.data === undefined) {
+    throw new Error(payload.message || fallbackMsg)
+  }
+  return payload.data
+}
+
+export async function fetchPortfolioOverview(): Promise<PortfolioOverviewView> {
+  const res = await api.get<ApiEnvelope<PortfolioOverviewView>>('/portfolio/overview')
+  return unwrap(res.data, '加载个人持仓总览失败')
+}
+
+export async function updatePortfolioSettings(
+  req: UpdateSettingsRequest,
+): Promise<AccountSettingsView> {
+  const res = await api.put<ApiEnvelope<AccountSettingsView>>('/portfolio/settings', req)
+  return unwrap(res.data, '保存监控设置失败')
+}
+
+export async function upsertPortfolioHolding(
+  req: UpsertHoldingRequest,
+): Promise<PortfolioOverviewView> {
+  const res = await api.post<ApiEnvelope<PortfolioOverviewView>>('/portfolio/holdings', req)
+  return unwrap(res.data, '保存持仓失败')
+}
+
+export async function deletePortfolioHolding(rawCode: string): Promise<PortfolioOverviewView> {
+  const res = await api.delete<ApiEnvelope<PortfolioOverviewView>>(
+    `/portfolio/holdings/${encodeURIComponent(rawCode)}`,
+  )
+  return unwrap(res.data, '删除持仓失败')
+}
+
+export async function previewTonghuashunFile(file: File): Promise<ImportPreviewResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  const res = await api.post<ApiEnvelope<ImportPreviewResponse>>('/portfolio/import/file', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  return unwrap(res.data, '解析同花顺文件失败')
+}
+
+export async function previewTonghuashunText(
+  text: string,
+  source = 'THS_TEXT',
+): Promise<ImportPreviewResponse> {
+  const res = await api.post<ApiEnvelope<ImportPreviewResponse>>('/portfolio/import/text', {
+    text,
+    source,
+  })
+  return unwrap(res.data, '解析持仓文本失败')
+}
+
+export async function previewTonghuashunScreenshot(file: File): Promise<ImportPreviewResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  const res = await api.post<ApiEnvelope<ImportPreviewResponse>>(
+    '/portfolio/import/screenshot',
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  )
+  return unwrap(res.data, '识别持仓截图失败')
+}
+
+export async function confirmPortfolioImport(
+  req: ImportConfirmRequest,
+): Promise<ImportConfirmResponse> {
+  const res = await api.post<ApiEnvelope<ImportConfirmResponse>>('/portfolio/import/confirm', req)
+  return unwrap(res.data, '确认导入持仓失败')
+}
+
+export async function pushPortfolioReportNow(): Promise<PushReportResponse> {
+  const res = await api.post<ApiEnvelope<PushReportResponse>>('/portfolio/push-now')
+  return unwrap(res.data, '发送持仓体检报告失败')
+}
+
+export async function fetchUserPushChannels(): Promise<UserPushChannelOption[]> {
+  try {
+    const res = await api.get<ApiEnvelope<UserPushChannelOption[]>>('/channels')
+    if (res.data?.code === 200 && Array.isArray(res.data.data)) {
+      return res.data.data
+    }
+    return []
+  } catch {
+    return []
+  }
+}
+
+export async function downloadSampleCsv(): Promise<void> {
+  const res = await api.get('/portfolio/sample-csv', { responseType: 'blob' })
+  const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'tonghuashun-portfolio-template.csv'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}

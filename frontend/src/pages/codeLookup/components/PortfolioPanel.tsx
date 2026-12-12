@@ -240,6 +240,9 @@ export default function PortfolioPanel({ userId, core }: { userId: number; core:
         <h3>ETF 组合与仓位</h3>
         <div className="cl-portfolio-head-links">
           <span>仓位按各类计划额度计算</span>
+          <Link to="/portfolio" className="cl-inline-link">
+            云端持仓与同花顺导入 →
+          </Link>
           <Link to="/market-watch" className="cl-inline-link">
             去市场观察看持仓消息面 →
           </Link>

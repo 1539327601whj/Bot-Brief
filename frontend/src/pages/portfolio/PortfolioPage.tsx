@@ -1,0 +1,1153 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import * as echarts from 'echarts'
+import {
+  confirmPortfolioImport,
+  deletePortfolioHolding,
+  fetchPortfolioOverview,
+  fetchUserPushChannels,
+  pushPortfolioReportNow,
+  updatePortfolioSettings,
+  upsertPortfolioHolding,
+  type HoldingView,
+  type PortfolioOverviewView,
+  type UserPushChannelOption,
+} from '../../api/portfolio'
+import { useAuth } from '../../context/AuthContext'
+import { readPortfolio } from '../codeLookup/portfolio'
+import TonghuashunImportModal from './TonghuashunImportModal'
+import './PortfolioPage.css'
+
+function money(v: number | null | undefined) {
+  if (v == null || !Number.isFinite(v)) return '--'
+  return v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
+}
+
+function signedMoney(v: number | null | undefined) {
+  if (v == null || !Number.isFinite(v)) return '--'
+  const prefix = v > 0 ? '+' : ''
+  return prefix + v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
+}
+
+function signedPct(v: number | null | undefined) {
+  if (v == null || !Number.isFinite(v)) return '--'
+  const prefix = v > 0 ? '+' : ''
+  return `${prefix}${v.toFixed(2)}%`
+}
+
+function priceText(v: number | null | undefined) {
+  if (v == null || !Number.isFinite(v)) return '--'
+  return v >= 100 ? v.toFixed(2) : v.toFixed(3)
+}
+
+function pnlClass(v: number | null | undefined) {
+  if (v == null || v === 0) return ''
+  return v > 0 ? 'pf-up' : 'pf-down'
+}
+
+function syncSourceLabel(src: string | null | undefined) {
+  switch (src) {
+    case 'THS_CSV':
+      return '同花顺文件导入'
+    case 'THS_TEXT':
+      return '同花顺文本导入'
+    case 'SCREENSHOT_OCR':
+      return '截图识图导入'
+    case 'LOCAL_MIGRATE':
+      return '本地仓位迁移'
+    case 'MINIQMT':
+      return 'miniQMT 自动同步'
+    default:
+      return '手动维护'
+  }
+}
+
+function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const styles = getComputedStyle(document.documentElement)
+    const token = (name: string) => styles.getPropertyValue(name).trim()
+    const palette = [
+      token('--accent'),
+      token('--teal'),
+      token('--warning'),
+      token('--purple'),
+      token('--blue-sky'),
+      token('--success'),
+      token('--danger'),
+      token('--amber-warm'),
+      token('--text-muted'),
+    ].filter(Boolean)
+
+    const chart = echarts.init(el)
+    const data = overview.allocations
+      .filter(a => a.marketValue > 0)
+      .map(a => ({ name: a.groupLabel, value: Number(a.marketValue.toFixed(2)) }))
+
+    chart.setOption({
+      backgroundColor: 'transparent',
+      color: palette,
+      tooltip: {
+        trigger: 'item',
+        formatter: '{b}<br/>市值：{c} 元（{d}%）',
+      },
+      legend: {
+        bottom: 0,
+        textStyle: { color: token('--text-muted'), fontSize: 11 },
+        itemWidth: 10,
+        itemHeight: 10,
+      },
+      series: [
+        {
+          name: '资产分布',
+          type: 'pie',
+          radius: ['46%', '72%'],
+          center: ['50%', '43%'],
+          avoidLabelOverlap: true,
+          itemStyle: {
+            borderRadius: 6,
+            borderColor: token('--bg-panel-solid'),
+            borderWidth: 2,
+          },
+          label: { show: false },
+          data: data.length > 0 ? data : [{ name: '暂无资产', value: 1 }],
+        },
+      ],
+    })
+
+    const onResize = () => chart.resize()
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      chart.dispose()
+    }
+  }, [overview])
+
+  return <div ref={ref} className="pf-chart-box" />
+}
+
+export default function PortfolioPage() {
+  const { user } = useAuth()
+  const [overview, setOverview] = useState<PortfolioOverviewView | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+
+  const [importOpen, setImportOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [editHolding, setEditHolding] = useState<HoldingView | null>(null)
+  const [addModalOpen, setAddModalOpen] = useState(false)
+  const [pushing, setPushing] = useState(false)
+  const [pushPreview, setPushPreview] = useState<string | null>(null)
+  const [channels, setChannels] = useState<UserPushChannelOption[]>([])
+  const [showLogs, setShowLogs] = useState(false)
+
+  // 手动添加/编辑表单状态
+  const [formCode, setFormCode] = useState('')
+  const [formName, setFormName] = useState('')
+  const [formGroup, setFormGroup] = useState('stock_core')
+  const [formShares, setFormShares] = useState('')
+  const [formAvgCost, setFormAvgCost] = useState('')
+  const [formNote, setFormNote] = useState('')
+  const [savingHolding, setSavingHolding] = useState(false)
+
+  // 监控设置弹窗状态
+  const [setBroker, setSetBroker] = useState('')
+  const [setCash, setSetCash] = useState('0')
+  const [setMaxSingle, setSetMaxSingle] = useState('25')
+  const [setMaxGroup, setSetMaxGroup] = useState('40')
+  const [setPremiumWarn, setSetPremiumWarn] = useState('1.5')
+  const [setStopLoss, setSetStopLoss] = useState('-12')
+  const [setTakeProfit, setSetTakeProfit] = useState('25')
+  const [setPushEnabled, setSetPushEnabled] = useState(false)
+  const [setChannelIds, setSetChannelIds] = useState<number[]>([])
+  const [setTargets, setSetTargets] = useState<Record<string, string>>({})
+  const [savingSettings, setSavingSettings] = useState(false)
+
+  const loadOverview = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true)
+    else setLoading(true)
+    setError('')
+    try {
+      const data = await fetchPortfolioOverview()
+      setOverview(data)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载个人持仓总览失败')
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadOverview(false)
+  }, [loadOverview])
+
+  // 检测浏览器 localStorage 旧 ETF 仓位是否可一键迁移上云
+  const legacyLocalHoldings = useMemo(() => {
+    if (!user?.id || !overview || overview.readOnly || overview.totalCount > 0) return []
+    const legacy = readPortfolio(`briefmind_etf_portfolio_v1_${user.id}`)
+    return legacy.holdings.filter(h => h.shares > 0 && h.cost > 0)
+  }, [user?.id, overview])
+
+  async function handleMigrateLegacy() {
+    if (legacyLocalHoldings.length === 0) return
+    setError('')
+    setMessage('')
+    try {
+      const res = await confirmPortfolioImport({
+        source: 'LOCAL_MIGRATE',
+        syncMode: 'REPLACE',
+        updateCashBalance: false,
+        rows: legacyLocalHoldings.map(h => ({
+          rawCode: h.code,
+          name: h.name,
+          assetGroup: h.group,
+          shares: h.shares,
+          avgCost: Number((h.cost / h.shares).toFixed(4)),
+          totalCost: h.cost,
+        })),
+      })
+      setMessage(`已将本地浏览器旧仓位迁移上云：${res.summary}`)
+      await loadOverview(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '迁移本地仓位失败')
+    }
+  }
+
+  function openAddModal(existing?: HoldingView) {
+    setError('')
+    if (existing) {
+      setEditHolding(existing)
+      setFormCode(existing.rawCode)
+      setFormName(existing.name)
+      setFormGroup(existing.assetGroup)
+      setFormShares(String(existing.shares))
+      setFormAvgCost(String(existing.avgCost))
+      setFormNote(existing.note ?? '')
+    } else {
+      setEditHolding(null)
+      setFormCode('')
+      setFormName('')
+      setFormGroup('stock_core')
+      setFormShares('')
+      setFormAvgCost('')
+      setFormNote('')
+    }
+    setAddModalOpen(true)
+  }
+
+  async function handleSaveHolding(e: FormEvent) {
+    e.preventDefault()
+    setError('')
+    setMessage('')
+    const shares = Number(formShares)
+    const avgCost = Number(formAvgCost)
+    if (!/^[0135689]\d{5}$/.test(formCode.trim())) {
+      setError('请输入有效的 6 位股票或 ETF 代码')
+      return
+    }
+    if (!Number.isInteger(shares) || shares <= 0) {
+      setError('持股/份额必须为正整数')
+      return
+    }
+    if (!Number.isFinite(avgCost) || avgCost <= 0) {
+      setError('成本价必须为正数')
+      return
+    }
+    setSavingHolding(true)
+    try {
+      const updated = await upsertPortfolioHolding({
+        code: formCode.trim(),
+        name: formName.trim() || undefined,
+        assetGroup: formGroup,
+        shares,
+        avgCost,
+        note: formNote.trim() || undefined,
+      })
+      setOverview(updated)
+      setAddModalOpen(false)
+      setMessage(`已保存 ${formCode.trim()} 持仓记录并刷新诊断`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存持仓失败')
+    } finally {
+      setSavingHolding(false)
+    }
+  }
+
+  async function handleDeleteHolding(h: HoldingView) {
+    if (!window.confirm(`确定从云端持仓中移除「${h.name}（${h.rawCode}）」吗？`)) return
+    setError('')
+    setMessage('')
+    try {
+      const updated = await deletePortfolioHolding(h.rawCode)
+      setOverview(updated)
+      setMessage(`已移除 ${h.name}（${h.rawCode}）`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '删除持仓失败')
+    }
+  }
+
+  async function openSettingsModal() {
+    if (!overview) return
+    const acc = overview.account
+    setSetBroker(acc.brokerName)
+    setSetCash(String(acc.cashBalance ?? 0))
+    setSetMaxSingle(String(acc.maxSingleWeightPct ?? 25))
+    setSetMaxGroup(String(acc.maxGroupWeightPct ?? 40))
+    setSetPremiumWarn(String(acc.premiumWarnPct ?? 1.5))
+    setSetStopLoss(String(acc.stopLossWarnPct ?? -12))
+    setSetTakeProfit(String(acc.takeProfitWarnPct ?? 25))
+    setSetPushEnabled(Boolean(acc.pushEnabled))
+    setSetChannelIds(acc.pushChannelIds ?? [])
+    const targetMap: Record<string, string> = {}
+    for (const g of overview.assetGroups) {
+      const v = acc.targetAllocations?.[g.key]
+      targetMap[g.key] = v != null ? String(v) : ''
+    }
+    targetMap.cash = acc.targetAllocations?.cash != null ? String(acc.targetAllocations.cash) : ''
+    setSetTargets(targetMap)
+    setSettingsOpen(true)
+    const chList = await fetchUserPushChannels()
+    setChannels(chList)
+  }
+
+  async function handleSaveSettings(e: FormEvent) {
+    e.preventDefault()
+    setError('')
+    setMessage('')
+    setSavingSettings(true)
+    try {
+      const targetAllocations: Record<string, number> = {}
+      for (const [k, raw] of Object.entries(setTargets)) {
+        const n = Number(raw)
+        if (raw.trim() && Number.isFinite(n) && n > 0) {
+          targetAllocations[k] = n
+        }
+      }
+      await updatePortfolioSettings({
+        brokerName: setBroker.trim() || '中国银河证券（同花顺）',
+        cashBalance: Number(setCash) || 0,
+        maxSingleWeightPct: Number(setMaxSingle) || 25,
+        maxGroupWeightPct: Number(setMaxGroup) || 40,
+        premiumWarnPct: Number(setPremiumWarn) || 1.5,
+        stopLossWarnPct: Number(setStopLoss) || -12,
+        takeProfitWarnPct: Number(setTakeProfit) || 25,
+        pushEnabled: setPushEnabled,
+        pushChannelIds: setChannelIds,
+        targetAllocations,
+      })
+      setSettingsOpen(false)
+      setMessage('监控规则、目标配比与自动推送设置已保存')
+      await loadOverview(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存设置失败')
+    } finally {
+      setSavingSettings(false)
+    }
+  }
+
+  async function handlePushNow() {
+    setError('')
+    setMessage('')
+    setPushPreview(null)
+    setPushing(true)
+    try {
+      const res = await pushPortfolioReportNow()
+      setMessage(
+        `持仓体检报告已发送：成功 ${res.sentChannels} 个渠道${res.failedChannels > 0 ? `，失败 ${res.failedChannels} 个` : ''}`,
+      )
+      setPushPreview(res.markdownPreview)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '发送体检报告失败')
+    } finally {
+      setPushing(false)
+    }
+  }
+
+  if (loading && !overview) {
+    return (
+      <div className="pf-page">
+        <div className="pf-card">
+          <div className="pf-empty">正在加载云端持仓与实时估值体检...</div>
+        </div>
+      </div>
+    )
+  }
+
+  if (!overview) {
+    return (
+      <div className="pf-page">
+        <div className="pf-banner pf-banner-err">
+          <span>{error || '无法加载个人持仓数据'}</span>
+          <button type="button" className="pf-btn pf-btn-sm" onClick={() => loadOverview(false)}>
+            重试
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="pf-page">
+      {/* 顶部 Hero */}
+      <section className="pf-hero">
+        <div className="pf-hero-main">
+          <div className="pf-eyebrow">
+            <span>个人实盘持仓监控中心</span>
+            <span className="pf-pill pf-pill-teal">{syncSourceLabel(overview.account.syncSource)}</span>
+            {overview.demoMode && <span className="pf-pill pf-pill-demo">公开演示只读模式</span>}
+            {overview.account.pushEnabled && (
+              <span className="pf-pill pf-pill-teal">工作日 15:15 自动体检推送已开启</span>
+            )}
+          </div>
+          <h2 className="pf-hero-title">{overview.account.brokerName}</h2>
+          <p className="pf-hero-desc">
+            最近同步：{overview.account.lastSyncAt || '尚未导入'} · 行情源：{overview.quoteSource}
+            {overview.quoteAsOf ? `（${overview.quoteAsOf}）` : ''} · 复用本地数仓零外呼估值分位与实时 ETF 溢价风控
+          </p>
+        </div>
+
+        <div className="pf-hero-actions">
+          <button
+            type="button"
+            className="pf-btn pf-btn-primary"
+            disabled={overview.readOnly}
+            onClick={() => setImportOpen(true)}
+          >
+            同花顺导入（CSV / 截图 / 文本）
+          </button>
+          <button
+            type="button"
+            className="pf-btn"
+            disabled={overview.readOnly}
+            onClick={() => openAddModal()}
+          >
+            + 手动录入
+          </button>
+          <button
+            type="button"
+            className="pf-btn pf-btn-accent"
+            disabled={overview.readOnly || pushing || overview.totalCount === 0}
+            onClick={handlePushNow}
+          >
+            {pushing ? '发送中...' : '立即推送体检报告'}
+          </button>
+          <button
+            type="button"
+            className="pf-btn"
+            disabled={overview.readOnly}
+            onClick={openSettingsModal}
+          >
+            监控规则与推送设置
+          </button>
+          <button
+            type="button"
+            className="pf-btn"
+            disabled={refreshing}
+            onClick={() => loadOverview(true)}
+          >
+            {refreshing ? '刷新中...' : '刷新行情'}
+          </button>
+        </div>
+      </section>
+
+      {legacyLocalHoldings.length > 0 && (
+        <div className="pf-banner pf-banner-info">
+          <span>
+            检测到您此前在「代码查询」页本地浏览器保存了 <strong>{legacyLocalHoldings.length} 只 ETF 持仓</strong>，可一键迁移至云端开启自动监控与推送。
+          </span>
+          <button type="button" className="pf-btn pf-btn-sm pf-btn-primary" onClick={handleMigrateLegacy}>
+            一键迁移本地旧仓位上云
+          </button>
+        </div>
+      )}
+
+      {message && <div className="pf-banner pf-banner-ok">{message}</div>}
+      {error && <div className="pf-banner pf-banner-err">{error}</div>}
+
+      {/* 六宫格核心资产 KPI */}
+      <section className="pf-kpi-grid" aria-label="持仓核心资产指标">
+        <div className="pf-kpi-card">
+          <span className="pf-kpi-label">账户总资产（含现金）</span>
+          <span className="pf-kpi-value">{money(overview.totalAssets)}</span>
+          <span className="pf-kpi-sub">持仓 {overview.totalCount} 只（实价覆盖 {overview.pricedCount}）</span>
+        </div>
+        <div className="pf-kpi-card">
+          <span className="pf-kpi-label">最新持仓市值</span>
+          <span className="pf-kpi-value">{money(overview.totalMarketValue)}</span>
+          <span className="pf-kpi-sub">总仓位水位 {overview.positionRatioPct.toFixed(1)}%</span>
+        </div>
+        <div className="pf-kpi-card">
+          <span className="pf-kpi-label">累计浮动盈亏</span>
+          <span className={`pf-kpi-value ${pnlClass(overview.totalPnl)}`}>
+            {signedMoney(overview.totalPnl)}
+          </span>
+          <span className={`pf-kpi-sub ${pnlClass(overview.totalPnlPct)}`}>
+            盈亏率 {signedPct(overview.totalPnlPct)} · 成本 {money(overview.totalCost)}
+          </span>
+        </div>
+        <div className="pf-kpi-card">
+          <span className="pf-kpi-label">今日预估盈亏</span>
+          <span className={`pf-kpi-value ${pnlClass(overview.todayPnl)}`}>
+            {signedMoney(overview.todayPnl)}
+          </span>
+          <span className={`pf-kpi-sub ${pnlClass(overview.todayPnlPct)}`}>
+            今日估算 {signedPct(overview.todayPnlPct)}
+          </span>
+        </div>
+        <div className="pf-kpi-card">
+          <span className="pf-kpi-label">可用现金余额</span>
+          <span className="pf-kpi-value">{money(overview.cashBalance)}</span>
+          <span className="pf-kpi-sub">
+            现金占比{' '}
+            {overview.totalAssets > 0
+              ? ((overview.cashBalance / overview.totalAssets) * 100).toFixed(1)
+              : '0.0'}
+            %
+          </span>
+        </div>
+        <div className="pf-kpi-card">
+          <span className="pf-kpi-label">组合健康评分</span>
+          <span className="pf-kpi-value" style={{ color: 'var(--teal)' }}>
+            {overview.health.score} / 100
+          </span>
+          <span className="pf-kpi-sub">
+            {overview.health.gradeLabel} · {overview.alerts.length} 条监控提示
+          </span>
+        </div>
+      </section>
+
+      {/* 健康分拆解 + 实时监控预警 */}
+      <section className="pf-diag-grid">
+        <div className="pf-card">
+          <div className="pf-card-head">
+            <h3 className="pf-card-title">组合健康度体检</h3>
+            <span className="pf-card-sub">4 维客观量化</span>
+          </div>
+          <div className="pf-health-score-row">
+            <span className="pf-health-num">{overview.health.score}</span>
+            <span className="pf-health-grade">{overview.health.gradeLabel}</span>
+          </div>
+          <div className="pf-health-bars">
+            {[
+              ['分散程度', overview.health.diversificationScore],
+              ['仓位纪律', overview.health.positionDisciplineScore],
+              ['估值安全垫', overview.health.valuationMarginScore],
+              ['溢价与风控', overview.health.riskControlScore],
+            ].map(([label, val]) => (
+              <div key={String(label)} className="pf-health-bar-item">
+                <span>{label}</span>
+                <div className="pf-bar-track">
+                  <div className="pf-bar-fill" style={{ width: `${(Number(val) / 25) * 100}%` }} />
+                </div>
+                <span className="pf-num">{val}/25</span>
+              </div>
+            ))}
+          </div>
+          <ul className="pf-checklist">
+            {overview.health.checklist.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="pf-card">
+          <div className="pf-card-head">
+            <h3 className="pf-card-title">实时风险预警与复核清单</h3>
+            <span className="pf-card-sub">
+              单标的上限 {overview.account.maxSingleWeightPct}% · 赛道上限 {overview.account.maxGroupWeightPct}% · ETF 溢价预警{' '}
+              {overview.account.premiumWarnPct}%
+            </span>
+          </div>
+
+          {overview.alerts.length === 0 ? (
+            <div className="pf-empty">
+              <span>当前所有持仓仓位分散度、ETF 溢价与回撤均在预设规则范围内。</span>
+            </div>
+          ) : (
+            <div className="pf-alert-list">
+              {overview.alerts.map(a => (
+                <div key={a.id} className={`pf-alert-item pf-alert-${a.severity}`}>
+                  <div className="pf-alert-top">
+                    <span className="pf-alert-title">
+                      <span className={`pf-sev-badge pf-sev-${a.severity}`}>
+                        {a.severity === 'HIGH' ? '高优' : a.severity === 'WARN' ? '关注' : '提示'}
+                      </span>
+                      {a.title}
+                    </span>
+                    {a.rawCode && (
+                      <Link to={`/code-lookup?code=${a.rawCode}`} className="pf-btn pf-btn-sm">
+                        去代码查询核验 →
+                      </Link>
+                    )}
+                  </div>
+                  <div className="pf-alert-detail">{a.detail}</div>
+                  <div className="pf-alert-suggestion">复核建议：{a.suggestion}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 持仓明细监控表 */}
+      <section className="pf-card">
+        <div className="pf-card-head">
+          <div>
+            <h3 className="pf-card-title">实盘持仓明细与逐只体检</h3>
+            <span className="pf-card-sub">支持 A 股个股与 ETF 混排；点击标的名称直达「代码查询」查看完整六维评分与深度研报</span>
+          </div>
+          {!overview.readOnly && (
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="pf-btn pf-btn-sm pf-btn-primary" onClick={() => setImportOpen(true)}>
+                更新同花顺持仓
+              </button>
+              <button type="button" className="pf-btn pf-btn-sm" onClick={() => openAddModal()}>
+                + 新增一只
+              </button>
+            </div>
+          )}
+        </div>
+
+        {overview.holdings.length === 0 ? (
+          <div className="pf-empty">
+            <strong>您尚未导入任何云端持仓</strong>
+            <span>点击「同花顺导入」上传银河/同花顺 PC 端导出的 CSV/XLS，或直接粘贴手机同花顺截图文字即可 5 秒开启监控。</span>
+            {!overview.readOnly && (
+              <button type="button" className="pf-btn pf-btn-primary" onClick={() => setImportOpen(true)}>
+                立即导入同花顺持仓
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="pf-table-wrap">
+            <table className="pf-table">
+              <thead>
+                <tr>
+                  <th>标的 / 分类</th>
+                  <th className="pf-num">持仓 / 可用</th>
+                  <th className="pf-num">成本价 / 现价</th>
+                  <th className="pf-num">最新市值 / 占比</th>
+                  <th className="pf-num">今日涨跌</th>
+                  <th className="pf-num">累计浮盈</th>
+                  <th>本地估值与风控诊断</th>
+                  {!overview.readOnly && <th className="pf-num">操作</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {overview.holdings.map(h => (
+                  <tr key={h.instrumentCode}>
+                    <td>
+                      <div className="pf-stock-cell">
+                        <Link to={`/code-lookup?code=${h.rawCode}`} className="pf-stock-link">
+                          {h.name}
+                        </Link>
+                        <div className="pf-stock-meta">
+                          <span>{h.rawCode}</span>
+                          <span className="pf-tag">{h.assetType === 'ETF' ? 'ETF' : '股票'}</span>
+                          <span className="pf-tag">{h.assetGroupLabel}</span>
+                          {h.diagnosis?.industry && <span className="pf-tag">{h.diagnosis.industry}</span>}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="pf-num">
+                      <div>{h.shares.toLocaleString('zh-CN')}</div>
+                      <div className="pf-kpi-sub">
+                        可用 {h.availableShares != null ? h.availableShares.toLocaleString('zh-CN') : '--'}
+                      </div>
+                    </td>
+                    <td className="pf-num">
+                      <div>{priceText(h.livePrice)}</div>
+                      <div className="pf-kpi-sub">成本 {priceText(h.avgCost)}</div>
+                      {h.assetType === 'ETF' && h.premiumRatePct != null && (
+                        <div style={{ marginTop: 2 }}>
+                          <span
+                            className={`pf-tag ${
+                              h.premiumRatePct >= 3
+                                ? 'pf-tag-high'
+                                : h.premiumRatePct >= overview.account.premiumWarnPct
+                                  ? 'pf-tag-warn'
+                                  : ''
+                            }`}
+                          >
+                            溢价 {signedPct(h.premiumRatePct)}
+                          </span>
+                        </div>
+                      )}
+                    </td>
+                    <td className="pf-num">
+                      <div>{money(h.marketValue)}</div>
+                      <div className="pf-kpi-sub">占比 {h.weightPct.toFixed(2)}%</div>
+                      <div className="pf-weight-bar">
+                        <div
+                          className="pf-weight-fill"
+                          style={{ width: `${Math.min(100, h.weightPct)}%` }}
+                        />
+                      </div>
+                    </td>
+                    <td className={`pf-num ${pnlClass(h.pctChange)}`}>
+                      <div>{signedPct(h.pctChange)}</div>
+                      <div className="pf-kpi-sub">{signedMoney(h.todayPnl)}</div>
+                    </td>
+                    <td className={`pf-num ${pnlClass(h.pnl)}`}>
+                      <div>{signedMoney(h.pnl)}</div>
+                      <div className="pf-kpi-sub">{signedPct(h.pnlPct)}</div>
+                    </td>
+                    <td>
+                      {h.diagnosis && (
+                        <div className="pf-diag-cell">
+                          <div className="pf-diag-tags">
+                            <span
+                              className={`pf-tag ${
+                                h.diagnosis.positionKey === 'LOW'
+                                  ? 'pf-tag-low'
+                                  : h.diagnosis.positionKey === 'HIGH'
+                                    ? 'pf-tag-high'
+                                    : 'pf-tag-neutral'
+                              }`}
+                            >
+                              {h.diagnosis.positionLabel}
+                            </span>
+                            {h.diagnosis.trendKey !== 'UNKNOWN' && (
+                              <span className="pf-tag">{h.diagnosis.trendLabel}</span>
+                            )}
+                            {h.diagnosis.pePercentile != null && (
+                              <span className="pf-tag">PE分位 {h.diagnosis.pePercentile.toFixed(0)}%</span>
+                            )}
+                            {h.diagnosis.pricePercentile != null && (
+                              <span className="pf-tag">1年价位 {h.diagnosis.pricePercentile.toFixed(0)}%</span>
+                            )}
+                            {h.diagnosis.pulseQuadrantLabel && (
+                              <span className="pf-tag pf-tag-neutral">{h.diagnosis.pulseQuadrantLabel}</span>
+                            )}
+                          </div>
+                          <div className="pf-diag-hint">{h.diagnosis.observationHint}</div>
+                        </div>
+                      )}
+                    </td>
+                    {!overview.readOnly && (
+                      <td className="pf-num">
+                        <div style={{ display: 'inline-flex', gap: 6 }}>
+                          <button type="button" className="pf-btn pf-btn-sm" onClick={() => openAddModal(h)}>
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            className="pf-btn pf-btn-sm pf-btn-danger"
+                            onClick={() => handleDeleteHolding(h)}
+                          >
+                            移除
+                          </button>
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* 资产分布与目标再平衡 */}
+      <section className="pf-card">
+        <div className="pf-card-head">
+          <div>
+            <h3 className="pf-card-title">资产分布与目标配比再平衡核算</h3>
+            <span className="pf-card-sub">可在「监控规则与推送设置」中设定各类资产目标权重，自动测算偏离度与参考调整额</span>
+          </div>
+          {!overview.readOnly && (
+            <button type="button" className="pf-btn pf-btn-sm" onClick={openSettingsModal}>
+              编辑目标配比
+            </button>
+          )}
+        </div>
+
+        <div className="pf-alloc-grid">
+          <AllocationDonut overview={overview} />
+          <div className="pf-table-wrap">
+            <table className="pf-table">
+              <thead>
+                <tr>
+                  <th>资产类别</th>
+                  <th className="pf-num">当前市值</th>
+                  <th className="pf-num">实际占比</th>
+                  <th className="pf-num">目标占比</th>
+                  <th className="pf-num">偏离度</th>
+                  <th className="pf-num">再平衡参考差额</th>
+                </tr>
+              </thead>
+              <tbody>
+                {overview.allocations.map(a => (
+                  <tr key={a.groupKey}>
+                    <td>
+                      <strong>{a.groupLabel}</strong>
+                    </td>
+                    <td className="pf-num">{money(a.marketValue)}</td>
+                    <td className="pf-num">{a.actualPct.toFixed(2)}%</td>
+                    <td className="pf-num">{a.targetPct > 0 ? `${a.targetPct.toFixed(2)}%` : '未设'}</td>
+                    <td className={`pf-num ${a.targetPct > 0 ? pnlClass(a.diffPct) : ''}`}>
+                      {a.targetPct > 0 ? signedPct(a.diffPct) : '--'}
+                    </td>
+                    <td className="pf-num">
+                      {a.targetPct > 0
+                        ? a.suggestedDeltaAmount > 0
+                          ? `欠配 +${money(a.suggestedDeltaAmount)}`
+                          : a.suggestedDeltaAmount < 0
+                            ? `超配 ${money(a.suggestedDeltaAmount)}`
+                            : '基本平衡'
+                        : '--'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      {/* 手动推送预览（如果有） */}
+      {pushPreview && (
+        <section className="pf-card">
+          <div className="pf-card-head">
+            <h3 className="pf-card-title">本次已推送体检简报预览</h3>
+            <button type="button" className="pf-btn pf-btn-sm" onClick={() => setPushPreview(null)}>
+              收起
+            </button>
+          </div>
+          <pre
+            style={{
+              margin: 0,
+              whiteSpace: 'pre-wrap',
+              fontSize: 12.5,
+              color: 'var(--text-muted)',
+              lineHeight: 1.6,
+            }}
+          >
+            {pushPreview}
+          </pre>
+        </section>
+      )}
+
+      {/* 同步审计日志 */}
+      {overview.syncLogs.length > 0 && (
+        <section className="pf-card">
+          <div className="pf-card-head">
+            <h3 className="pf-card-title">持仓同步记录（最近 {overview.syncLogs.length} 次）</h3>
+            <button type="button" className="pf-btn pf-btn-sm" onClick={() => setShowLogs(v => !v)}>
+              {showLogs ? '收起记录' : '展开记录'}
+            </button>
+          </div>
+          {showLogs && (
+            <div className="pf-table-wrap">
+              <table className="pf-table">
+                <thead>
+                  <tr>
+                    <th>同步时间</th>
+                    <th>来源</th>
+                    <th>模式</th>
+                    <th className="pf-num">持仓只数</th>
+                    <th className="pf-num">总成本</th>
+                    <th>说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overview.syncLogs.map(item => (
+                    <tr key={item.id}>
+                      <td>{item.createdAt || '--'}</td>
+                      <td>{syncSourceLabel(item.syncSource)}</td>
+                      <td>{item.syncMode === 'REPLACE' ? '全量覆盖' : '增量合并'}</td>
+                      <td className="pf-num">{item.holdingsCount}</td>
+                      <td className="pf-num">{money(item.totalCost)}</td>
+                      <td>{item.summary}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      <p className="pf-disclaimer">{overview.disclaimer}</p>
+
+      {/* 同花顺一键导入弹窗 */}
+      <TonghuashunImportModal
+        open={importOpen}
+        assetGroups={overview.assetGroups}
+        ocrCapability={overview.ocrCapability}
+        onClose={() => setImportOpen(false)}
+        onImported={async summary => {
+          setMessage(summary)
+          await loadOverview(true)
+        }}
+      />
+
+      {/* 手动录入/编辑单只持仓弹窗 */}
+      {addModalOpen && (
+        <div className="pf-modal-backdrop" onClick={() => setAddModalOpen(false)}>
+          <div className="pf-modal pf-modal-sm" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true">
+            <div className="pf-modal-head">
+              <h3 className="pf-modal-title">{editHolding ? `编辑持仓 · ${editHolding.name}` : '手动录入单只持仓'}</h3>
+              <button type="button" className="pf-btn pf-btn-sm" onClick={() => setAddModalOpen(false)}>
+                关闭
+              </button>
+            </div>
+            <form onSubmit={handleSaveHolding} className="pf-form-grid">
+              <label className="pf-field">
+                <span>6 位证券代码（股票或 ETF）</span>
+                <input
+                  className="pf-input"
+                  value={formCode}
+                  disabled={Boolean(editHolding)}
+                  placeholder="如 510300 / 600519"
+                  onChange={e => setFormCode(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="pf-field">
+                <span>证券简称（可留空自动匹配）</span>
+                <input
+                  className="pf-input"
+                  value={formName}
+                  placeholder="如 沪深300ETF"
+                  onChange={e => setFormName(e.target.value)}
+                />
+              </label>
+              <label className="pf-field">
+                <span>资产分类</span>
+                <select className="pf-select" value={formGroup} onChange={e => setFormGroup(e.target.value)}>
+                  {overview.assetGroups.map(g => (
+                    <option key={g.key} value={g.key}>
+                      {g.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="pf-field">
+                <span>持股 / 份额（正整数）</span>
+                <input
+                  className="pf-input"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={formShares}
+                  onChange={e => setFormShares(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="pf-field">
+                <span>成本价（元）</span>
+                <input
+                  className="pf-input"
+                  type="number"
+                  min={0.0001}
+                  step={0.001}
+                  value={formAvgCost}
+                  onChange={e => setFormAvgCost(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="pf-field">
+                <span>备注（可选）</span>
+                <input
+                  className="pf-input"
+                  value={formNote}
+                  placeholder="如 底仓长期持有"
+                  onChange={e => setFormNote(e.target.value)}
+                />
+              </label>
+              <div className="pf-field-full pf-modal-foot">
+                <span className="pf-card-sub">保存后将立即刷新实时行情与本地估值诊断</span>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="pf-btn" onClick={() => setAddModalOpen(false)}>
+                    取消
+                  </button>
+                  <button type="submit" className="pf-btn pf-btn-primary" disabled={savingHolding}>
+                    {savingHolding ? '保存中...' : '保存持仓'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 监控规则、目标配比与自动推送设置弹窗 */}
+      {settingsOpen && (
+        <div className="pf-modal-backdrop" onClick={() => setSettingsOpen(false)}>
+          <div className="pf-modal" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true">
+            <div className="pf-modal-head">
+              <h3 className="pf-modal-title">持仓监控阈值、目标配比与自动推送设置</h3>
+              <button type="button" className="pf-btn pf-btn-sm" onClick={() => setSettingsOpen(false)}>
+                关闭
+              </button>
+            </div>
+            <form onSubmit={handleSaveSettings} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div className="pf-form-grid">
+                <label className="pf-field">
+                  <span>账户名称 / 券商备注</span>
+                  <input className="pf-input" value={setBroker} onChange={e => setSetBroker(e.target.value)} />
+                </label>
+                <label className="pf-field">
+                  <span>可用现金余额（元）</span>
+                  <input
+                    className="pf-input"
+                    type="number"
+                    min={0}
+                    step={0.01}
+                    value={setCash}
+                    onChange={e => setSetCash(e.target.value)}
+                  />
+                </label>
+                <label className="pf-field">
+                  <span>单标的超配预警上限（%）</span>
+                  <input
+                    className="pf-input"
+                    type="number"
+                    min={5}
+                    max={100}
+                    step={1}
+                    value={setMaxSingle}
+                    onChange={e => setSetMaxSingle(e.target.value)}
+                  />
+                </label>
+                <label className="pf-field">
+                  <span>同类别赛道集中度上限（%）</span>
+                  <input
+                    className="pf-input"
+                    type="number"
+                    min={10}
+                    max={100}
+                    step={1}
+                    value={setMaxGroup}
+                    onChange={e => setSetMaxGroup(e.target.value)}
+                  />
+                </label>
+                <label className="pf-field">
+                  <span>ETF 场内溢价预警阈值（%）</span>
+                  <input
+                    className="pf-input"
+                    type="number"
+                    min={0.2}
+                    max={15}
+                    step={0.1}
+                    value={setPremiumWarn}
+                    onChange={e => setSetPremiumWarn(e.target.value)}
+                  />
+                </label>
+                <label className="pf-field">
+                  <span>单标的浮亏复核线（%，如 -12）</span>
+                  <input
+                    className="pf-input"
+                    type="number"
+                    min={-80}
+                    max={-1}
+                    step={1}
+                    value={setStopLoss}
+                    onChange={e => setSetStopLoss(e.target.value)}
+                  />
+                </label>
+                <label className="pf-field">
+                  <span>单标的浮盈提示线（%，如 25）</span>
+                  <input
+                    className="pf-input"
+                    type="number"
+                    min={5}
+                    max={500}
+                    step={1}
+                    value={setTakeProfit}
+                    onChange={e => setSetTakeProfit(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div>
+                <div className="pf-card-sub" style={{ marginBottom: 8 }}>
+                  <strong>目标资产配置比例（%，留空表示不参与再平衡核算，各项之和不超过 100%）</strong>
+                </div>
+                <div className="pf-form-grid">
+                  {[...overview.assetGroups, { key: 'cash', label: '可用现金' }].map(g => (
+                    <label key={g.key} className="pf-field">
+                      <span>{g.label}（%）</span>
+                      <input
+                        className="pf-input pf-input-sm"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        placeholder="留空不限"
+                        value={setTargets[g.key] ?? ''}
+                        onChange={e => setSetTargets(prev => ({ ...prev, [g.key]: e.target.value }))}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pf-guide-box">
+                <label className="pf-check-row" style={{ marginBottom: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={setPushEnabled}
+                    onChange={e => setSetPushEnabled(e.target.checked)}
+                  />
+                  <strong>开启工作日自动持仓监控推送（15:15 盘后体检汇总 + 盘中 ≥3% 高溢价 / ≥5% 剧烈波动异动提醒）</strong>
+                </label>
+                {channels.length === 0 ? (
+                  <div>
+                    当前未检测到已启用的推送渠道，可先前往 <Link to="/channels">推送渠道</Link> 配置企业微信、飞书、钉钉或邮箱。
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 6 }}>
+                    {channels
+                      .filter(c => c.enabled)
+                      .map(ch => {
+                        const checked = setChannelIds.includes(ch.id)
+                        return (
+                          <label key={ch.id} className="pf-check-row">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={e => {
+                                if (e.target.checked) {
+                                  setSetChannelIds(prev => [...prev, ch.id])
+                                } else {
+                                  setSetChannelIds(prev => prev.filter(id => id !== ch.id))
+                                }
+                              }}
+                            />
+                            <span>
+                              {ch.name}（{ch.channelType}）
+                            </span>
+                          </label>
+                        )
+                      })}
+                    <span className="pf-card-sub">（全部不勾选时默认发往您所有已启用的推送渠道）</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="pf-modal-foot">
+                <span className="pf-card-sub">配置即时生效并自动重算健康分与预警</span>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="pf-btn" onClick={() => setSettingsOpen(false)}>
+                    取消
+                  </button>
+                  <button type="submit" className="pf-btn pf-btn-primary" disabled={savingSettings}>
+                    {savingSettings ? '保存中...' : '保存设置'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

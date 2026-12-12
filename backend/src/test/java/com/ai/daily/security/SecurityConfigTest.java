@@ -41,7 +41,7 @@ class SecurityConfigTest {
                 "/api/etf-prices/510300/latest", "/api/etf-prices/ingest",
                 "/api/health", "/api/push/wechat", "/api/reports/dispatch-due",
                 "/api/reports/record-delivery", "/api/market-pulse", "/api/market-pulse/ingest-daily",
-                "/api/strategy-backtest/bootstrap"
+                "/api/strategy-backtest/bootstrap", "/api/portfolio/overview"
         })
         String ok() {
             return "ok";
@@ -75,6 +75,8 @@ class SecurityConfigTest {
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(get("/api/strategy-backtest/bootstrap"))
                 .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/portfolio/overview"))
+                .andExpect(status().isUnauthorized());
 
         mockMvc.perform(get("/api/reports"))
                 .andExpect(status().isUnauthorized())
@@ -98,6 +100,7 @@ class SecurityConfigTest {
         mockMvc.perform(get("/api/stats/dashboard").with(demo)).andExpect(status().isOk());
         mockMvc.perform(get("/api/market-pulse").with(demo)).andExpect(status().isOk());
         mockMvc.perform(get("/api/strategy-backtest/bootstrap").with(demo)).andExpect(status().isOk());
+        mockMvc.perform(get("/api/portfolio/overview").with(demo)).andExpect(status().isOk());
         mockMvc.perform(get("/api/auth/me").with(demo)).andExpect(status().isOk());
         mockMvc.perform(get("/api/reports/internal/export").with(demo)).andExpect(status().isForbidden());
     }

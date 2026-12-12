@@ -4,9 +4,17 @@
 
 ## 当前阶段
 
-已完成第一站量化逻辑精度升级与第二站数据链路去重降风控优化（ADR-023：前复权除权断点漂移自动检测与全量覆写、`DecisionEngine` 位置与趋势解耦 + 海外/港股 ETF 盈利门禁豁免 + ETF 实时 IOPV 高溢价风控拦截、季报财务指标 TTM/年报口径归一化、`InvestmentScoreModel` `code-lookup-v2-p7` 接通个股同行位置 / ETF 折溢价 / 指数盈利与行业景气 3 项已有数据维度、稳健档权重与回测引擎 20% 涨跌停修正、Java/Python 每日全市场快照去重合并、周末非交易日调度门禁及高市值个股财报与估值独立按需增量抓取）；全栈单测与打包全绿。
+已完成「个人实盘持仓监控中心与同花顺零风控打通（方案 A / ADR-024）」全栈落地（云端三表自动补建、同花顺 PC 多格式 CSV/TSV/HTML-XLS/标准 XLSX + 手机无代码截图文字按本地标的库名称反查导入、单次批量腾讯行情与零外呼数仓估值/IOPV 溢价/消息面四象限体检、0–100 组合健康分与再平衡核算、工作日 15:15 盘后体检及盘中高门槛异动自动推送、独立 `/portfolio` 页面与旧本地仓位一键迁移），连同第一/二站量化升级与防风控减负（ADR-023）全栈测试与打包全绿。
 
 ## 已完成
+
+- 2026-12-12：完成个人实盘持仓监控中心与同花顺零风控打通（方案 A / ADR-024）：
+  - **云端持仓表与启动自动补表**：新增 `V18__user_portfolio_monitor.sql`（同步 `init.sql`）与 `PortfolioSchemaRepair` / `PortfolioSchemaRepairRunner`，启动幂等补建 `user_portfolio_account`、`user_portfolio_holding`（股票与 ETF 统一持仓）与 `user_portfolio_sync_log`（同步审计日志），并为未来 `MINIQMT` 全自动桥接预留同步来源字段。
+  - **同花顺 0 元多格式导入与三层截图识图**：新增 `TonghuashunHoldingsParser`（纯 Java 零新增依赖解析 GBK/UTF-8 CSV、TSV、HTML 表格 `.xls`、纯 JDK ZIP+XML `.xlsx` 与手机截图 OCR 文本，自动剔除清仓 0 份行、提取可用资金，并支持手机同花顺无 6 位代码场景按本地 5000+ 标的字典名称反查代码）及 `PortfolioVisionOcrClient`（可选视觉 API → 本机免费 RapidOCR → 0 元手机提取文字粘贴三级降级）。
+  - **零外呼持仓体检规则与自动推送**：新增 `PortfolioRules`、`PortfolioService`、`PortfolioMonitorScheduler`、`PortfolioController` 与 `DemoPortfolioFixtures`；合并为 1 次带缓存腾讯批量行情（含 ETF 实时 IOPV 溢价），零外呼批量读取本地数仓日线/估值/市场观察四象限，产出单标的与赛道超配、ETF 溢价风控、浮亏/浮盈复核、再平衡参考差额与 0–100 组合健康分；复用 `PushDispatcher` 在工作日 15:15 推送收盘体检、10:30/14:15 执行高门槛异动巡检（CAS 幂等防重）。
+  - **「我的持仓」前端工作台**：新增 `frontend/src/api/portfolio.ts` 与 `frontend/src/pages/portfolio/`（`PortfolioPage.tsx`、`TonghuashunImportModal.tsx`、`PortfolioPage.css`，100% 复用 `index.css` 语义 Token），接入 `/portfolio` 侧边栏路由与 `PortfolioPanel` 快捷入口，支持 PC 导表/截图 `Ctrl+V`/文本粘贴三合一导入预览修正、ECharts 分布图、目标配比再平衡、监控阈值与渠道配置，以及从浏览器旧 `localStorage` 仓位一键迁移上云。
+  - **验证**：新增 `TonghuashunHoldingsParserTest`（4 项）、`PortfolioRulesTest`（2 项）、`PortfolioSchemaRepairTest`（1 项）并扩展 `SecurityConfigTest`；后端 `mvn package -B` `1217/1217` 全绿并产出 `backend/target/daily-1.0.0.jar`；Python `unittest discover` `572/572` 全绿；前端 `npm run test` 与 `npm run build` 全绿；前端硬编码色值与后端禁止词扫描均为 0 命中。
+  - **未改事项**：重启/部署最新 `backend/target/daily-1.0.0.jar` 后启动自动补建三张持仓表生效；未来若用户在银河证券开通 miniQMT，只需补充本机只读桥接脚本推入同一套持仓接口即可升级方案 C。
 
 - 2026-12-12：完成股票量化逻辑升级与数据链路去重降风控优化（ADR-023 / `code-lookup-v2-p7`）：
   - **前复权除权断点漂移保护**：`OnDemandSyncService`、`EtfLiveKlineService` 与 `automation/scripts/index_pool_sync.py` 增量抓尾页时比对重叠交易日收盘价（阈值 `0.1%`），一旦检测到除权/分红导致前复权因子跳变，自动升级全量历史覆写或阻止脏尾页写入，杜绝新旧复权序列拼接产生假暴跌缺口。
