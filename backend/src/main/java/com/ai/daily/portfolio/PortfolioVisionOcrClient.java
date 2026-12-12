@@ -14,6 +14,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 
 import java.io.BufferedReader;
@@ -21,22 +22,25 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 手机同花顺持仓截图三层识图引擎（默认 0 元本地优先，可选接视觉大模型 API）。
+ * 手机同花顺持仓截图三层识图引擎（自动复用已有 DeepSeek 多模态 API，无需额外配置）。
  *
  * <ol>
- *   <li><b>第 1 层（可选视觉 API）</b>：若配置了 {@code PORTFOLIO_VISION_API_KEY}（兼容 OpenAI 多模态接口，
- *       如通义千问 Qwen-VL / 智谱 GLM-4V），直接抽取结构化 JSON 并转为预览表；</li>
- *   <li><b>第 2 层（0 元本地 OCR）</b>：自动探测宿主机是否安装 {@code rapidocr_onnxruntime}（Python）或 {@code tesseract}，
- *       纯本地 CPU 提取文字并喂给 {@link TonghuashunHoldingsParser} 按名称/代码匹配本地 5000+ 标的库；</li>
- *   <li><b>第 3 层（0 元无缝兜底）</b>：若两层均未就绪，明确返回友好指引，提示用户可用手机相册/微信「提取文字」直接粘贴到文本导入框。</li>
+ *   <li><b>第 1 层（多模态视觉 API）</b>：优先读取独立的 {@code PORTFOLIO_VISION_API_KEY}；
+ *       若未单独配置，则<b>自动复用系统已有的 {@code DEEPSEEK_API_KEY}</b>（支持 {@code image_url} 原生多模态识图，
+ *       如 {@code deepseek-v4-flash} / {@code deepseek-flash}）；</li>
+ *   <li><b>第 2 层（0 元本地 OCR）</b>：若未配置任何 API Key，自动探测宿主机 {@code rapidocr_onnxruntime} 离线提取文字；</li>
+ *   <li><b>第 3 层（0 元无缝兜底）</b>：提示用户用手机相册/微信「提取文字」粘贴至文本导入标签。</li>
  * </ol>
  */
 @Slf4j
@@ -46,7 +50,7 @@ public class PortfolioVisionOcrClient {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int MAX_IMAGE_BYTES = 8 * 1024 * 1024;
     private static final String VISION_PROMPT = """
-            你是中国A股与ETF持仓截图提取助手。请仔细读取这张同花顺/券商持仓截图，仅提取当前持仓明细，并输出标准 CSV 文本（不要输出 Markdown 代码块标记，不要解释）：
+            你是中国A股与ETF持仓截图提取助手。请仔细读取这张同花顺/银河证券持仓截图，仅提取当前持仓明细，并输出标准 CSV 文本（不要输出 Markdown 代码块标记，不要解释）：
             第一行固定表头：证券代码,证券名称,股票余额,可用余额,成本价,参考市值
             规则：
             1. 截图若没有6位证券代码，证券代码列留空（后端会按证券名称自动匹配代码）；
@@ -55,9 +59,10 @@ public class PortfolioVisionOcrClient {
             4. 如果截图顶部可见「可用资金/可用金额/资金余额」，请在 CSV 最前面单独加一行：可用资金:<数字>
             """;
 
-    private final String visionApiKey;
-    private final String visionBaseUrl;
-    private final String visionModel;
+    private final String effectiveApiKey;
+    private final String effectiveBaseUrl;
+    private final String effectiveModel;
+    private final boolean usingDeepseekFallback;
     private final String pythonExecutable;
     private final RestTemplate restTemplate;
     private volatile Boolean cachedLocalRapidOcr;
@@ -65,26 +70,65 @@ public class PortfolioVisionOcrClient {
     @Autowired
     public PortfolioVisionOcrClient(
             @Value("${portfolio.vision.api-key:}") String visionApiKey,
-            @Value("${portfolio.vision.base-url:https://dashscope.aliyuncs.com/compatible-mode/v1}") String visionBaseUrl,
-            @Value("${portfolio.vision.model:qwen-vl-plus}") String visionModel,
+            @Value("${portfolio.vision.base-url:}") String visionBaseUrl,
+            @Value("${portfolio.vision.model:}") String visionModel,
+            @Value("${deepseek.api-key:}") String deepseekApiKey,
+            @Value("${deepseek.base-url:https://api.deepseek.com}") String deepseekBaseUrl,
+            @Value("${deepseek.model:deepseek-v4-flash}") String deepseekModel,
             @Value("${backtest.python-executable:python}") String pythonExecutable) {
-        this.visionApiKey = visionApiKey == null ? "" : visionApiKey.trim();
-        this.visionBaseUrl = visionBaseUrl == null ? "" : visionBaseUrl.trim().replaceAll("/+$", "");
-        this.visionModel = visionModel == null || visionModel.isBlank() ? "qwen-vl-plus" : visionModel.trim();
-        this.pythonExecutable = pythonExecutable == null || pythonExecutable.isBlank() ? "python" : pythonExecutable.trim();
+        this(visionApiKey, visionBaseUrl, visionModel,
+                deepseekApiKey, deepseekBaseUrl, deepseekModel,
+                pythonExecutable, buildDefaultRestTemplate());
+    }
+
+    PortfolioVisionOcrClient(
+            String visionApiKey,
+            String visionBaseUrl,
+            String visionModel,
+            String deepseekApiKey,
+            String deepseekBaseUrl,
+            String deepseekModel,
+            String pythonExecutable,
+            RestTemplate restTemplate) {
+        String customKey = trim(visionApiKey);
+        String dsKey = trim(deepseekApiKey);
+        if (!customKey.isEmpty()) {
+            this.effectiveApiKey = customKey;
+            this.effectiveBaseUrl = stripTrailingSlash(
+                    trim(visionBaseUrl).isEmpty() ? "https://dashscope.aliyuncs.com/compatible-mode/v1" : trim(visionBaseUrl));
+            this.effectiveModel = trim(visionModel).isEmpty() ? "qwen-vl-plus" : trim(visionModel);
+            this.usingDeepseekFallback = false;
+        } else if (!dsKey.isEmpty()) {
+            this.effectiveApiKey = dsKey;
+            this.effectiveBaseUrl = stripTrailingSlash(
+                    trim(deepseekBaseUrl).isEmpty() ? "https://api.deepseek.com" : trim(deepseekBaseUrl));
+            this.effectiveModel = trim(deepseekModel).isEmpty() ? "deepseek-v4-flash" : trim(deepseekModel);
+            this.usingDeepseekFallback = true;
+        } else {
+            this.effectiveApiKey = "";
+            this.effectiveBaseUrl = "";
+            this.effectiveModel = "";
+            this.usingDeepseekFallback = false;
+        }
+        this.pythonExecutable = trim(pythonExecutable).isEmpty() ? "python" : trim(pythonExecutable);
+        this.restTemplate = restTemplate;
+    }
+
+    private static RestTemplate buildDefaultRestTemplate() {
         SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        rf.setConnectTimeout(8000);
-        rf.setReadTimeout(30000);
-        this.restTemplate = new RestTemplate(rf);
+        rf.setConnectTimeout(10_000);
+        rf.setReadTimeout(45_000);
+        return new RestTemplate(rf);
     }
 
     public ScreenshotOcrCapabilityView capability() {
-        boolean hasVision = !visionApiKey.isEmpty();
+        boolean hasVision = !effectiveApiKey.isEmpty();
         boolean hasLocal = !hasVision && hasLocalRapidOcr();
         if (hasVision) {
-            return new ScreenshotOcrCapabilityView(
-                    true, false, "VISION_API",
-                    "已启用多模态视觉识图（" + visionModel + "），上传手机同花顺持仓截图后将自动识别并进入核对预览。");
+            String providerTip = usingDeepseekFallback
+                    ? "已自动复用系统配置的 DeepSeek API（" + effectiveModel + "）进行多模态识图，上传或 Ctrl+V 粘贴同花顺持仓截图后将自动提取持仓并进入核对预览。"
+                    : "已启用多模态视觉识图（" + effectiveModel + "），上传或 Ctrl+V 粘贴同花顺持仓截图后将自动提取持仓并进入核对预览。";
+            return new ScreenshotOcrCapabilityView(true, false, "VISION_API", providerTip);
         }
         if (hasLocal) {
             return new ScreenshotOcrCapabilityView(
@@ -93,7 +137,7 @@ public class PortfolioVisionOcrClient {
         }
         return new ScreenshotOcrCapabilityView(
                 false, false, "TEXT_PASTE_ONLY",
-                "当前运行环境未配置视觉 API 且未安装本地 RapidOCR：您可直接用手机相册 / 微信「提取文字」复制截图文字，粘贴到右侧「文本粘贴」框即可 0 元自动匹配代码与成本；如需直接传图，可在本机执行 pip install rapidocr-onnxruntime 或配置 PORTFOLIO_VISION_API_KEY。");
+                "当前运行环境未配置 DEEPSEEK_API_KEY / PORTFOLIO_VISION_API_KEY 且未安装本地 RapidOCR：您可直接用手机相册 / 微信「提取文字」复制截图文字，粘贴到右侧「文本粘贴」框即可 0 元自动匹配代码与成本。");
     }
 
     public ImportPreviewResponse parseScreenshot(
@@ -110,10 +154,11 @@ public class PortfolioVisionOcrClient {
         }
         String mime = normalizeImageMime(contentType, filename);
 
-        if (!visionApiKey.isEmpty()) {
-            String extracted = callVisionApi(imageBytes, mime);
+        if (!effectiveApiKey.isEmpty()) {
+            VisionResult result = callVisionWithFallback(imageBytes, mime);
+            String label = (usingDeepseekFallback ? "DeepSeek 识图 (" : "视觉模型识图 (") + result.modelUsed() + ")";
             return TonghuashunHoldingsParser.parseText(
-                    extracted, "SCREENSHOT_OCR", "视觉模型识图 (" + visionModel + ")", resolver, lookup);
+                    result.content(), "SCREENSHOT_OCR", label, resolver, lookup);
         }
 
         if (hasLocalRapidOcr()) {
@@ -123,10 +168,37 @@ public class PortfolioVisionOcrClient {
         }
 
         throw new IllegalStateException(
-                "当前环境尚未启用图片直传 OCR（0 元免费替代方式：用手机相册/微信/Windows 截图工具提取文字后，切到「文本粘贴导入」标签粘贴，即可自动按名称匹配 6 位代码并预览入库；若要开启直传识图，可在宿主机执行 pip install rapidocr-onnxruntime 或配置 PORTFOLIO_VISION_API_KEY）。");
+                "当前环境尚未配置 DEEPSEEK_API_KEY 或视觉 API（0 元替代方式：用手机相册/微信提取文字后，切到「文本粘贴导入」粘贴即可自动按名称匹配 6 位代码）。");
     }
 
-    private String callVisionApi(byte[] imageBytes, String mime) {
+    private record VisionResult(String content, String modelUsed) {}
+
+    private VisionResult callVisionWithFallback(byte[] imageBytes, String mime) {
+        Set<String> modelsToTry = new LinkedHashSet<>();
+        modelsToTry.add(effectiveModel);
+        // DeepSeek 2026 视觉模型常见别名兼容：若主配置模型不支持图像或返回空，自动补试一次 deepseek-flash
+        if (usingDeepseekFallback && !"deepseek-flash".equalsIgnoreCase(effectiveModel)) {
+            modelsToTry.add("deepseek-flash");
+        }
+
+        List<String> failures = new ArrayList<>();
+        for (String model : modelsToTry) {
+            try {
+                String text = callVisionApiOnce(imageBytes, mime, model);
+                if (text != null && !text.isBlank()) {
+                    return new VisionResult(text, model);
+                }
+                failures.add(model + ": 返回内容为空");
+            } catch (Exception e) {
+                log.warn("视觉模型识图尝试失败 model={}: {}", model, e.getMessage());
+                failures.add(model + ": " + e.getMessage());
+            }
+        }
+        throw new IllegalStateException("截图识图调用失败（" + String.join("；", failures)
+                + "）。若当前模型账号暂未开通图片理解，可先用手机/微信「提取文字」粘贴到「文本粘贴」标签秒速导入。");
+    }
+
+    private String callVisionApiOnce(byte[] imageBytes, String mime, String model) throws Exception {
         String dataUrl = "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(imageBytes);
         Map<String, Object> imagePart = Map.of(
                 "type", "image_url",
@@ -135,30 +207,55 @@ public class PortfolioVisionOcrClient {
                 "type", "text",
                 "text", VISION_PROMPT);
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("model", visionModel);
+        payload.put("model", model);
         payload.put("temperature", 0.0);
+        payload.put("max_tokens", 2048);
         payload.put("messages", List.of(Map.of(
                 "role", "user",
                 "content", List.of(textPart, imagePart))));
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(visionApiKey);
-        String url = visionBaseUrl + "/chat/completions";
+        headers.setBearerAuth(effectiveApiKey);
+        String url = effectiveBaseUrl + "/chat/completions";
+
+        String body;
         try {
             ResponseEntity<String> resp = restTemplate.postForEntity(
                     url, new HttpEntity<>(MAPPER.writeValueAsString(payload), headers), String.class);
-            JsonNode root = MAPPER.readTree(resp.getBody() == null ? "{}" : resp.getBody());
-            String content = root.path("choices").path(0).path("message").path("content").asText("");
-            if (content.isBlank()) {
-                throw new IllegalStateException("视觉模型未返回可识别内容，请换一张清晰持仓截图重试");
-            }
-            return stripCodeFence(content);
-        } catch (IllegalStateException e) {
-            throw e;
-        } catch (Exception e) {
-            log.warn("调用视觉模型识别同花顺截图失败: {}", e.getMessage());
-            throw new IllegalStateException("视觉识图调用失败：" + e.getMessage());
+            body = resp.getBody() == null ? "{}" : resp.getBody();
+        } catch (HttpStatusCodeException httpEx) {
+            String errBody = httpEx.getResponseBodyAsString();
+            String msg = extractErrorMessage(errBody);
+            throw new IllegalStateException("HTTP " + httpEx.getStatusCode().value()
+                    + (msg.isEmpty() ? "" : " - " + msg));
+        }
+
+        JsonNode root = MAPPER.readTree(body);
+        if (root.has("error")) {
+            String msg = root.path("error").path("message").asText(root.path("error").toString());
+            throw new IllegalStateException(msg);
+        }
+        JsonNode choices = root.path("choices");
+        if (!choices.isArray() || choices.isEmpty()) {
+            throw new IllegalStateException("模型未返回 choices");
+        }
+        String content = choices.path(0).path("message").path("content").asText("");
+        if (content.isBlank()) {
+            throw new IllegalStateException("模型返回空内容");
+        }
+        return stripCodeFence(content);
+    }
+
+    private static String extractErrorMessage(String body) {
+        if (body == null || body.isBlank()) return "";
+        try {
+            JsonNode root = MAPPER.readTree(body);
+            String msg = root.path("error").path("message").asText("");
+            if (!msg.isBlank()) return msg;
+            return root.path("message").asText("");
+        } catch (Exception ignored) {
+            return body.length() > 160 ? body.substring(0, 160) : body;
         }
     }
 
@@ -260,5 +357,13 @@ public class PortfolioVisionOcrClient {
             if (s.endsWith("```")) s = s.substring(0, s.length() - 3);
         }
         return s.trim();
+    }
+
+    private static String trim(String s) {
+        return s == null ? "" : s.trim();
+    }
+
+    private static String stripTrailingSlash(String s) {
+        return s == null ? "" : s.replaceAll("/+$", "");
     }
 }
