@@ -1,5 +1,7 @@
 package com.ai.daily.screener;
 
+import com.ai.daily.warehouse.WarehouseRepository;
+import com.ai.daily.warehouse.WarehouseSchemaGuard;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -12,6 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -255,6 +258,33 @@ class ScreenerPrefetchTaskTest {
         // 启动路径上让它把应用带崩，等于拿一个可选的优化换掉整个服务的可用性。
         // 预取没跑成的代价只是当天退回实时，与「起不来」根本不是一个量级。
         assertThatCode(() -> task(true, false, AFTER_CLOSE).run(null)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void prefetchMirrorsSnapshotToWarehouseTablesForPythonReuse() {
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        WarehouseSchemaGuard guard = mock(WarehouseSchemaGuard.class);
+        when(guard.isReady()).thenReturn(true);
+        when(prefetchService.hasPrefetchedOn(any())).thenReturn(false);
+
+        StockRow s = new StockRow();
+        s.setCode("600519");
+        s.setName("贵州茅台");
+        s.setMarket(1);
+        s.setIndustry("酿酒行业");
+        s.setPrice(new BigDecimal("1520"));
+        s.setPeTtm(new BigDecimal("21.5"));
+        s.setPb(new BigDecimal("7.6"));
+        s.setDividendYield(new BigDecimal("3.2"));
+        when(client.fetchUniverse()).thenReturn(new MarketDataClient.UniverseSnapshot(
+                List.of(s), 1, 0, WEDNESDAY, new BigDecimal("38300000000")));
+
+        ScreenerPrefetchTask withWarehouse = new ScreenerPrefetchTask(
+                client, prefetchService, cache, true, false, repo, guard);
+        withWarehouse.runOnce(WEDNESDAY);
+
+        verify(repo).upsertInstruments(anyList());
+        verify(repo).upsertValuations(anyList());
     }
 
     private static MarketDataClient.UniverseSnapshot snapshot() {

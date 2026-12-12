@@ -1,12 +1,21 @@
 # 项目状态
 
-> 最后更新：2026-12-07
+> 最后更新：2026-12-12
 
 ## 当前阶段
 
-已完成数据抓取防风控与「每日滴灌式慢同步」体系升级（ADR-022：休市/盘后零现价重复外呼、短名单个股日线落库沉淀、Java/Python 跨进程限流冷却键名彻底统一、日线与 PE 历史增量追平及长假权威交易日防误刷、财报季窗口感知 + 每日滴灌慢同步、纯读库管理员数仓健康度与限流冷却监控面板）；连同股票与 ETF 投研全链路联动（ADR-021）、策略回测实验室（ADR-020）、数据覆盖补齐（ADR-019）与市场观察六维深化（ADR-017/018）全栈测试全绿。
+已完成第一站量化逻辑精度升级与第二站数据链路去重降风控优化（ADR-023：前复权除权断点漂移自动检测与全量覆写、`DecisionEngine` 位置与趋势解耦 + 海外/港股 ETF 盈利门禁豁免 + ETF 实时 IOPV 高溢价风控拦截、季报财务指标 TTM/年报口径归一化、`InvestmentScoreModel` `code-lookup-v2-p7` 接通个股同行位置 / ETF 折溢价 / 指数盈利与行业景气 3 项已有数据维度、稳健档权重与回测引擎 20% 涨跌停修正、Java/Python 每日全市场快照去重合并、周末非交易日调度门禁及高市值个股财报与估值独立按需增量抓取）；全栈单测与打包全绿。
 
 ## 已完成
+
+- 2026-12-12：完成股票量化逻辑升级与数据链路去重降风控优化（ADR-023 / `code-lookup-v2-p7`）：
+  - **前复权除权断点漂移保护**：`OnDemandSyncService`、`EtfLiveKlineService` 与 `automation/scripts/index_pool_sync.py` 增量抓尾页时比对重叠交易日收盘价（阈值 `0.1%`），一旦检测到除权/分红导致前复权因子跳变，自动升级全量历史覆写或阻止脏尾页写入，杜绝新旧复权序列拼接产生假暴跌缺口。
+  - **DecisionEngine 位置与趋势解耦 + 海外 ETF 豁免 + IOPV 溢价拦截**：`position` 仅由估值 + 价格位置决定、不再与趋势项抵消，使「低估下跌」归入左侧磨底观察、「高位上涨」归入警惕回撤；海外/港股 ETF 豁免 A 股成分股盈利门禁；新增 ETF 实时 IOPV 溢价门禁（`>= 3.0%` 将分批累积降级为等回撤/观望并提示溢价风险，`1.5%–3.0%` 追加风险提示）。
+  - **季报 TTM/年报口径归一化**：新增 `FinancialMetricsMath` 统一处理 `ROE`、`经营现金流 / 净利润` 与 `应收账款 / 营收` 四级年化/TTM 计算（年报直读 → 精确 TTM → 15 个月内年报兜底 → 季报线性年化），同时修复 `InvestmentScoreModel` 与 `StockProspectRules` 一/二/三季报季节性失真，并将 `StockProspectRules` 的「经营现金流为负」硬熔断收紧至完整年度/TTM 现金流。
+  - **六维评分接通 3 项已有零外呼数据与规则精度修复**：`RULES_VERSION` 升至 `code-lookup-v2-p7`（自动刷新旧缓存），`InstrumentFactsService` 零外呼注入 `PeerContext` 与 `IndexResearchContext`，接通个股 `peers`（同业分位 + 行业景气）、ETF `etf_premium`（实时 IOPV 折溢价）与指数 `earnings` / `industry` 维度；`ScreeningRules` 稳健档估值权重由 `0.40` 修正为 `0.35`（名义权重和严格 `1.00`）；回测引擎 `engine.py` 补齐创业板/科创/双创 20% ETF 涨跌停识别，并显式记录过滤掉的非正前复权 K 线日志。
+  - **双端每日快照合并、周末非交易日门禁与财报/估值拆分增量**：`ScreenerPrefetchTask` 15:30 预取全市场快照后镜像写入 `md_instrument` 与 `md_valuation_daily`（`source="eastmoney-quote-snapshot"`），Python `snapshot.py` 检测到当日已落库 `>= 500` 条即零外呼 `SKIPPED`；`jobs.py` 周六/日跳过快照、指数持仓、目录、行业与快讯任务，仅保留慢滴灌财报补齐；`sync_top_stock_fundamentals` 拆分 `need_fin` / `need_val` 独立刷新、支持 `recent_limit=40` 单页增量 PE 追平并拓宽滴灌覆盖范围。
+  - **验证**：新增 `QuantLogicUpgradeTest`（7 项）并扩展 `ScreenerPrefetchTaskTest` 与 Python 4 组测试文件；后端 `mvn package -B` `1210/1210` 全绿并产出最新 `backend/target/daily-1.0.0.jar`；Python `unittest discover` `572/572` 全绿；前端 `npm run test` 与 `npm run build` 全绿；双章程禁止词扫描 0 命中。
+  - **未改事项**：零 DDL 变更；重启/部署最新 `backend/target/daily-1.0.0.jar` 后生效（`code-lookup-v2-p7` 自动刷新旧分析缓存）。
 
 - 2026-12-07：完成数据抓取防风控、每日滴灌慢同步与数仓健康监控升级（ADR-022）：
   - **休市零重复外呼与日线落库沉淀**：`ScreenerCache` 与 `OnDemandSyncService` 区分交易时段（工作日 `09:20–15:05`）与休市窗口，休市期复用非空收盘报价至下个交易日 `09:20`（盘中保持实时）；`StockScreenerService` 通过 `EtfResearch.saveWarehouseStockBars` 将短名单个股实时拉回的 >=60 根日线在遵守 `md_price_daily` 单源锁前提下写回本地数仓复用。

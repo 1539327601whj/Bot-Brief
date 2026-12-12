@@ -544,8 +544,8 @@ class ScreeningRulesTest {
         ScreeningRules.Scored scored = ScreeningRules.score(
                 row("600201", "A", "综合"), ScreeningRules.Bucket.STEADY, pct);
         assertThat(scored).isNotNull();
-        // 估值 0.40、质量 0.30 → 归一为 0.5714 / 0.4286
-        assertThat(scored.score()).isEqualByComparingTo("71.43");
+        // 估值 0.35、质量 0.30 → 归一为 0.5385 / 0.4615
+        assertThat(scored.score()).isEqualByComparingTo("70.77");
         double weightSum = scored.dims().stream().mapToDouble(ScreeningRules.DimensionScore::weight).sum();
         assertThat(weightSum).isCloseTo(1.0, org.assertj.core.data.Offset.offset(0.001));
     }

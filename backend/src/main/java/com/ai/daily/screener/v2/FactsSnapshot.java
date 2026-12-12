@@ -46,8 +46,70 @@ public record FactsSnapshot(
         /** 价格 / 估值 / 财务三个 asOf 的哈希，贯穿 core/detail/brief。 */
         String snapshotId,
         String snapshotAt,
-        EtfResearch.View etfResearch
+        EtfResearch.View etfResearch,
+        /** 个股零外呼行业同行快照排名与行业经营截面（来自本地预取快照）。 */
+        PeerContext peerContext,
+        /** 指数零外呼成分股盈利与加权行业景气上下文（来自本地数仓与预取快照）。 */
+        IndexResearchContext indexContext
 ) {
+
+    /** 兼容既有 19 参构造器（测试夹具与历史调用零改动）。 */
+    public FactsSnapshot(
+            String inputCode,
+            InstrumentCode instrument,
+            Identity identity,
+            Domain<Quote> quote,
+            Domain<FundProfile> fundProfile,
+            Domain<List<WarehouseRows.PriceBar>> prices,
+            Domain<List<WarehouseRows.ValuationPoint>> valuations,
+            Domain<IndexValuation> indexValuation,
+            Domain<List<WarehouseRows.FinancialReport>> financials,
+            Domain<List<WarehouseRows.MoneyFlow>> moneyflow,
+            Domain<WarehouseRows.IndexProfile> indexProfile,
+            Domain<List<WarehouseRows.IndustryWeight>> industry,
+            Domain<List<WarehouseRows.Event>> events,
+            boolean syncPending,
+            long retryAfterMs,
+            boolean fromCache,
+            String snapshotId,
+            String snapshotAt,
+            EtfResearch.View etfResearch) {
+        this(inputCode, instrument, identity, quote, fundProfile, prices, valuations,
+                indexValuation, financials, moneyflow, indexProfile, industry, events,
+                syncPending, retryAfterMs, fromCache, snapshotId, snapshotAt, etfResearch,
+                null, null);
+    }
+
+    /** 个股同行业快照对比与行业截面（零外呼）。 */
+    public record PeerContext(
+            String industry,
+            int sampleCount,
+            /** 同行 PE 便宜分位（0~100，越高越便宜）。 */
+            BigDecimal pePercentileInPeers,
+            /** 同行营收增速分位（0~100，越高越快）。 */
+            BigDecimal growthPercentileInPeers,
+            /** 同行 ROE 分位（0~100，越高越优）。 */
+            BigDecimal roePercentileInPeers,
+            /** 所属行业近 60 日中位涨跌幅（%）。 */
+            BigDecimal industryMedianChange60d,
+            /** 所属行业盈利且营收净利双正增长占比（%）。 */
+            BigDecimal industryDualExpandingPct,
+            String industryStage,
+            String industryStageLabel,
+            LocalDate snapshotDate
+    ) {
+    }
+
+    /** 指数成分股盈利与加权行业景气上下文（零外呼）。 */
+    public record IndexResearchContext(
+            EtfResearch.Earnings earnings,
+            BigDecimal weightedIndustryMomentum60d,
+            BigDecimal weightedIndustryExpandingPct,
+            BigDecimal matchedIndustryWeightPct,
+            LocalDate snapshotDate,
+            String industryNote
+    ) {
+    }
 
     /** 身份信息。{@code name} 可能为空——那说明连行情源都没认出这个代码。 */
     public record Identity(

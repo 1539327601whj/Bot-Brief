@@ -44,7 +44,7 @@ class AnalysisAcceptanceTest {
                     facts, AnalysisFixtures.TODAY);
             String where = facts.instrument().key();
 
-            assertThat(result.rulesVersion()).isEqualTo("code-lookup-v2-p6");
+            assertThat(result.rulesVersion()).isEqualTo("code-lookup-v2-p7");
             assertThat(result.score()).as(where).isNotNull();
             assertThat(result.verdict()).as(where).isNotNull();
             assertThat(result.buyZone()).as(where).isNotNull();

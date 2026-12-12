@@ -326,7 +326,7 @@ public final class ScreeningRules {
     static List<Dim> dimensions(Bucket bucket) {
         if (bucket == Bucket.STEADY) {
             return List.of(
-                    new Dim("valuation", "估值便宜", 0.40, List.of(
+                    new Dim("valuation", "估值便宜", 0.35, List.of(
                             new Sub(Factor.PE, 0.50), new Sub(Factor.PB, 0.30), new Sub(Factor.DIVIDEND_YIELD, 0.20))),
                     new Dim("quality", "盈利质量", 0.30, List.of(
                             new Sub(Factor.ROE, 0.50), new Sub(Factor.DEBT_RATIO, 0.30), new Sub(Factor.GROSS_MARGIN, 0.20))),

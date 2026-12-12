@@ -73,6 +73,7 @@ class SymbolFeed:
     date_to_idx: dict[str, int]
     val_dates: list[str] = field(default_factory=list)
     val_rows: list[dict[str, Any]] = field(default_factory=list)
+    dropped_non_positive_bars: int = 0
 
 
 def _safe_import(
@@ -118,10 +119,16 @@ def _build_feed(symbol_data: dict[str, Any]) -> SymbolFeed:
     code = str(symbol_data.get("code") or "").strip()
     name = str(symbol_data.get("name") or code).strip()
     raw_bars = symbol_data.get("bars") or []
-    sorted_bars = sorted(
-        (b for b in raw_bars if b.get("date") and b.get("close") is not None and float(b["close"]) > 0),
-        key=lambda x: str(x["date"]),
-    )
+    dropped_non_positive = 0
+    valid_raw_bars: list[dict[str, Any]] = []
+    for b in raw_bars:
+        if not b.get("date") or b.get("close") is None:
+            continue
+        if float(b["close"]) <= 0:
+            dropped_non_positive += 1
+            continue
+        valid_raw_bars.append(b)
+    sorted_bars = sorted(valid_raw_bars, key=lambda x: str(x["date"]))
     dates: list[str] = []
     bars: list[dict[str, Any]] = []
     closes: list[float] = []
@@ -199,6 +206,7 @@ def _build_feed(symbol_data: dict[str, Any]) -> SymbolFeed:
         date_to_idx=date_to_idx,
         val_dates=val_dates,
         val_rows=val_rows,
+        dropped_non_positive_bars=dropped_non_positive,
     )
 
 
@@ -598,10 +606,23 @@ class StrategyContext:
         self._logs.append(prefix + text)
 
 
-def _limit_ratio_for_etf(code: str) -> float:
-    """沪深 ETF 涨跌停近似幅度（科创 588 / 创业板及双创 159915/15978x 等 20%，常规沪深 ETF 10%）。"""
-    c = str(code)
-    if c.startswith("588") or c.startswith("589") or c.startswith("1597"):
+TWENTY_PCT_ETF_CODES = frozenset({
+    "159915", "159949", "159952", "159957", "159977", "159964",
+    "159675", "159677", "159781", "159782", "159783", "159780",
+})
+
+
+def _limit_ratio_for_etf(code: str, name: str = "") -> float:
+    """沪深 ETF 涨跌停近似幅度（科创 588/589、创业板 159915/159949 及双创 15978x 等 20%，常规沪深 ETF 10%）。"""
+    c = str(code or "").strip()
+    n = str(name or "")
+    if (
+        c.startswith("588")
+        or c.startswith("589")
+        or c.startswith("1597")
+        or c in TWENTY_PCT_ETF_CODES
+        or any(kw in n for kw in ("创业板", "双创", "科创"))
+    ):
         return 0.198
     return 0.098
 
@@ -617,7 +638,7 @@ def _is_one_word_limit(feed: SymbolFeed, bar_idx: int) -> str | None:
     if abs(bar["high"] - bar["low"]) > max(1e-6, bar["close"] * 1e-5):
         return None
     pct = (bar["close"] - prev_close) / prev_close
-    threshold = _limit_ratio_for_etf(feed.code)
+    threshold = _limit_ratio_for_etf(feed.code, feed.name)
     if pct >= threshold:
         return "LIMIT_UP"
     if pct <= -threshold:
@@ -713,6 +734,11 @@ def run_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     )
     for s in symbols:
         ctx._positions[s] = Position(code=s, name=feeds[s].name)
+        if feeds[s].dropped_non_positive_bars > 0:
+            ctx.log(
+                f"数据提醒：{s}（{feeds[s].name}）剔除了 {feeds[s].dropped_non_positive_bars} 根非正前复权收盘价"
+                "（早期大幅分红可能导致前复权价 ≤ 0，区间已自动截断至有效正价起点）"
+            )
 
     # 在受限命名空间内编译并加载策略函数
     restricted_globals: dict[str, Any] = {

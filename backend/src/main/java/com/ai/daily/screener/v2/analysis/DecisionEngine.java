@@ -42,6 +42,15 @@ public final class DecisionEngine {
     private static final BigDecimal HORIZON_GAP = BigDecimal.valueOf(10);
     private static final BigDecimal TEN_PCT = BigDecimal.valueOf(10);
     private static final BigDecimal FIFTEEN_PCT = BigDecimal.valueOf(15);
+    /** ETF 场内实时溢价率风控阈值（%）：>= 3% 阻断场内分批建仓，>= 1.5% 风险提示。 */
+    static final BigDecimal HIGH_PREMIUM_BLOCK_PCT = new BigDecimal("3.0");
+    static final BigDecimal WARN_PREMIUM_PCT = new BigDecimal("1.5");
+
+    /** 海外/跨境指数代码（不适用 A 股成分股财报盈利门槛）。 */
+    private static final Set<String> OVERSEAS_INDEX_CODES = Set.of(
+            "NDX", "SP500", "GDAXI", "N225", "HSTECH", "HKHSTECH",
+            "HKHSCEI", "HKHSSCNE", "HSFML25", "CSIH30533", "HSI"
+    );
 
     /**
      * 只有这两类旗标代表「标的本身不适合参与」。
@@ -83,21 +92,29 @@ public final class DecisionEngine {
         BigDecimal vsMa250 = TechnicalCalculator.distanceFrom(price, tech.ma250());
         BigDecimal momentum60 = tech.momentum60d();
 
-        List<Decision.Axis> axes = List.of(
-                valuationAxis(valuationPct, valuationBasis(facts)),
-                priceAxis(pricePct),
-                trendAxis(vsMa250, momentum60));
+        Decision.Axis valAxis = valuationAxis(valuationPct, valuationBasis(facts));
+        Decision.Axis prcAxis = priceAxis(pricePct);
+        Decision.Axis trdAxis = trendAxis(vsMa250, momentum60);
+        List<Decision.Axis> axes = List.of(valAxis, prcAxis, trdAxis);
 
-        List<Decision.Axis> availableAxes = axes.stream()
+        int availableAxesCount = (int) axes.stream()
                 .filter(axis -> "OK".equals(axis.status()))
-                .toList();
-        int positionScore = availableAxes.stream().mapToInt(Decision.Axis::score).sum();
-        Decision.Position position = position(availableAxes.size(), positionScore, axes);
+                .count();
+        // 位置高低严格由「估值位置 + 价格位置」两轴决定，不再与趋势方向相加，
+        // 彻底避免主升浪高位泡沫因趋势 +1 永不判 HIGH，以及真底部下跌因趋势 -1 被误判 NEUTRAL。
+        int locationAxesCount = ("OK".equals(valAxis.status()) ? 1 : 0)
+                + ("OK".equals(prcAxis.status()) ? 1 : 0);
+        int locationScore = ("OK".equals(valAxis.status()) ? valAxis.score() : 0)
+                + ("OK".equals(prcAxis.status()) ? prcAxis.score() : 0);
+        Decision.Position position = position(availableAxesCount, locationAxesCount, locationScore, axes);
 
         boolean withheld = verdict == null || verdict.withheld();
         Decision.Timing timing = timing(position, axes, verdict, withheld);
         Decision.Action action = action(timing, buyZone, vsMa250, momentum60, withheld);
-        if ("ACCUMULATE".equals(timing.key()) && facts.etfResearch() != null && facts.etfResearch().gold() == null) {
+
+        boolean isGoldEtf = facts.etfResearch() != null && facts.etfResearch().gold() != null;
+        boolean isOverseasEtf = isOverseasEtf(facts);
+        if ("ACCUMULATE".equals(timing.key()) && facts.etfResearch() != null && !isGoldEtf && !isOverseasEtf) {
             var earnings = facts.etfResearch().earnings();
             if (!earnings.supported() || earnings.sustainedContraction()) {
                 String reason = switch (earnings.state()) {
@@ -114,8 +131,29 @@ public final class DecisionEngine {
                 action = new Decision.Action(action.key(), action.label(), List.copyOf(plan),
                         action.invalidation());
             }
+        } else if ("ACCUMULATE".equals(timing.key()) && isOverseasEtf) {
+            List<String> plan = new ArrayList<>(action.tranchePlan());
+            plan.add("海外/跨境指数豁免 A 股成分股财报门槛；场内 QDII 操作前请核对实时折溢价，高溢价时优先参考场外联接定投");
+            action = new Decision.Action(action.key(), action.label(), List.copyOf(plan),
+                    action.invalidation());
         }
-        if ("HOLD".equals(timing.key()) && facts.etfResearch() != null && facts.etfResearch().gold() == null) {
+
+        // ETF 实时场内高溢价硬风控（重点防止 QDII 高溢价追高）
+        BigDecimal premiumRatePct = etfPremiumRate(facts);
+        if (facts.instrument() != null && facts.instrument().isEtf()
+                && premiumRatePct != null && premiumRatePct.compareTo(HIGH_PREMIUM_BLOCK_PCT) >= 0
+                && "ACCUMULATE".equals(timing.key())) {
+            String premStr = signedPct(premiumRatePct);
+            String reason = "场内实时溢价率达 " + premStr + "（≥3.0% 警戒线），不宜高溢价场内追买";
+            List<String> triggers = List.of(
+                    "等待场内溢价率回落至 2% 以下后再评估场内分批介入",
+                    "或改用对应场外联接基金按净值定投规避场内溢价损耗");
+            timing = new Decision.Timing("WAIT_PULLBACK", "高溢价等待回落",
+                    List.of(Reason.plain(reason)), triggers);
+            action = new Decision.Action("WAIT", "等待", triggers, action.invalidation());
+        }
+
+        if ("HOLD".equals(timing.key()) && facts.etfResearch() != null && !isGoldEtf && !isOverseasEtf) {
             List<String> triggers = new ArrayList<>(timing.triggers());
             triggers.set(0, "盈利支撑确认、估值和量价条件改善后，再按已有仓位评估加仓");
             timing = new Decision.Timing(timing.key(), timing.label(), timing.reasons(), List.copyOf(triggers));
@@ -152,20 +190,20 @@ public final class DecisionEngine {
     // 位置
     // ==================================================================
 
-    private static Decision.Position position(int availableAxes, int score,
+    private static Decision.Position position(int availableAxes, int locationAxes, int locationScore,
                                               List<Decision.Axis> axes) {
-        if (availableAxes < 2) {
-            return new Decision.Position("INSUFFICIENT", "位置数据不足", availableAxes, score,
+        if (availableAxes < 2 || locationAxes < 1) {
+            return new Decision.Position("INSUFFICIENT", "位置数据不足", availableAxes, locationScore,
                     axes, List.of(Reason.plain(
-                    "至少需要估值、价格、趋势中的两个轴才能判断位置，当前只有 "
+                    "至少需要估值或价格位置轴且总可用轴 ≥ 2 个才能判断位置，当前可用 "
                             + availableAxes + " 个")));
         }
         String key;
         String label;
-        if (score >= 2) {
+        if (locationScore >= 1) {
             key = "LOW";
             label = "相对低位";
-        } else if (score <= -2) {
+        } else if (locationScore <= -1) {
             key = "HIGH";
             label = "相对高位";
         } else {
@@ -179,7 +217,7 @@ public final class DecisionEngine {
                         "ev:decision:" + axis.key()));
             }
         }
-        return new Decision.Position(key, label, availableAxes, score, axes, List.copyOf(reasons));
+        return new Decision.Position(key, label, availableAxes, locationScore, axes, List.copyOf(reasons));
     }
 
     private static Decision.Axis valuationAxis(BigDecimal percentile, String basis) {
@@ -566,7 +604,48 @@ public final class DecisionEngine {
         if (cagr(bars, 3) == null) {
             risks.add(Reason.plain("本地日线不足 3 年，长期趋势只能参考现有区间"));
         }
+        BigDecimal premiumRatePct = etfPremiumRate(facts);
+        if (facts.instrument() != null && facts.instrument().isEtf() && premiumRatePct != null) {
+            if (premiumRatePct.compareTo(HIGH_PREMIUM_BLOCK_PCT) >= 0) {
+                risks.add(Reason.plain("场内实时溢价率高达 " + signedPct(premiumRatePct)
+                        + "（≥3%），切勿高溢价追高，可优先参考场外联接定投"));
+            } else if (premiumRatePct.compareTo(WARN_PREMIUM_PCT) >= 0) {
+                risks.add(Reason.plain("场内实时溢价率 " + signedPct(premiumRatePct)
+                        + " 偏高，场内介入需注意溢价回落损耗"));
+            }
+        }
         return List.copyOf(risks);
+    }
+
+    static boolean isOverseasEtf(FactsSnapshot facts) {
+        if (facts == null || facts.instrument() == null || !facts.instrument().isEtf()) {
+            return false;
+        }
+        if (facts.etfResearch() != null && facts.etfResearch().usRates() != null) {
+            return true;
+        }
+        FactsSnapshot.Identity id = facts.identity();
+        if (id != null && id.trackingIndexCode() != null) {
+            String cleanIdx = id.trackingIndexCode().trim().toUpperCase();
+            if (cleanIdx.startsWith("INDEX:")) {
+                cleanIdx = cleanIdx.substring(6).trim();
+            }
+            if (OVERSEAS_INDEX_CODES.contains(cleanIdx)) {
+                return true;
+            }
+        }
+        String name = id == null ? null : id.name();
+        String target = facts.fundProfile() != null && facts.fundProfile().data() != null
+                ? facts.fundProfile().data().trackingTarget() : null;
+        String labels = (name == null ? "" : name) + " " + (target == null ? "" : target);
+        return labels.matches(".*(?:纳指|纳斯达克|标普|恒生|港股|中概|德国|DAX|日经|美国|美股|海外|全球|印度|越南|沙特).*");
+    }
+
+    private static BigDecimal etfPremiumRate(FactsSnapshot facts) {
+        if (facts == null || facts.quote() == null || facts.quote().data() == null) {
+            return null;
+        }
+        return facts.quote().data().premiumRatePct();
     }
 
     private static List<String> watchItems(List<Decision.Axis> axes, BuyZone buyZone,

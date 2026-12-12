@@ -25,6 +25,21 @@ from .instruments import sync_quote_instruments
 logger = logging.getLogger(__name__)
 
 SOURCE_SNAPSHOT = "eastmoney-quote-snapshot"
+MIN_REUSABLE_SNAPSHOT_ROWS = 500
+
+
+def _existing_snapshot_count(db: WarehouseDb, trade_date) -> int:
+    try:
+        rows = db.query_all(
+            "SELECT COUNT(*) AS cnt FROM md_valuation_daily "
+            "WHERE source = %s AND trade_date = %s",
+            (SOURCE_SNAPSHOT, trade_date),
+        )
+        if rows:
+            return int((rows[0] or {}).get("cnt") or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+    return 0
 
 
 def valuation_rows(quotes: Sequence[dict[str, Any]], trade_date, fetched_at: datetime) -> list[dict]:
@@ -56,8 +71,27 @@ def sync_market_snapshot(
     *,
     max_count: int | None = None,
     fetched_at: datetime | None = None,
+    min_existing_rows: int = MIN_REUSABLE_SNAPSHOT_ROWS,
 ) -> SyncOutcome:
     stamp = fetched_at or now_beijing()
+    # Java 15:30 ScreenerPrefetchTask 预取全市场快照后已顺手镜像写入 md_valuation_daily；
+    # 若当日（stamp.date()）同源快照行数已足够，17:00 worker 零外呼直接跳过，消除双份重复抓取。
+    existing_cnt = _existing_snapshot_count(db, stamp.date())
+    if existing_cnt >= max(1, int(min_existing_rows)):
+        logger.info(
+            "当日全市场快照已存在（trade_date=%s rows=%s），跳过重复外呼东财",
+            stamp.date(), existing_cnt,
+        )
+        return SyncOutcome(
+            "SKIPPED",
+            rows=0,
+            source=SOURCE_SNAPSHOT,
+            detail={
+                "reason": "当日快照已由盘后预取同步至数仓，跳过重复外呼",
+                "tradeDate": stamp.date().isoformat(),
+                "existingRows": existing_cnt,
+            },
+        )
     quotes = eastmoney.fetch_universe(max_count)
     if not quotes:
         return SyncOutcome("EMPTY", source=SOURCE_SNAPSHOT)

@@ -1,6 +1,7 @@
 package com.ai.daily.screener.v2;
 
 import com.ai.daily.dto.EtfPriceHistoryIngestDTO;
+import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.screener.AltQuoteSource;
 import com.ai.daily.screener.MarketDataClient;
 import com.ai.daily.screener.ScreenerCache;
@@ -118,6 +119,7 @@ public class EtfLiveKlineService {
         Map<LocalDate, MarketDataClient.KlineRow> byDate = new TreeMap<>();
         LocalDate end = null;
         boolean incomplete = false;
+        boolean driftChecked = fullHistory;
 
         for (int page = 0; page < maxPages; page++) {
             if (screenerCache.inCooldown(AltQuoteSource.PROVIDER_TENCENT)) {
@@ -151,6 +153,16 @@ public class EtfLiveKlineService {
                 byDate.put(row.tradeDate(), row);
                 if (earliest == null || row.tradeDate().isBefore(earliest)) {
                     earliest = row.tradeDate();
+                }
+            }
+            // 仅补最新一页时，核对与本地已存同源前复权日线是否存在分红/拆分导致的前复权基准漂移；
+            // 一旦漂移 >= 0.1%，自动升级为全量翻页覆盖，杜绝 800 根边界处的假跳空断层。
+            if (!driftChecked && !byDate.isEmpty() && outcome.rows().size() >= PAGE_SIZE) {
+                driftChecked = true;
+                if (hasQfqDriftAgainstStored(code, byDate)) {
+                    log.info("ETF 日线检测到除权前复权漂移，自动升级全量翻页覆盖 code={}", code);
+                    want = lookupKlineLimit;
+                    maxPages = Math.max(maxPages, (want + PAGE_SIZE - 1) / PAGE_SIZE);
                 }
             }
             // 没有比手上更早的日期：要么已到头，要么源忽略了 end。这是唯一的防死循环闸门。
@@ -203,6 +215,36 @@ public class EtfLiveKlineService {
             return false;
         }
         return high.compareTo(open.max(close)) >= 0 && low.compareTo(open.min(close)) <= 0;
+    }
+
+    private boolean hasQfqDriftAgainstStored(String code, Map<LocalDate, MarketDataClient.KlineRow> incoming) {
+        try {
+            List<EtfPriceHistory> stored = etfPriceHistoryService.latest(code, PAGE_SIZE, EtfPriceHistoryService.QFQ);
+            if (stored == null || stored.isEmpty()) {
+                return false;
+            }
+            for (EtfPriceHistory row : stored) {
+                if (row == null || row.getTradeDate() == null || row.getClose() == null
+                        || row.getClose().signum() <= 0) {
+                    continue;
+                }
+                if (row.getSource() != null && !SOURCE_TENCENT_QFQ.equals(row.getSource().trim())) {
+                    continue;
+                }
+                MarketDataClient.KlineRow fresh = incoming.get(row.getTradeDate());
+                if (fresh == null || fresh.closePrice() == null || fresh.closePrice().signum() <= 0) {
+                    continue;
+                }
+                double relDiff = Math.abs(fresh.closePrice().doubleValue() - row.getClose().doubleValue())
+                        / row.getClose().doubleValue();
+                if (relDiff >= OnDemandSyncService.QFQ_DRIFT_TOLERANCE) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("检测 ETF 前复权漂移跳过 code={}：{}", code, e.getMessage());
+        }
+        return false;
     }
 
     private static boolean positive(BigDecimal value) {

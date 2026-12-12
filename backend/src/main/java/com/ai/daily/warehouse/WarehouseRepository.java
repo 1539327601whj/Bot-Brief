@@ -80,6 +80,39 @@ public class WarehouseRepository {
                 row.listDate(), row.status(), row.source(), row.fetchedAt());
     }
 
+    /** 批量幂等写入标的母表（不覆盖已有非空身份/行业/上市日字段）。 */
+    public void upsertInstruments(List<WarehouseRows.Instrument> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        String sql = """
+                INSERT INTO md_instrument
+                    (instrument_code, asset_type, market, raw_code, name, aliases, industry,
+                     industry_code, tracking_index_code, list_date, status, source, fetched_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE
+                    market = COALESCE(VALUES(market), market),
+                    name = COALESCE(VALUES(name), name),
+                    aliases = COALESCE(VALUES(aliases), aliases),
+                    industry = COALESCE(VALUES(industry), industry),
+                    industry_code = COALESCE(VALUES(industry_code), industry_code),
+                    tracking_index_code = COALESCE(VALUES(tracking_index_code), tracking_index_code),
+                    list_date = COALESCE(VALUES(list_date), list_date),
+                    status = COALESCE(VALUES(status), status),
+                    source = VALUES(source),
+                    fetched_at = GREATEST(fetched_at, VALUES(fetched_at))
+                """;
+        List<Object[]> args = new ArrayList<>(rows.size());
+        for (WarehouseRows.Instrument row : rows) {
+            args.add(new Object[]{
+                    row.instrumentCode(), row.assetType(), row.market(), row.rawCode(), row.name(),
+                    row.aliases(), row.industry(), row.industryCode(), row.trackingIndexCode(),
+                    row.listDate(), row.status(), row.source(), row.fetchedAt()
+            });
+        }
+        batch(sql, args);
+    }
+
     // ==================================================================
     // 行情
     // ==================================================================

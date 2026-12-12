@@ -203,6 +203,23 @@ class SnapshotTest(unittest.TestCase):
         outcome = sync_market_snapshot(db, FakeEast(quotes=[]), fetched_at=STAMP)
         self.assertEqual(outcome.status, "EMPTY")
 
+    def test_skips_external_fetch_when_java_prefetch_already_populated_today(self):
+        class CountingEast(FakeEast):
+            def __init__(self):
+                super().__init__(quotes=[])
+                self.universe_calls = 0
+
+            def fetch_universe(self, max_count=None):
+                self.universe_calls += 1
+                return []
+
+        db = FakeDb(query_results=[[{"cnt": 980}]])
+        east = CountingEast()
+        outcome = sync_market_snapshot(db, east, fetched_at=STAMP)
+        self.assertEqual(outcome.status, "SKIPPED")
+        self.assertEqual(east.universe_calls, 0)
+        self.assertEqual(db.upserts, [])
+
 
 class FakeNews:
     def __init__(self, news=None, notice_error=None, policy=None, notice=None):
@@ -605,6 +622,42 @@ class TopStockFundamentalsSyncTest(unittest.TestCase):
         outcome = sync_top_stock_fundamentals(db, east, tencent=tencent, limit=5, today=date(2026, 12, 7))
         self.assertEqual(outcome.status, "OK")
         self.assertEqual(len(db.fetch_upsert("md_price_daily")), 1)
+
+    def test_drip_feed_splits_financial_and_incremental_valuation_independently(self):
+        class SplitFakeEast(self.FakeEast):
+            def __init__(self):
+                super().__init__()
+                self.val_limits = []
+
+            def fetch_valuation_history(self, code, *, recent_limit=None):
+                self.val_limits.append((code, recent_limit))
+                return super().fetch_valuation_history(code)
+
+        # 600519 仅估值 30 天过期（且已有 1200 条近期历史），无需重抓财报；300750 仅缺财报，无需重抓估值
+        db = FakeDb(query_results=[[
+            {
+                "stock_code": "600519",
+                "need_fin": 0,
+                "need_val": 1,
+                "val_count": 1200,
+                "val_latest_date": date(2026, 11, 28),
+            },
+            {
+                "stock_code": "300750",
+                "need_fin": 1,
+                "need_val": 0,
+                "val_count": 1000,
+                "val_latest_date": date(2026, 12, 6),
+            },
+        ]])
+        east = SplitFakeEast()
+
+        outcome = sync_top_stock_fundamentals(db, east, limit=10, today=date(2026, 12, 7))
+
+        self.assertEqual(outcome.status, "OK")
+        self.assertEqual(east.fin_called, ["300750"])
+        self.assertEqual(east.val_called, ["600519"])
+        self.assertEqual(east.val_limits, [("600519", 40)])
 
 
 if __name__ == "__main__":

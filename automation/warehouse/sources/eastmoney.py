@@ -511,12 +511,16 @@ class EastmoneyClient:
     # ------------------------------------------------------------------
     # 估值历史
     # ------------------------------------------------------------------
-    def fetch_valuation_history(self, stock_code: str) -> list[dict[str, Any]]:
+    def fetch_valuation_history(
+        self, stock_code: str, *, recent_limit: int | None = None
+    ) -> list[dict[str, Any]]:
         code = (stock_code or "").strip()
         if not (len(code) == 6 and code.isdigit()):
             raise SourceError(PROVIDER, f"无效的股票代码: {stock_code}")
         rows: list[dict[str, Any]] = []
-        page_size = max(100, self.config.valuation_page_size)
+        incremental = recent_limit is not None and int(recent_limit) > 0
+        page_size = max(1, min(int(recent_limit), 500)) if incremental else max(100, self.config.valuation_page_size)
+        sort_type = -1 if incremental else 1
         page = 1
         pages = 1
         while page <= pages:
@@ -529,7 +533,7 @@ class EastmoneyClient:
                 f"&filter=(SECURITY_CODE={code})"
                 f"&pageNumber={page}"
                 f"&pageSize={page_size}"
-                f"&sortColumns=TRADE_DATE&sortTypes=1&source=WEB&client=WEB"
+                f"&sortColumns=TRADE_DATE&sortTypes={sort_type}&source=WEB&client=WEB"
             )
             body = self.http.get_json(
                 PROVIDER,
@@ -550,6 +554,8 @@ class EastmoneyClient:
                     "ps_ttm": to_number(row.get("PS_TTM")),
                     "close_price": to_number(row.get("CLOSE_PRICE")),
                 })
+            if incremental:
+                break
             try:
                 pages = max(1, int(result.get("pages") or 1))
             except (TypeError, ValueError):

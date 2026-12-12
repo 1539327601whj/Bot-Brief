@@ -11,11 +11,11 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Sequence
 
 from ..db import WarehouseDb
-from ..normalize import asset_instrument_code, guess_market, now_beijing
+from ..normalize import asset_instrument_code, guess_market, now_beijing, parse_date
 from ..rate_limit import RateLimited, SourceCooling
 from ..sources.eastmoney import SOURCE_FINANCIAL, SOURCE_VALUATION, EastmoneyClient
 from ..sources.tencent import TencentClient
@@ -199,6 +199,11 @@ def sync_etf_constituent_earnings(
     return combine("DAILY_ETF_EARNINGS", parts)
 
 
+INCREMENTAL_VALUATION_LIMIT = 40
+MIN_LONG_VALUATION_ROWS = 500
+INCREMENTAL_VALUATION_MAX_GAP_DAYS = 45
+
+
 def sync_top_stock_fundamentals(
     db: WarehouseDb,
     eastmoney: EastmoneyClient,
@@ -209,8 +214,10 @@ def sync_top_stock_fundamentals(
 ) -> SyncOutcome:
     """每日滴灌式慢同步：按最新快照市值优先补齐一批高关注个股的多期财报、同源 PE 历史与缺失长日线。
 
-    - 非财报披露月（非 4/8/10 月）已覆盖预期最新财报期且字段齐全的个股不重复拉财报，配额全留给未入仓新股；
-    - 遇到 429/限流会直接向上抛出 ``RateLimited`` / ``SourceCooling``，绝不自动重试。
+    - **独立按需拆分**：`need_fin` 与 `need_val` 分别判定，估值 30 天到期追平时绝不再连带重抓 28 期财报；
+    - **估值增量追平**：已有 ≥500 条同源估值且距最新交易日 ≤45 天时，仅拉最新 40 条（单页）追平；
+    - **放宽覆盖盲区**：去掉 `pe_ttm <= 45` / `pb <= 12` 及排除金融与北交所的硬过滤，让高成长科技、红利银行及头部北交所标的均可逐步入仓；
+    - 遇到 429/限流直接向上抛出 ``RateLimited`` / ``SourceCooling``，绝不自动重试。
     """
     as_of = today or now_beijing().date()
     safe_limit = max(1, min(int(limit), 50))
@@ -220,39 +227,54 @@ def sync_top_stock_fundamentals(
         if in_season
         else "(f.fetched_at >= DATE_SUB(%s, INTERVAL 30 DAY) OR f.report_date >= %s)"
     )
+    # 供 SELECT 里的 need_fin 与 WHERE 复用同一段财报新鲜度判定（避免重复写参错位）
+    fin_exists_sql = f"""
+        EXISTS (
+            SELECT 1 FROM md_financial_report f
+            WHERE f.stock_code = s.stock_code
+              AND {fin_fresh_clause}
+              AND (f.total_assets IS NULL OR f.current_assets IS NOT NULL OR f.current_liabilities IS NOT NULL)
+        )
+    """
+    val_fresh_sql = """
+        EXISTS (
+            SELECT 1 FROM md_valuation_daily v
+            WHERE v.instrument_code = CONCAT('STOCK:', s.stock_code)
+              AND v.source = %s
+              AND v.fetched_at >= DATE_SUB(%s, INTERVAL 30 DAY)
+        )
+    """
+    fin_params = (as_of,) if in_season else (as_of, expected_report)
     query_params = (
-        (as_of, SOURCE_VALUATION, as_of, safe_limit)
-        if in_season
-        else (as_of, expected_report, SOURCE_VALUATION, as_of, safe_limit)
+        *fin_params,
+        SOURCE_VALUATION, as_of,
+        SOURCE_VALUATION,
+        SOURCE_VALUATION,
+        *fin_params,
+        SOURCE_VALUATION, as_of,
+        safe_limit,
     )
     rows = db.query_all(
         f"""
         WITH latest_snap AS (
             SELECT MAX(snapshot_trade_date) AS trade_date FROM screener_universe_stock
         )
-        SELECT s.stock_code
+        SELECT s.stock_code,
+               CASE WHEN NOT ({fin_exists_sql}) THEN 1 ELSE 0 END AS need_fin,
+               CASE WHEN NOT ({val_fresh_sql}) THEN 1 ELSE 0 END AS need_val,
+               (SELECT COUNT(*) FROM md_valuation_daily vc
+                WHERE vc.instrument_code = CONCAT('STOCK:', s.stock_code)
+                  AND vc.source = %s) AS val_count,
+               (SELECT MAX(vm.trade_date) FROM md_valuation_daily vm
+                WHERE vm.instrument_code = CONCAT('STOCK:', s.stock_code)
+                  AND vm.source = %s) AS val_latest_date
         FROM screener_universe_stock s
         JOIN latest_snap ls ON ls.trade_date = s.snapshot_trade_date
         WHERE s.is_etf = 0
-          AND s.stock_code REGEXP '^(00|30|60|68)[0-9]{{4}}$'
-          AND s.pe_ttm > 0 AND s.pe_ttm <= 45
-          AND s.pb > 0 AND s.pb <= 12
+          AND s.stock_code REGEXP '^(00|30|60|68|43|83|87|92)[0-9]{{4}}$'
+          AND COALESCE(s.total_market_cap, s.float_market_cap, 0) > 0
           AND COALESCE(s.stock_name, '') NOT REGEXP '^(ST|\\*ST)|退'
-          AND COALESCE(s.industry, '') NOT IN ('银行','保险','证券','多元金融','信托','房地产','房地产开发','房地产服务')
-          AND (
-              NOT EXISTS (
-                  SELECT 1 FROM md_financial_report f
-                  WHERE f.stock_code = s.stock_code
-                    AND {fin_fresh_clause}
-                    AND (f.total_assets IS NULL OR f.current_assets IS NOT NULL OR f.current_liabilities IS NOT NULL)
-              )
-              OR NOT EXISTS (
-                  SELECT 1 FROM md_valuation_daily v
-                  WHERE v.instrument_code = CONCAT('STOCK:', s.stock_code)
-                    AND v.source = %s
-                    AND v.fetched_at >= DATE_SUB(%s, INTERVAL 30 DAY)
-              )
-          )
+          AND (NOT ({fin_exists_sql}) OR NOT ({val_fresh_sql}))
         ORDER BY COALESCE(s.total_market_cap, s.float_market_cap, 0) DESC, s.stock_code ASC
         LIMIT %s
         """,
@@ -264,10 +286,23 @@ def sync_top_stock_fundamentals(
     parts: dict[str, SyncOutcome] = {}
     for row in rows:
         code = row["stock_code"]
-        stock_parts = {
-            "financials": sync_stock_financials(db, eastmoney, code),
-            "valuation": sync_stock_valuation(db, eastmoney, code),
-        }
+        need_fin = bool(row.get("need_fin", True))
+        need_val = bool(row.get("need_val", True))
+        stock_parts: dict[str, SyncOutcome] = {}
+        if need_fin:
+            stock_parts["financials"] = sync_stock_financials(db, eastmoney, code)
+        if need_val:
+            val_count = int(row.get("val_count") or 0)
+            val_latest = parse_date(row.get("val_latest_date"))
+            use_incremental_val = (
+                val_count >= MIN_LONG_VALUATION_ROWS
+                and val_latest is not None
+                and val_latest >= as_of - timedelta(days=INCREMENTAL_VALUATION_MAX_GAP_DAYS)
+            )
+            stock_parts["valuation"] = sync_stock_valuation(
+                db, eastmoney, code,
+                recent_limit=INCREMENTAL_VALUATION_LIMIT if use_incremental_val else None,
+            )
         if tencent is not None:
             instrument_key = asset_instrument_code("STOCK", code)
             price_cnt_rows = db.query_all(
@@ -287,7 +322,10 @@ def sync_top_stock_fundamentals(
                     raise
                 except Exception as exc:  # noqa: BLE001 - 单只日线失败不丢已写入的财报与估值
                     stock_parts["prices"] = SyncOutcome("FAILED", error=str(exc))
-        parts[code] = combine(f"STOCK:{code}", stock_parts)
+        if stock_parts:
+            parts[code] = combine(f"STOCK:{code}", stock_parts)
+    if not parts:
+        return SyncOutcome("EMPTY", detail={"reason": "候选个股均无需补齐"})
     return combine("STOCK_FUNDAMENTALS_BACKFILL", parts)
 
 

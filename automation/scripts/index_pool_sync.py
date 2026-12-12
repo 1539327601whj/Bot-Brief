@@ -377,6 +377,41 @@ def etf_identity(fund: dict[str, Any]) -> dict[str, str]:
     }
 
 
+QFQ_DRIFT_TOLERANCE = 0.001
+
+
+def _cached_same_source_closes(cached: list[dict[str, Any]], source: str) -> dict[str, float]:
+    closes: dict[str, float] = {}
+    for item in cached or []:
+        if str(item.get("adjustmentType") or "").upper() != report.PRICE_ADJUSTMENT_TYPE:
+            continue
+        if str(item.get("source") or "") != source:
+            continue
+        dt = str(item.get("tradeDate") or item.get("date") or "")[:10]
+        close = report.finite_positive(item.get("close"))
+        if dt and close is not None:
+            closes[dt] = close
+    return closes
+
+
+def _has_qfq_drift(cached: list[dict[str, Any]], bars: list[dict[str, Any]], source: str) -> bool:
+    """比对本地同源前复权日线与新拉回序列在重叠日的收盘价，偏差 >= 0.1% 说明发生分红/拆分除权。"""
+    stored = _cached_same_source_closes(cached, source)
+    if not stored or not bars:
+        return False
+    for bar in bars:
+        dt = str(bar.get("date") or "")[:10]
+        prev = stored.get(dt)
+        if prev is None or prev <= 0:
+            continue
+        fresh = report.finite_positive(bar.get("close"))
+        if fresh is None:
+            continue
+        if abs(fresh - prev) / prev >= QFQ_DRIFT_TOLERANCE:
+            return True
+    return False
+
+
 def _cached_same_source_dates(cached: list[dict[str, Any]], source: str) -> set[str]:
     dates: set[str] = set()
     for item in cached or []:
@@ -398,8 +433,9 @@ def sync_pool_prices(indices: list[dict[str, Any]]) -> list[str]:
     """预取池内每只代表 ETF 的前复权日线，返回失败的 ETF 代码。
 
     只走腾讯、不落东财：东财的 `push2his` 在部署机器上本来就被限流，而池子里几十只一起
-    打过去只会把 IP 封得更深。当本地同源缓存不足 1250 根且首页满页时，自动往前翻第 2 页
-    补齐 5 年长历史；日常增量已满 1250 根时只需单页请求。
+    打过去只会把 IP 封得更深。当本地同源缓存不足 1250 根或检测到近期分红/拆分导致的前复权
+    基准漂移时，自动往前翻第 2 页全量补齐 5 年长历史，避免 800 根边界处出现假跳空断层；
+    日常无除权且已满 1250 根时只需单页请求。
     """
     cutoff = {"data_time": report.now_beijing().strftime("%Y-%m-%d %H:%M:%S")}
     failures: list[str] = []
@@ -414,12 +450,15 @@ def sync_pool_prices(indices: list[dict[str, Any]]) -> list[str]:
             known_dates = _cached_same_source_dates(cached, source_name) | {
                 str(b.get("date") or "")[:10] for b in bars if b.get("date")
             }
+            qfq_drifted = _has_qfq_drift(cached, bars, source_name)
             if (
                 bars
                 and len(bars) < POOL_PRICE_BARS
                 and len(bars) >= report.PRICE_HISTORY_LIMIT - 20
-                and len(known_dates) < MIN_FIVE_YEAR_BARS
+                and (len(known_dates) < MIN_FIVE_YEAR_BARS or qfq_drifted)
             ):
+                if qfq_drifted:
+                    logger.info("  ℹ️ %s 检测到除权前复权基准变动，翻取第 2 页全量刷新长历史", etf["name"])
                 earliest = report.parse_iso_date(bars[0].get("date"))
                 if earliest is not None:
                     prev_end = (earliest - timedelta(days=1)).isoformat()

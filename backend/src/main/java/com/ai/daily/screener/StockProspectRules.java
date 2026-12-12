@@ -1,6 +1,7 @@
 package com.ai.daily.screener;
 
 import com.ai.daily.screener.v2.ValuationMath;
+import com.ai.daily.screener.v2.analysis.FinancialMetricsMath;
 import com.ai.daily.screener.v2.analysis.ScoreAnchors;
 import com.ai.daily.warehouse.WarehouseRows;
 
@@ -153,12 +154,13 @@ public final class StockProspectRules {
         BigDecimal revenueCagr3y = annualCagr3y(annualReports, true);
         BigDecimal profitCagr3y = annualCagr3y(annualReports, false);
 
-        BigDecimal ocfToNetProfit = latestReport == null ? null
-                : ratio(latestReport.ocf(), latestReport.netProfit(), false, 2);
+        FinancialMetricsMath.AnnualizedMetrics annualized = FinancialMetricsMath.compute(financials);
+        BigDecimal ocfToNetProfit = annualized.ocfToNetProfit() == null ? null
+                : annualized.ocfToNetProfit().setScale(2, RoundingMode.HALF_UP);
         BigDecimal goodwillRatio = latestReport == null ? null
                 : ratio(latestReport.goodwill(), latestReport.totalEquity(), true, 1);
-        BigDecimal receivableRatio = latestReport == null ? null
-                : ratio(latestReport.accountsReceivable(), latestReport.revenue(), true, 1);
+        BigDecimal receivableRatio = annualized.receivableToRevenuePct() == null ? null
+                : annualized.receivableToRevenuePct().setScale(1, RoundingMode.HALF_UP);
         BigDecimal currentRatio = latestReport == null ? null
                 : ratio(latestReport.currentAssets(), latestReport.currentLiabilities(), false, 2);
 
@@ -258,15 +260,17 @@ public final class StockProspectRules {
             }
         }
         if (ocfToNetProfit != null) {
+            String ocfTag = annualized.ocfFullYear() ? "全年/TTM 口径，截至 " + latestReportDate
+                    : "单季口径，截至 " + latestReportDate + "，易受季节性回款扰动";
             if (ocfToNetProfit.compareTo(BigDecimal.ONE) >= 0) {
                 highlights.add("经营现金流 / 归母净利 " + fmt2(ocfToNetProfit)
-                        + "x（报告期 " + latestReportDate + "），盈利现金含金量充足");
+                        + "x（" + ocfTag + "），盈利现金含金量充足");
             } else if (ocfToNetProfit.signum() < 0) {
                 warnings.add("经营现金流 / 归母净利 " + fmt2(ocfToNetProfit)
-                        + "x（报告期 " + latestReportDate + "），经营现金流为负，需核实盈利真实性与回款");
+                        + "x（" + ocfTag + "），经营现金流为负，需核实盈利真实性与回款");
             } else if (ocfToNetProfit.compareTo(OCF_WEAK_RATIO) < 0) {
                 warnings.add("经营现金流 / 归母净利仅 " + fmt2(ocfToNetProfit)
-                        + "x（报告期 " + latestReportDate + "），利润转现金效率偏弱");
+                        + "x（" + ocfTag + "），利润转现金效率偏弱");
             }
         }
         if (goodwillRatio != null && goodwillRatio.compareTo(GOODWILL_WARN_PCT) > 0) {
@@ -275,7 +279,7 @@ public final class StockProspectRules {
         }
         if (receivableRatio != null && receivableRatio.compareTo(RECEIVABLE_WARN_PCT) > 0) {
             warnings.add("应收账款占营业收入 " + fmt1(receivableRatio)
-                    + "%（报告期 " + latestReportDate + "），需核实账龄与回款压力");
+                    + "%（" + annualized.receivableBasis() + "），需核实账龄与回款压力");
         }
         if (currentRatio != null && currentRatio.compareTo(BigDecimal.ONE) < 0) {
             warnings.add("流动比率 " + fmt2(currentRatio)
@@ -292,8 +296,9 @@ public final class StockProspectRules {
         }
 
         // ---- 7. 结论判定 ----
+        // 仅当全年/TTM 口径经营现金流为负时才触发严重质量风险，避免 Q1-Q3 季节性回款误杀优质蓝筹。
         boolean severeQualityRisk =
-                (ocfToNetProfit != null && ocfToNetProfit.signum() < 0)
+                (annualized.ocfFullYear() && ocfToNetProfit != null && ocfToNetProfit.signum() < 0)
                         || (goodwillRatio != null && goodwillRatio.compareTo(GOODWILL_SEVERE_PCT) > 0);
         Verdict verdict;
         if (sunsetRisk || severeQualityRisk) {

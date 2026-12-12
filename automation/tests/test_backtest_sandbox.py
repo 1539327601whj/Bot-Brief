@@ -254,6 +254,30 @@ def on_bar(ctx):
             })
         self.assertIn("第 5 行", str(cm.exception))
 
+    def test_chinext_etf_uses_20pct_limit_and_logs_non_positive_qfq_bars(self) -> None:
+        from backtest.engine import _limit_ratio_for_etf
+
+        self.assertGreater(_limit_ratio_for_etf("159915", "创业板ETF"), 0.19)
+        self.assertGreater(_limit_ratio_for_etf("159949", "创业板50ETF"), 0.19)
+        self.assertGreater(_limit_ratio_for_etf("159999", "某创业板成长ETF"), 0.19)
+        self.assertLess(_limit_ratio_for_etf("510300", "沪深300ETF"), 0.11)
+
+        # 含历史非正前复权收盘价时，引擎应显式记录日志提醒而非静默吞掉
+        market_copy = json.loads(json.dumps(self.market_data))
+        market_copy["510300"]["bars"].insert(0, {
+            "date": "2012-06-01", "open": -0.1, "high": -0.1, "low": -0.1, "close": -0.1,
+            "volume": 1000, "amount": 1000,
+        })
+        report = run_backtest({
+            "code": "def on_bar(ctx):\n    pass\n",
+            "symbols": ["510300"],
+            "benchmark": "510300",
+            "startDate": self.start_date,
+            "endDate": self.end_date,
+            "marketData": market_copy,
+        })
+        self.assertTrue(any("非正前复权收盘价" in line for line in report["logs"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -111,6 +111,19 @@ class ScheduleTest(unittest.TestCase):
         second = self.scheduled(datetime(2025, 10, 1, 17, 0))
         self.assertNotEqual(first[0][0], second[0][0])
 
+    def test_weekend_skips_market_snapshot_catalog_and_keeps_drip_feed_only(self):
+        # 2025-10-04 为周六、2025-10-05 为周日：跳过全市场快照/目录/指数画像/行业/快讯，仅保留慢速基本面滴灌
+        saturday = self.scheduled(datetime(2025, 10, 4, 18, 0), industry_enabled=True, news_refresh_enabled=True)
+        self.assertEqual(saturday, [
+            ("DAILY_ETF_EARNINGS:2025-10-04", "DAILY_ETF_EARNINGS"),
+            ("DAILY_STOCK_FUNDAMENTALS:2025-10-04", "DAILY_STOCK_FUNDAMENTALS"),
+        ])
+        sunday = self.scheduled(datetime(2025, 10, 5, 17, 30), industry_enabled=True, news_refresh_enabled=True)
+        self.assertEqual(sunday, [
+            ("DAILY_ETF_EARNINGS:2025-10-05", "DAILY_ETF_EARNINGS"),
+            ("DAILY_STOCK_FUNDAMENTALS:2025-10-05", "DAILY_STOCK_FUNDAMENTALS"),
+        ])
+
 
 class EnqueueSqlTest(unittest.TestCase):
     def test_done_jobs_are_not_reopened_and_priority_only_grows(self):

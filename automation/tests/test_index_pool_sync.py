@@ -453,6 +453,37 @@ class PriceBackfillTests(unittest.TestCase):
         self.assertEqual(len(pushed["prices"]), sync.POOL_PRICE_BARS)
         self.assertEqual(pushed["prices"][-1]["date"], newest_page[-1]["date"])
 
+    def test_pages_second_batch_when_qfq_drift_detected_even_with_full_cache(self):
+        fund = csindex_fund("000300", etf="510300")
+        newest_page = bars(800)  # 2023-01-01 .. 2025-03-10，close ~ 4.0+
+        older_start = datetime(2020, 10, 1, tzinfo=timezone(timedelta(hours=8))).date()
+        older_page = [{
+            "date": (older_start + timedelta(days=day)).isoformat(),
+            "open": 3.5, "close": 3.6, "high": 3.7, "low": 3.4,
+            "source": "腾讯前复权日线", "adjustmentType": "QFQ",
+        } for day in range(800)]
+        # 本地缓存已满 1400 根，但收盘价是除权前的老基准（比新前复权高 5%）
+        cached_full = [{
+            "tradeDate": b["date"],
+            "close": round(b["close"] * 1.05, 4),
+            "source": "腾讯前复权日线",
+            "adjustmentType": "QFQ",
+        } for b in (older_page + newest_page)[-1400:]]
+        calls = []
+
+        def fake_fetch(etf, end_date=None, limit=800):
+            calls.append(end_date)
+            return older_page if end_date else newest_page
+
+        with patch.object(report, "fetch_etf_daily_prices_from_tencent", fake_fetch), \
+                patch.object(report, "fetch_cached_etf_prices", Mock(return_value=cached_full)), \
+                patch.object(report, "push_etf_price_history", Mock(return_value=True)):
+            failures = sync.sync_pool_prices([fund])
+
+        self.assertEqual(failures, [])
+        # 虽然缓存已满 1400 根（>=1250），但检测到前复权除权漂移仍强制翻第 2 页全量刷新
+        self.assertEqual(calls, [None, "2022-12-31"])
+
 
 class NoArchiveTests(unittest.TestCase):
     def test_the_archive_is_never_touched_by_the_pool_sync(self):

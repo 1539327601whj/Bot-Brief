@@ -67,6 +67,8 @@ public class OnDemandSyncService {
     private static final int INCREMENTAL_GAP_DAYS = 45;
     private static final int MIN_LONG_VALUATION_POINTS = 500;
     private static final long BENCHMARK_DATE_CACHE_MS = 10 * 60_000L;
+    /** 前复权增量追平时重叠交易日收盘价相对偏差阈值（0.1%），超过即判定发生除权除息，须全量覆盖防断层。 */
+    static final double QFQ_DRIFT_TOLERANCE = 0.001;
 
     /** 与 Python {@code automation/warehouse/sync/prices.py} 的 adj_type 一致。 */
     static final String ADJ_QFQ = "QFQ";
@@ -352,12 +354,41 @@ public class OnDemandSyncService {
                     MarketDataClient.KlineRowsOutcome outcome =
                             marketDataClient.fetchKlineRows(secid, requestKlineLimit);
                     if (outcome.ok()) {
-                        persistPrices(priceKey, outcome.rows(), PRICE_SOURCE);
-                        priceFetched = true;
-                        fetchedFromSource = true;
-                        priceCount = Math.max(priceCount, outcome.rows().size());
-                        priceStatus = priceCount >= 250 ? DataStatus.OK : DataStatus.PARTIAL;
-                        priceNote = priceCount >= 250 ? null : "拿到 " + priceCount + " 根日线，不足 250 根";
+                        List<MarketDataClient.KlineRow> rowsToPersist = outcome.rows();
+                        boolean skipWriteForDrift = false;
+                        if (incrementalKline && hasQfqDriftAgainstLocal(priceKey, PRICE_SOURCE, rowsToPersist)) {
+                            log.info("检测到前复权除权漂移，升级全量刷新日线 instrument={} source={}", priceKey, PRICE_SOURCE);
+                            if (System.nanoTime() < deadline && !cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_KLINE)) {
+                                MarketDataClient.KlineRowsOutcome fullOutcome =
+                                        marketDataClient.fetchKlineRows(secid, klineLimit);
+                                if (fullOutcome.ok() && !fullOutcome.rows().isEmpty()) {
+                                    rowsToPersist = fullOutcome.rows();
+                                    notes.add("检测到近期除权除息，已全量刷新前复权历史日线");
+                                } else {
+                                    if (fullOutcome.throttled()) {
+                                        cache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY_KLINE);
+                                        retryAfterMs = Math.max(retryAfterMs,
+                                                cooldownMs(MarketDataClient.PROVIDER_EASTMONEY_KLINE));
+                                    }
+                                    skipWriteForDrift = true;
+                                }
+                            } else {
+                                skipWriteForDrift = true;
+                            }
+                        }
+                        if (skipWriteForDrift) {
+                            priceStatus = DataStatus.PARTIAL;
+                            priceNote = "检测到近期除权除息，待全量重刷前复权历史（本次跳过增量覆盖以防价格断层）";
+                            syncPending = true;
+                            notes.add(priceNote);
+                        } else {
+                            persistPrices(priceKey, rowsToPersist, PRICE_SOURCE);
+                            priceFetched = true;
+                            fetchedFromSource = true;
+                            priceCount = Math.max(priceCount, rowsToPersist.size());
+                            priceStatus = priceCount >= 250 ? DataStatus.OK : DataStatus.PARTIAL;
+                            priceNote = priceCount >= 250 ? null : "拿到 " + priceCount + " 根日线，不足 250 根";
+                        }
                     } else {
                         if (outcome.throttled()) {
                             // push2his 单独记子域冷却，避免误锁 push2 报价与 datacenter-web 估值/财报。
@@ -402,12 +433,34 @@ public class OnDemandSyncService {
                                 : (priceCount < MIN_PRICE_HISTORY_BARS ? klineLimit : TENCENT_KLINE_PAGE_SIZE);
                         List<MarketDataClient.KlineRow> txRows = fetchTencentKlinePaged(txSymbol, txTargetLimit);
                         if (!txRows.isEmpty()) {
-                            persistPrices(priceKey, txRows, TENCENT_PRICE_SOURCE);
-                            priceFetched = true;
-                            fetchedFromSource = true;
-                            priceCount = Math.max(priceCount, txRows.size());
-                            priceStatus = priceCount >= 250 ? DataStatus.OK : DataStatus.PARTIAL;
-                            priceNote = "日线取自腾讯前复权兜底（共 " + txRows.size() + " 根）";
+                            boolean skipTxWriteForDrift = false;
+                            if (incrementalKline && hasQfqDriftAgainstLocal(priceKey, TENCENT_PRICE_SOURCE, txRows)) {
+                                log.info("检测到腾讯前复权除权漂移，升级全量刷新日线 instrument={}", priceKey);
+                                if (System.nanoTime() < deadline && !cache.inCooldown(AltQuoteSource.PROVIDER_TENCENT)) {
+                                    List<MarketDataClient.KlineRow> fullTx = fetchTencentKlinePaged(txSymbol, klineLimit);
+                                    if (!fullTx.isEmpty()) {
+                                        txRows = fullTx;
+                                        notes.add("检测到近期除权除息，已全量刷新腾讯前复权历史日线");
+                                    } else {
+                                        skipTxWriteForDrift = true;
+                                    }
+                                } else {
+                                    skipTxWriteForDrift = true;
+                                }
+                            }
+                            if (skipTxWriteForDrift) {
+                                priceStatus = DataStatus.PARTIAL;
+                                priceNote = "检测到近期除权除息，待全量重刷前复权历史（本次跳过增量覆盖以防价格断层）";
+                                syncPending = true;
+                                notes.add(priceNote);
+                            } else {
+                                persistPrices(priceKey, txRows, TENCENT_PRICE_SOURCE);
+                                priceFetched = true;
+                                fetchedFromSource = true;
+                                priceCount = Math.max(priceCount, txRows.size());
+                                priceStatus = priceCount >= 250 ? DataStatus.OK : DataStatus.PARTIAL;
+                                priceNote = "日线取自腾讯前复权兜底（共 " + txRows.size() + " 根）";
+                            }
                         }
                     }
                 }
@@ -677,6 +730,63 @@ public class OnDemandSyncService {
     // ------------------------------------------------------------------
     // 落库
     // ------------------------------------------------------------------
+
+    private boolean hasQfqDriftAgainstLocal(
+            String instrumentCode, String source, List<MarketDataClient.KlineRow> incoming) {
+        if (incoming == null || incoming.isEmpty()) {
+            return false;
+        }
+        try {
+            List<WarehouseRows.PriceBar> local = repository.latestPrices(
+                    instrumentCode, ADJ_QFQ, Math.max(INCREMENTAL_KLINE_LIMIT + 10, incoming.size() + 5));
+            if (local == null || local.isEmpty()) {
+                return false;
+            }
+            List<WarehouseRows.PriceBar> sameSource = local.stream()
+                    .filter(b -> b != null && (b.source() == null || source.equals(b.source())))
+                    .toList();
+            return hasQfqAdjustmentDrift(sameSource, incoming);
+        } catch (RuntimeException e) {
+            log.debug("检测前复权除权漂移跳过 {}: {}", instrumentCode, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 纯函数：比对本地既有前复权日线与新增量拉回的日线在重叠交易日的收盘价偏差。
+     * 分红/送转/拆分发生后，旧前复权价会被整体下调，重叠区旧日期偏差超过 {@value #QFQ_DRIFT_TOLERANCE} 即判定存在复权断层风险。
+     */
+    public static boolean hasQfqAdjustmentDrift(
+            List<WarehouseRows.PriceBar> localBars, List<MarketDataClient.KlineRow> incomingRows) {
+        if (localBars == null || localBars.isEmpty() || incomingRows == null || incomingRows.isEmpty()) {
+            return false;
+        }
+        Map<LocalDate, BigDecimal> localClose = new LinkedHashMap<>();
+        for (WarehouseRows.PriceBar bar : localBars) {
+            if (bar != null && bar.tradeDate() != null
+                    && bar.closePrice() != null && bar.closePrice().signum() > 0) {
+                localClose.put(bar.tradeDate(), bar.closePrice());
+            }
+        }
+        if (localClose.isEmpty()) {
+            return false;
+        }
+        for (MarketDataClient.KlineRow row : incomingRows) {
+            if (row == null || row.tradeDate() == null
+                    || row.closePrice() == null || row.closePrice().signum() <= 0) {
+                continue;
+            }
+            BigDecimal prev = localClose.get(row.tradeDate());
+            if (prev == null || prev.signum() <= 0) {
+                continue;
+            }
+            double relDiff = Math.abs(row.closePrice().doubleValue() - prev.doubleValue()) / prev.doubleValue();
+            if (relDiff >= QFQ_DRIFT_TOLERANCE) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private void persistPrices(String instrumentCode, List<MarketDataClient.KlineRow> rows, String source) {
         LocalDateTime fetchedAt = LocalDateTime.now(SHANGHAI);

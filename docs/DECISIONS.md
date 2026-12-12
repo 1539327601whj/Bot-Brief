@@ -302,3 +302,22 @@
   5. **零外呼管理员数仓健康度与冷却监控**：新增 `GET /api/admin/warehouse-health`（纯读库零外呼，`SecurityConfig` 与 `SecurityUtils.isAdmin()` 双重管理员门禁）及 `/admin` 页面顶部「数据仓健康度与限流状态」卡片，实时展示 47 只指数池 5 年长日线/权重/财报达标数、个股入仓覆盖数、同步队列计数与各数据源冷却状态。
 - 取舍：单轮降速到「每 6 小时 25 只成分股 + 每日 20 只高市值个股」会让冷库首次填满周期拉长到数周，但彻底消除了集中触发东财风控的风险；已入库标的日常增量追平几乎不消耗外呼配额。
 - 回退：通过 `warehouse.pool-warmup-earnings-limit` 与 `WAREHOUSE_STOCK_FUNDAMENTALS_LIMIT` 环境变量可随时按需调大或关闭滴灌节奏；全部改动零 DDL 变更，不影响既有选股打分与查询契约。
+
+## ADR-023 投研核心量化口径修正与双端抓取减负：前复权除权保护、位置/趋势解耦、TTM 财务年化、六维全接通与快照合并
+
+- 日期：2026-12-12
+- 状态：已采纳
+- 背景：对股票与 ETF 投研全链路做深度代码审计后，识别出五处影响决策与指标严谨性的隐性缺陷，以及三处可显著降低外呼风控的冗余抓取：
+  1. **前复权增量追平除权断层**：`OnDemandSyncService`（90 根增量）、`EtfLiveKlineService`（800 根尾部单页）与 `index_pool_sync.py` 在股票分红送转或 ETF 派息除权后，若仅覆盖最近 N 根新前复权日线，会在区间边界留下 -5%~-50% 假跳空断层，污染年化、最大回撤与策略回测净值。
+  2. **`DecisionEngine` 位置与趋势混算**：原位置分将估值、价格、趋势三轴简单相加，导致主升浪泡沫高位（估值 -1、价格 -1、趋势 +1 → 总分 -1）永远不被判为 `HIGH` 而被判为 `NEUTRAL`/`HOLD`，且真底部下跌（+1、+1、-1 → +1）被误判 `NEUTRAL`；同时海外/港股 ETF 因无 A 股成分股财报，在代码查询 V2 被误锁在 `WAIT`。
+  3. **非年报期财报口径失真**：`InvestmentScoreModel` 与 `StockProspectRules` 直接拿 Q1/Q2/Q3 季报的存量应收账款除以累计季报营收（Q1 放大约 4 倍）、直接拿单季 ROE 对比年化锚点、仅凭单季季节性负 OCF 硬判严重质量风险。
+  4. **已有数仓数据未接入六维评分**：个股第 6 维「行业同行」、ETF 跟踪质量里的「实时折溢价率」、指数第 5/6 维「成份盈利 / 行业景气」均已有零外呼本地或腾讯实时数据，但评分模型仍硬编码 N/A。此外 `ScreeningRules` 稳健档维度名义权重和为 `1.05`，回测沙箱 `_limit_ratio_for_etf` 漏判创业板核心 ETF（`159915`/`159949` 等）20% 涨跌停且静默丢弃早期非正前复权日线。
+  5. **每日双份全市场快照与周末无效抓取**：15:30 Java `ScreenerPrefetchTask` 与 17:00 Python `DAILY_MARKET_SNAPSHOT` 每天重复拉取全市场 `RPT_VALUEANALYSIS_DET` + `ulist`；`jobs.py` 未跳过周末导致周六日照常入队全套行情/目录抓取；`sync_top_stock_fundamentals` 在估值 30 天过期时会连带重抓 28 期财报且硬排除了 `PE>45` 的高成长科技股、红利金融股与北交所标的。
+- 决策：
+  1. **前复权除权漂移自动检测与全量覆盖**：在 `OnDemandSyncService`、`EtfLiveKlineService` 与 `index_pool_sync.py` 增量写入前，比对新旧同源序列重叠交易日收盘价；一旦相对偏差 `>= 0.1%` 即判定发生除权除息，自动升级全量翻页覆盖（若当次预算不足或冷却则跳过增量写并标记 `syncPending`，绝不制造断层）。
+  2. **`DecisionEngine` 位置/趋势解耦 + 海外 ETF 豁免与高溢价拦截**：位置轴仅由「估值位置 + 价格位置」决定（`>= +1` 判 `LOW`、`<= -1` 判 `HIGH`、`0` 判 `NEUTRAL`），趋势轴专司时机判定；识别海外/跨境 ETF 豁免 A 股成分股财报门槛，同时对所有 ETF 启用实时 IOPV 溢价硬风控（`>= 3.0%` 阻断场内 `ACCUMULATE` 并提示场外联接定投，`>= 1.5%` 风险提示）。
+  3. **统一 TTM / 年报财务口径（`FinancialMetricsMath`）**：按「年报直取 → 精确 TTM（本季 + 上年年报 − 上年同季）→ 最近 15 个月内年报回退 → 单季年化参考」四级口径计算 ROE、OCF/归母净利与应收/营收；`StockProspectRules` 仅对全年/TTM 口径负现金流触发硬性 `severeQualityRisk`。
+  4. **零外呼接通六维评分全部缺失维度 + 细节修正**：`FactsSnapshot` 兼容扩展可空 `PeerContext` 与 `IndexResearchContext`，`InstrumentFactsService` 零外呼复用本地预取快照与 `EtfResearch` 填充，`InvestmentScoreModel` 升至 `code-lookup-v2-p7`（自动失效旧缓存）并接通个股同行、ETF 实时折溢价与指数成份盈利/行业景气；`ScreeningRules` 稳健档权重规整为 `35% / 30% / 20% / 15%`（总和 `1.00`）；`backtest/engine.py` 补齐创业板 ETF 20% 涨跌停并在日志显式提醒非正前复权收盘价。
+  5. **双端快照合并 + 周末调度门控 + 滴灌拆单增量**：`ScreenerPrefetchTask` 盘后预取成功后零外呼镜像写入 `md_instrument` 与 `md_valuation_daily`（`source=eastmoney-quote-snapshot`），Python `snapshot.py` 检测到当日已有 `>= 500` 条记录即零外呼 `SKIPPED`（失败时自动兜底）；`jobs.py` 在周六/周日跳过行情/快照/目录/画像/快讯类任务，仅保留低频冷库滴灌；`eastmoney.py` / `valuations.py` 新增单页增量 `recent_limit=40`，`sync_top_stock_fundamentals` 拆开 `need_fin` 与 `need_val` 独立执行并放宽 PE/PB/金融/北交所覆盖范围。
+- 取舍：不改动任何数据库表结构（零 DDL 迁移），不改前端 DTO 结构（六维评分维度与决策四问复用既有字段），保持所有旧构造器与旧夹具 100% 向后兼容；回测引擎继续坚守纯内存沙箱隔离。
+- 回退：`FactsSnapshot` 新增字段均为空安全回退 N/A；Python `snapshot.py` 在 `md_valuation_daily` 无当日数据时自动回退原生抓取；`RULES_VERSION` 递增仅使旧分析缓存自然重算，无持久化破坏。

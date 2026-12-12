@@ -1,5 +1,6 @@
 package com.ai.daily.screener.v2.analysis;
 
+import com.ai.daily.screener.EtfResearch;
 import com.ai.daily.screener.v2.FactsSnapshot;
 import com.ai.daily.screener.v2.TechnicalCalculator;
 import com.ai.daily.screener.v2.ValuationMath;
@@ -29,7 +30,7 @@ import java.util.Locale;
  */
 public final class InvestmentScoreModel {
 
-    public static final String RULES_VERSION = "code-lookup-v2-p6";
+    public static final String RULES_VERSION = "code-lookup-v2-p7";
 
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
     private static final BigDecimal YI = BigDecimal.valueOf(100_000_000L);
@@ -102,17 +103,46 @@ public final class InvestmentScoreModel {
         dimensions.add(qualityDimension(ctx));
         dimensions.add(healthDimension(ctx));
         dimensions.add(technicalDimension(ctx, 20));
-        dimensions.add(new DimensionScore("peers", "行业同行", 8, null, BigDecimal.ZERO,
-                List.of(ScoreMetric.unavailable("peer_pe", "同行 PE 分位",
-                                "同行数据尚未接入快照", "ev:peer:pe"),
-                        ScoreMetric.unavailable("peer_growth", "同行营收增速排名",
-                                "同行数据尚未接入快照", "ev:peer:growth"),
-                        ScoreMetric.unavailable("peer_roe", "同行 ROE 排名",
-                                "同行数据尚未接入快照", "ev:peer:roe"),
-                        ScoreMetric.unavailable("industry_momentum", "行业 20 日动量",
-                                "行业板块数据尚未接入快照", "ev:peer:industry")),
-                List.of("免费源暂未提供可交叉验证的同行样本，这一维不计分")));
+        dimensions.add(peersDimension(ctx));
         return dimensions;
+    }
+
+    private static DimensionScore peersDimension(Context ctx) {
+        FactsSnapshot.PeerContext p = ctx.peerContext;
+        if (p == null) {
+            return new DimensionScore("peers", "行业同行", 8, null, BigDecimal.ZERO,
+                    List.of(ScoreMetric.unavailable("peer_pe", "同行 PE 分位",
+                                    "本地暂无同行业快照样本", "ev:peer:pe"),
+                            ScoreMetric.unavailable("peer_growth", "同行营收增速排名",
+                                    "本地暂无同行业快照样本", "ev:peer:growth"),
+                            ScoreMetric.unavailable("peer_roe", "同行 ROE 排名",
+                                    "本地暂无同行业快照样本", "ev:peer:roe"),
+                            ScoreMetric.unavailable("industry_momentum", "行业 60 日动量",
+                                    "本地暂无行业经营截面快照", "ev:peer:industry")),
+                    List.of("本地暂无可交叉验证的同行样本，这一维不计分"));
+        }
+        String sampleInfo = p.industry() + "共 " + p.sampleCount() + " 只同行（快照日 " + iso(p.snapshotDate()) + "）";
+        List<ScoreMetric> metrics = List.of(
+                ScoreMetric.of("peer_pe", "同行 PE 便宜分位",
+                        p.pePercentileInPeers(), fmt(p.pePercentileInPeers(), "%"),
+                        ScoreAnchors.higherBetter(p.pePercentileInPeers(), 15, 50, 85), 30,
+                        "100% 表示同行业 PE 最低（" + sampleInfo + "）", "ev:peer:pe"),
+                ScoreMetric.of("peer_growth", "同行营收增速排名",
+                        p.growthPercentileInPeers(), fmt(p.growthPercentileInPeers(), "%"),
+                        ScoreAnchors.higherBetter(p.growthPercentileInPeers(), 15, 50, 85), 25,
+                        "100% 表示同行业营收增速靠前（" + sampleInfo + "）", "ev:peer:growth"),
+                ScoreMetric.of("peer_roe", "同行 ROE 排名",
+                        p.roePercentileInPeers(), fmt(p.roePercentileInPeers(), "%"),
+                        ScoreAnchors.higherBetter(p.roePercentileInPeers(), 15, 50, 85), 25,
+                        "100% 表示同行业盈利能力靠前（" + sampleInfo + "）", "ev:peer:roe"),
+                ScoreMetric.of("industry_momentum", "行业 60 日动量",
+                        p.industryMedianChange60d(), fmt(p.industryMedianChange60d(), "%"),
+                        ScoreAnchors.higherBetter(p.industryMedianChange60d(), -15, 0, 15), 20,
+                        "行业样本中位 60 日涨跌"
+                                + (p.industryStageLabel() == null ? "" : " · 行业状态：" + p.industryStageLabel())
+                                + (p.industryDualExpandingPct() == null ? "" : "（双正扩张占比 " + fmt(p.industryDualExpandingPct(), "%") + "）"),
+                        "ev:peer:industry"));
+        return DimensionScore.of("peers", "行业同行", 8, metrics, List.of());
     }
 
     private static DimensionScore valuationDimension(Context ctx, boolean indexLike) {
@@ -185,30 +215,27 @@ public final class InvestmentScoreModel {
 
     private static DimensionScore qualityDimension(Context ctx) {
         WarehouseRows.FinancialReport latest = ctx.latestFinancial;
+        FinancialMetricsMath.AnnualizedMetrics ann = ctx.annualizedMetrics;
         boolean financial = "FINANCIAL".equals(ctx.sectorProfile);
         boolean realEstate = "REAL_ESTATE".equals(ctx.sectorProfile);
         List<ScoreMetric> metrics = new ArrayList<>();
-        metrics.add(ScoreMetric.of("roe", "ROE", value(latest, "roe"), fmt(value(latest, "roe"), "%"),
-                ScoreAnchors.higherBetter(value(latest, "roe"), 3, 9, 20),
-                financial ? 100 : 35, "最近一期财报的净资产收益率", "ev:qual:roe"));
+        metrics.add(ScoreMetric.of("roe", "ROE（年化/TTM）", ann.roe(), fmt(ann.roe(), "%"),
+                ScoreAnchors.higherBetter(ann.roe(), 3, 9, 20),
+                financial ? 100 : 35, ann.roeBasis(), "ev:qual:roe"));
         if (!financial) {
             if (!realEstate) {
                 metrics.add(ScoreMetric.of("gross_margin", "毛利率", value(latest, "gross"),
                         fmt(value(latest, "gross"), "%"),
                         ScoreAnchors.higherBetter(value(latest, "gross"), 10, 25, 45), 25,
                         "最近一期财报的毛利率", "ev:qual:gross_margin"));
-                BigDecimal cfoRatio = ratio(latest == null ? null : latest.ocf(),
-                        latest == null ? null : latest.netProfit(), false);
-                metrics.add(ScoreMetric.of("cfo_to_profit", "经营现金流/净利", cfoRatio,
-                        fmt(cfoRatio, "x"), ScoreAnchors.higherBetter(cfoRatio, 0.3, 0.8, 1.2),
-                        25, "OCF ÷ 归母净利；净利≤0 时不计算", "ev:qual:cfo"));
+                metrics.add(ScoreMetric.of("cfo_to_profit", "经营现金流/净利", ann.ocfToNetProfit(),
+                        fmt(ann.ocfToNetProfit(), "x"), ScoreAnchors.higherBetter(ann.ocfToNetProfit(), 0.3, 0.8, 1.2),
+                        25, ann.ocfBasis() + "；净利≤0 时不计算", "ev:qual:cfo"));
             }
-            BigDecimal receivableRatio = ratio(value(latest, "receivable"),
-                    value(latest, "revenue"), true);
-            metrics.add(ScoreMetric.of("receivable_to_revenue", "应收/营收", receivableRatio,
-                    fmt(receivableRatio, "%"),
-                    ScoreAnchors.lowerBetter(receivableRatio, 40, 20, 5), 15,
-                    "应收账款 ÷ 营业收入", "ev:qual:receivable"));
+            metrics.add(ScoreMetric.of("receivable_to_revenue", "应收/营收", ann.receivableToRevenuePct(),
+                    fmt(ann.receivableToRevenuePct(), "%"),
+                    ScoreAnchors.lowerBetter(ann.receivableToRevenuePct(), 40, 20, 5), 15,
+                    ann.receivableBasis(), "ev:qual:receivable"));
         }
         return DimensionScore.of("quality", "盈利质量", 18, metrics, List.of());
     }
@@ -376,17 +403,31 @@ public final class InvestmentScoreModel {
                         : "；同类平均 " + fmt(profile.peerTrackingErrorPct(), "%"))
                         + (profile.trackingErrorAsOf() == null ? ""
                         : "（截止 " + iso(profile.trackingErrorAsOf()) + "）");
+        BigDecimal premium = ctx.premiumRatePct;
+        ScoreMetric premiumMetric;
+        if (premium != null) {
+            BigDecimal absPremium = premium.abs();
+            BigDecimal premScore = ScoreAnchors.lowerBetter(absPremium, 3.0, 1.0, 0.2);
+            String premDisplay = (premium.signum() > 0 ? "+" : "") + fmt(premium.setScale(2, RoundingMode.HALF_UP), "%");
+            String premBasis = absPremium.compareTo(BigDecimal.valueOf(3)) >= 0
+                    ? "腾讯实时 IOPV 折溢价率（偏离 ≥3%，警惕高溢价回落损耗）"
+                    : "腾讯实时 IOPV 折溢价率（按绝对值评估，≤0.2% 最贴水/平稳）";
+            premiumMetric = ScoreMetric.of("etf_premium", "实时折溢价率", premium, premDisplay,
+                    premScore, 40, premBasis, "ev:etf:premium");
+        } else {
+            premiumMetric = new ScoreMetric("etf_premium", "折溢价", null, null, null, 40,
+                    "实时 IOPV 折溢价率暂不可用，该子项不计分", "ev:etf:premium");
+        }
         List<ScoreMetric> metrics = List.of(
                 ScoreMetric.of("etf_tracking_error", "年化跟踪误差", te, fmt(te, "%"),
                         ScoreAnchors.lowerBetter(te, 3, 1.5, 0.5), 60, teBasis,
                         "ev:fund:tracking"),
-                new ScoreMetric("etf_premium", "折溢价", null, null, null, 40,
-                        "折溢价率没有稳定的免费时间序列，该子项不计分", "ev:etf:premium"));
+                premiumMetric);
         DimensionScore dimension = DimensionScore.of("tracking", "跟踪质量", 8, metrics, List.of());
         if (!dimension.available()) {
             return new DimensionScore(dimension.key(), dimension.label(), dimension.weight(),
                     null, BigDecimal.ZERO, dimension.metrics(),
-                    List.of("免费源未取到年化跟踪误差，该维不计分"));
+                    List.of("免费源未取到年化跟踪误差与实时折溢价率，该维不计分"));
         }
         return dimension;
     }
@@ -398,11 +439,56 @@ public final class InvestmentScoreModel {
         dimensions.add(trendDimension(ctx, "趋势", 22));
         dimensions.add(structureDimension(ctx, "结构", 16));
         dimensions.add(indexScaleDimension(ctx));
-        dimensions.add(ScoreResultFree.na("earnings", "成份盈利", 10,
-                "指数成份股的 ROE / 净利增速中位数尚未接入", "ev:index:earnings"));
-        dimensions.add(ScoreResultFree.na("industry", "行业景气", 5,
-                "行业板块动量尚未接入快照", "ev:index:industry"));
+        dimensions.add(indexEarningsDimension(ctx));
+        dimensions.add(indexIndustryDimension(ctx));
         return dimensions;
+    }
+
+    private static DimensionScore indexEarningsDimension(Context ctx) {
+        FactsSnapshot.IndexResearchContext idx = ctx.indexContext;
+        EtfResearch.Earnings e = idx == null ? null : idx.earnings();
+        if (e == null || "UNCONFIRMED".equals(e.state())) {
+            return ScoreResultFree.na("earnings", "成份盈利", 10,
+                    "指数成份股同报告期财报覆盖不足，暂不计分", "ev:index:earnings");
+        }
+        BigDecimal cagrAvg = null;
+        if (e.growth() != null && e.growth().revenueCagr() != null && e.growth().profitCagr() != null) {
+            cagrAvg = e.growth().revenueCagr().add(e.growth().profitCagr())
+                    .divide(BigDecimal.valueOf(2), 2, RoundingMode.HALF_UP);
+        }
+        String covNote = "报告期 " + iso(e.reportDate()) + "（权重覆盖 " + fmt(e.sampleWeight(), "%") + "）";
+        List<ScoreMetric> metrics = List.of(
+                ScoreMetric.of("index_rev_yoy", "成份营收同比", e.revenueYoy(), fmt(e.revenueYoy(), "%"),
+                        ScoreAnchors.higherBetter(e.revenueYoy(), -10, 5, 20), 25, covNote, "ev:index:earnings"),
+                ScoreMetric.of("index_profit_yoy", "成份净利同比", e.profitYoy(), fmt(e.profitYoy(), "%"),
+                        ScoreAnchors.higherBetter(e.profitYoy(), -15, 5, 25), 35, covNote, "ev:index:earnings"),
+                ScoreMetric.of("index_resilient_share", "盈利正增长权重占比", e.resilientWeightShare(),
+                        fmt(e.resilientWeightShare(), "%"),
+                        ScoreAnchors.higherBetter(e.resilientWeightShare(), 30, 60, 80), 20,
+                        "盈利且归母净利同比非负成分股在样本中的权重占比", "ev:index:earnings"),
+                ScoreMetric.of("index_cagr_3y", "成份 3 年复合增速", cagrAvg, fmt(cagrAvg, "%"),
+                        ScoreAnchors.higherBetter(cagrAvg, -5, 6, 18), 20,
+                        "同报告期 3 年营收与净利复合增速均值", "ev:index:earnings"));
+        return DimensionScore.of("earnings", "成份盈利", 10, metrics, List.of());
+    }
+
+    private static DimensionScore indexIndustryDimension(Context ctx) {
+        FactsSnapshot.IndexResearchContext idx = ctx.indexContext;
+        if (idx == null || (idx.weightedIndustryMomentum60d() == null && idx.weightedIndustryExpandingPct() == null)) {
+            return ScoreResultFree.na("industry", "行业景气", 5,
+                    "本地行业权重或经营截面快照未覆盖，暂不计分", "ev:index:industry");
+        }
+        String basis = idx.industryNote() != null ? idx.industryNote() : "按指数行业权重加权计算本地行业经营截面";
+        List<ScoreMetric> metrics = List.of(
+                ScoreMetric.of("index_ind_mom60", "加权行业 60 日动量",
+                        idx.weightedIndustryMomentum60d(), fmt(idx.weightedIndustryMomentum60d(), "%"),
+                        ScoreAnchors.higherBetter(idx.weightedIndustryMomentum60d(), -15, 0, 15), 50,
+                        basis, "ev:index:industry"),
+                ScoreMetric.of("index_ind_expanding", "加权行业双正扩张占比",
+                        idx.weightedIndustryExpandingPct(), fmt(idx.weightedIndustryExpandingPct(), "%"),
+                        ScoreAnchors.higherBetter(idx.weightedIndustryExpandingPct(), 25, 45, 65), 50,
+                        basis, "ev:index:industry"));
+        return DimensionScore.of("industry", "行业景气", 5, metrics, List.of());
     }
 
     /**
@@ -663,10 +749,14 @@ public final class InvestmentScoreModel {
         final BigDecimal stockPe;
         final BigDecimal stockPb;
         final WarehouseRows.FinancialReport latestFinancial;
+        final FinancialMetricsMath.AnnualizedMetrics annualizedMetrics;
         final List<WarehouseRows.FinancialReport> annualReports;
         final FactsSnapshot.IndexValuation indexValuation;
         /** ETF 的基金档案；个股/指数为 null。规模与跟踪质量从这里取数。 */
         final FactsSnapshot.FundProfile fundProfile;
+        final BigDecimal premiumRatePct;
+        final FactsSnapshot.PeerContext peerContext;
+        final FactsSnapshot.IndexResearchContext indexContext;
         final WarehouseRows.IndexProfile indexProfile;
         final List<WarehouseRows.IndustryWeight> industryWeights;
         final BigDecimal avgAmount20;
@@ -701,6 +791,7 @@ public final class InvestmentScoreModel {
 
             List<WarehouseRows.FinancialReport> reports = facts.financials().data();
             this.latestFinancial = reports == null || reports.isEmpty() ? null : reports.get(0);
+            this.annualizedMetrics = FinancialMetricsMath.compute(reports);
             this.financialAsOf = latestFinancial == null ? null : latestFinancial.reportDate();
             List<WarehouseRows.FinancialReport> annual = new ArrayList<>();
             if (reports != null) {
@@ -714,6 +805,9 @@ public final class InvestmentScoreModel {
 
             this.indexValuation = facts.indexValuation().data();
             this.fundProfile = facts.fundProfile() == null ? null : facts.fundProfile().data();
+            this.premiumRatePct = quote == null ? null : quote.premiumRatePct();
+            this.peerContext = facts.peerContext();
+            this.indexContext = facts.indexContext();
             this.indexProfile = facts.indexProfile().data();
             List<WarehouseRows.IndustryWeight> weights = facts.industry().data();
             this.industryWeights = weights == null ? List.of() : weights;

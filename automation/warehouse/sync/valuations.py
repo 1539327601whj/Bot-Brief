@@ -64,9 +64,16 @@ def sync_stock_valuation(
     stock_code: str,
     *,
     fetched_at: datetime | None = None,
+    recent_limit: int | None = None,
 ) -> SyncOutcome:
     stamp = fetched_at or now_beijing()
-    rows = eastmoney.fetch_valuation_history(stock_code)
+    if recent_limit is not None and int(recent_limit) > 0:
+        try:
+            rows = eastmoney.fetch_valuation_history(stock_code, recent_limit=int(recent_limit))
+        except TypeError:
+            rows = eastmoney.fetch_valuation_history(stock_code)
+    else:
+        rows = eastmoney.fetch_valuation_history(stock_code)
     if not rows:
         return SyncOutcome("EMPTY", source=SOURCE_VALUATION)
     prepared = valuation_rows(stock_code, rows, stamp)

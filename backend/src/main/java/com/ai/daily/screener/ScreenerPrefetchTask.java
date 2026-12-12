@@ -1,16 +1,25 @@
 package com.ai.daily.screener;
 
+import com.ai.daily.warehouse.InstrumentCode;
+import com.ai.daily.warehouse.WarehouseRepository;
+import com.ai.daily.warehouse.WarehouseRows;
+import com.ai.daily.warehouse.WarehouseSchemaGuard;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.lang.Nullable;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 盘后预取：收盘后取一次全市场清单 + 基本面落库，让盘后点击不再外呼东财。
@@ -39,23 +48,46 @@ public class ScreenerPrefetchTask implements ApplicationRunner {
     /** 收盘后多久算「该跑的钟点到了」。与默认 cron 的 15:30 一致，启动补偿用它判是否已过点。 */
     static final LocalTime PREFETCH_TIME = LocalTime.of(15, 30);
 
+    /** 与 Python {@code warehouse.sync.snapshot.SOURCE_SNAPSHOT} 严格一致，供 17:00 worker 检测复用并零外呼跳过。 */
+    static final String WAREHOUSE_SNAPSHOT_SOURCE = "eastmoney-quote-snapshot";
+    static final String WAREHOUSE_INSTRUMENT_SOURCE = "eastmoney-quote";
+
     private final MarketDataClient marketDataClient;
     private final ScreenerPrefetchService prefetchService;
     private final ScreenerCache cache;
     private final boolean enabled;
     private final boolean force;
+    @Nullable
+    private final WarehouseRepository warehouseRepository;
+    @Nullable
+    private final WarehouseSchemaGuard warehouseSchemaGuard;
 
+    @Autowired
     public ScreenerPrefetchTask(
             MarketDataClient marketDataClient,
             ScreenerPrefetchService prefetchService,
             ScreenerCache cache,
             @Value("${screener.prefetch.enabled:true}") boolean enabled,
-            @Value("${screener.prefetch.force:false}") boolean force) {
+            @Value("${screener.prefetch.force:false}") boolean force,
+            @Nullable WarehouseRepository warehouseRepository,
+            @Nullable WarehouseSchemaGuard warehouseSchemaGuard) {
         this.marketDataClient = marketDataClient;
         this.prefetchService = prefetchService;
         this.cache = cache;
         this.enabled = enabled;
         this.force = force;
+        this.warehouseRepository = warehouseRepository;
+        this.warehouseSchemaGuard = warehouseSchemaGuard;
+    }
+
+    /** 兼容既有 5 参构造器（历史测试零修改）。 */
+    public ScreenerPrefetchTask(
+            MarketDataClient marketDataClient,
+            ScreenerPrefetchService prefetchService,
+            ScreenerCache cache,
+            boolean enabled,
+            boolean force) {
+        this(marketDataClient, prefetchService, cache, enabled, force, null, null);
     }
 
     /** 主跑：收盘后 30 分钟。 */
@@ -154,7 +186,9 @@ public class ScreenerPrefetchTask implements ApplicationRunner {
             }
             MarketDataClient.UniverseSnapshot snapshot = marketDataClient.fetchUniverse();
             int written = prefetchService.save(snapshot, marketDataClient.poolSize());
-            log.info("低估精选盘后预取完成：交易日 {}，明细 {} 行", snapshot.tradeDate(), written);
+            int mirrored = mirrorSnapshotToWarehouse(snapshot);
+            log.info("低估精选盘后预取完成：交易日 {}，明细 {} 行（同步镜像至数仓 {} 行）",
+                    snapshot.tradeDate(), written, mirrored);
         } catch (MarketDataException.MarketDataRateLimitedException e) {
             cache.enterCooldown();
             log.warn("低估精选预取被行情源限流，本次不落库，等重试：{}", e.getMessage());
@@ -162,6 +196,58 @@ public class ScreenerPrefetchTask implements ApplicationRunner {
             // 取数失败、库不可用都走这里。都不能让定时线程带着异常结束——
             // 那样 Spring 会一直重试同一个调度点，而这里需要的是「等下个整点再来」。
             log.error("低估精选预取失败 date={}", today, e);
+        }
+    }
+
+    /**
+     * 零外呼顺手把同一份全市场快照镜像到 {@code md_instrument} 与 {@code md_valuation_daily}
+     * （{@code source=eastmoney-quote-snapshot}），让 17:00 Python worker 检测到当日已有快照后直接跳过，
+     * 避免每天盘后重复双份抓东财全市场快照。数仓写失败绝不影响主预取链路。
+     */
+    int mirrorSnapshotToWarehouse(MarketDataClient.UniverseSnapshot snapshot) {
+        if (warehouseRepository == null || snapshot == null || snapshot.tradeDate() == null
+                || snapshot.rows() == null || snapshot.rows().isEmpty()) {
+            return 0;
+        }
+        if (warehouseSchemaGuard != null && !warehouseSchemaGuard.isReady()) {
+            return 0;
+        }
+        try {
+            LocalDate tradeDate = snapshot.tradeDate();
+            LocalDateTime fetchedAt = LocalDateTime.now(SHANGHAI);
+            List<WarehouseRows.Instrument> instruments = new ArrayList<>(snapshot.rows().size());
+            List<WarehouseRows.ValuationPoint> valuations = new ArrayList<>(snapshot.rows().size());
+            for (StockRow row : snapshot.rows()) {
+                if (row == null || row.isEtf() || row.getCode() == null || row.getCode().isBlank()) {
+                    continue;
+                }
+                String code = row.getCode().trim().toUpperCase();
+                String market = row.getMarket() == 1
+                        ? "SH" : InstrumentCode.guessMarket(code);
+                String key = "STOCK:" + code;
+                String industry = row.isIndustryUnknown() ? null : row.getIndustry();
+                instruments.add(new WarehouseRows.Instrument(
+                        key, "STOCK", market, code, row.getName(), null,
+                        industry, null, null, row.getListDate(), "ACTIVE",
+                        WAREHOUSE_INSTRUMENT_SOURCE, fetchedAt));
+                if (row.getPrice() != null || row.getPeTtm() != null
+                        || row.getPb() != null || row.getDividendYield() != null) {
+                    valuations.add(new WarehouseRows.ValuationPoint(
+                            key, tradeDate, row.getPeTtm(), row.getPb(), null,
+                            row.getDividendYield(), row.getPrice(), null,
+                            WAREHOUSE_SNAPSHOT_SOURCE, fetchedAt));
+                }
+            }
+            if (!instruments.isEmpty()) {
+                warehouseRepository.upsertInstruments(instruments);
+            }
+            if (!valuations.isEmpty()) {
+                warehouseRepository.upsertValuations(valuations);
+            }
+            return valuations.size();
+        } catch (Exception e) {
+            log.warn("盘后快照镜像写入 md_* 数仓跳过（不影响预取主流程）：{}", e.getMessage());
+            return 0;
         }
     }
 }

@@ -216,17 +216,28 @@ def _daily_key(task: str, day: date) -> str:
     return f"{task}:{day.isoformat()}"
 
 
+def is_weekend(day: date) -> bool:
+    """周六/周日一定休市，不产生新行情/新目录。"""
+    return day.weekday() >= 5
+
+
 def ensure_scheduled_jobs(db: WarehouseDb, config: Config, now: datetime) -> list[str]:
-    """按时间窗补每日任务。重复调用是幂等的（DONE 不会被重置）。"""
+    """按时间窗补每日任务。重复调用是幂等的（DONE 不会被重置）。
+
+    周末（周六/周日）休市无新行情产出：跳过全市场快照、指数画像、目录、行业与快讯任务，
+    避免非交易日白白消耗外部源配额；仅保留低频冷库基本面滴灌任务继续细水长流补库。
+    """
     created: list[str] = []
     day = now.date()
+    weekend = is_weekend(day)
 
     if now.hour >= config.batch_start_hour:
-        for task in (TASK_DAILY_MARKET_SNAPSHOT, TASK_DAILY_INDEX_PROFILE,
-                     TASK_DAILY_ETF_CATALOG, TASK_DAILY_STOCK_CATALOG):
-            key = _daily_key(task, day)
-            enqueue(db, key, task, priority=PRIORITY_BATCH)
-            created.append(key)
+        if not weekend:
+            for task in (TASK_DAILY_MARKET_SNAPSHOT, TASK_DAILY_INDEX_PROFILE,
+                         TASK_DAILY_ETF_CATALOG, TASK_DAILY_STOCK_CATALOG):
+                key = _daily_key(task, day)
+                enqueue(db, key, task, priority=PRIORITY_BATCH)
+                created.append(key)
 
         key = _daily_key(TASK_DAILY_ETF_EARNINGS, day)
         enqueue(db, key, TASK_DAILY_ETF_EARNINGS, priority=PRIORITY_BATCH - 1)
@@ -234,17 +245,22 @@ def ensure_scheduled_jobs(db: WarehouseDb, config: Config, now: datetime) -> lis
         key = _daily_key(TASK_DAILY_STOCK_FUNDAMENTALS, day)
         enqueue(db, key, TASK_DAILY_STOCK_FUNDAMENTALS, priority=PRIORITY_BATCH - 2)
         created.append(key)
-        key = _daily_key(TASK_DAILY_ETF_NEWS, day)
-        enqueue(db, key, TASK_DAILY_ETF_NEWS, priority=PRIORITY_NEWS)
-        created.append(key)
+        if not weekend:
+            key = _daily_key(TASK_DAILY_ETF_NEWS, day)
+            enqueue(db, key, TASK_DAILY_ETF_NEWS, priority=PRIORITY_NEWS)
+            created.append(key)
 
-    if config.industry_enabled and (now.hour, now.minute) >= (config.industry_start_hour, config.industry_start_minute):
+    if (
+        not weekend
+        and config.industry_enabled
+        and (now.hour, now.minute) >= (config.industry_start_hour, config.industry_start_minute)
+    ):
         key = _daily_key(TASK_DAILY_INDUSTRY, day)
         # 注意：不要复用上面的循环变量 task，否则会被写成 DAILY_INDEX_PROFILE。
         enqueue(db, key, TASK_DAILY_INDUSTRY, priority=PRIORITY_BATCH)
         created.append(key)
 
-    if config.news_refresh_enabled:
+    if not weekend and config.news_refresh_enabled:
         key = f"{TASK_NEWS_REFRESH}:{now.strftime('%Y-%m-%d-%H')}"
         enqueue(db, key, TASK_NEWS_REFRESH, priority=PRIORITY_NEWS)
         created.append(key)

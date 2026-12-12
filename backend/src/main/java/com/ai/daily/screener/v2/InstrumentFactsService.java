@@ -1,6 +1,8 @@
 package com.ai.daily.screener.v2;
 
 import com.ai.daily.screener.EtfResearch;
+import com.ai.daily.screener.IndustryMomentumRules;
+import com.ai.daily.screener.MarketDataClient;
 import com.ai.daily.screener.PricePositionCalculator;
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
@@ -10,6 +12,8 @@ import com.ai.daily.screener.OffPoolIndexClient;
 import com.ai.daily.screener.OffPoolIndexResolver;
 import com.ai.daily.screener.RollingPercentile;
 import com.ai.daily.screener.ScreenerCache;
+import com.ai.daily.screener.ScreenerPrefetchService;
+import com.ai.daily.screener.StockRow;
 import com.ai.daily.service.EtfPriceHistoryService;
 import com.ai.daily.service.MarketValuationHistoryService;
 import com.ai.daily.warehouse.InstrumentCode;
@@ -17,11 +21,13 @@ import com.ai.daily.warehouse.InstrumentResolver;
 import com.ai.daily.warehouse.WarehouseProperties;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -50,7 +56,6 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class InstrumentFactsService {
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
@@ -80,6 +85,60 @@ public class InstrumentFactsService {
     private final WarehouseProperties properties;
     private final EtfResearch etfResearch;
     private final FredRates fredRates;
+    @Nullable
+    private final ScreenerPrefetchService prefetchService;
+
+    @Autowired
+    public InstrumentFactsService(
+            InstrumentResolver resolver,
+            OnDemandSyncService onDemandSyncService,
+            WarehouseRepository repository,
+            MarketValuationHistoryService valuationHistoryService,
+            IndexFundPool indexFundPool,
+            EtfPriceHistoryService etfPriceHistoryService,
+            OffPoolIndexClient offPoolIndexClient,
+            EtfLiveKlineService etfLiveKlineService,
+            FundProfileClient fundProfileClient,
+            ScreenerCache screenerCache,
+            WarehouseProperties properties,
+            EtfResearch etfResearch,
+            FredRates fredRates,
+            @Nullable ScreenerPrefetchService prefetchService) {
+        this.resolver = resolver;
+        this.onDemandSyncService = onDemandSyncService;
+        this.repository = repository;
+        this.valuationHistoryService = valuationHistoryService;
+        this.indexFundPool = indexFundPool;
+        this.etfPriceHistoryService = etfPriceHistoryService;
+        this.offPoolIndexClient = offPoolIndexClient;
+        this.etfLiveKlineService = etfLiveKlineService;
+        this.fundProfileClient = fundProfileClient;
+        this.screenerCache = screenerCache;
+        this.properties = properties;
+        this.etfResearch = etfResearch;
+        this.fredRates = fredRates;
+        this.prefetchService = prefetchService;
+    }
+
+    /** 兼容既有 13 参构造器（历史单测零修改）。 */
+    public InstrumentFactsService(
+            InstrumentResolver resolver,
+            OnDemandSyncService onDemandSyncService,
+            WarehouseRepository repository,
+            MarketValuationHistoryService valuationHistoryService,
+            IndexFundPool indexFundPool,
+            EtfPriceHistoryService etfPriceHistoryService,
+            OffPoolIndexClient offPoolIndexClient,
+            EtfLiveKlineService etfLiveKlineService,
+            FundProfileClient fundProfileClient,
+            ScreenerCache screenerCache,
+            WarehouseProperties properties,
+            EtfResearch etfResearch,
+            FredRates fredRates) {
+        this(resolver, onDemandSyncService, repository, valuationHistoryService, indexFundPool,
+                etfPriceHistoryService, offPoolIndexClient, etfLiveKlineService, fundProfileClient,
+                screenerCache, properties, etfResearch, fredRates, null);
+    }
 
     /**
      * 本地估值库为空时现取中证/蛋卷历史的短期缓存。
@@ -263,10 +322,27 @@ public class InstrumentFactsService {
                     usIndex ? EtfResearch.compareUsRates(fredRates, prices, completedDay) : null,
                     benchmark(instrument, indexCode, usIndex, prices, completedDay));
         }
+        FactsSnapshot.PeerContext peerContext = instrument.isStock()
+                ? buildPeerContext(instrument.rawCode(), identity.identity().industry(),
+                report.quote(), financials.data(), today)
+                : null;
+        FactsSnapshot.IndexResearchContext indexContext = instrument.isIndex()
+                ? buildIndexResearchContext(indexCode, industry.data(), today)
+                : null;
+
         String snapshotId = snapshotId(instrument, priceAsOf, valuationDomain.asOf(),
                 financials.asOf(), indexValuation.asOf(), fundProfile.asOf());
         if (research != null) {
             snapshotId = sha256(snapshotId + "|" + research).substring(0, 16);
+        }
+        if (peerContext != null) {
+            snapshotId = sha256(snapshotId + "|peer:" + peerContext.snapshotDate() + ":" + peerContext.sampleCount())
+                    .substring(0, 16);
+        }
+        if (indexContext != null) {
+            snapshotId = sha256(snapshotId + "|idx:" + indexContext.snapshotDate() + ":"
+                    + (indexContext.earnings() == null ? "na" : indexContext.earnings().state()))
+                    .substring(0, 16);
         }
         String snapshotAt = LocalDateTime.now(SHANGHAI).toString();
 
@@ -284,7 +360,232 @@ public class InstrumentFactsService {
                 priceDomain, valuationDomain, indexValuation, financials, moneyflow,
                 profile, industry, eventDomain,
                 syncPending, report.retryAfterMs(), !report.fetchedFromSource(),
-                snapshotId, snapshotAt, research);
+                snapshotId, snapshotAt, research, peerContext, indexContext);
+    }
+
+    // ------------------------------------------------------------------
+    // 零外呼行业同行与指数成份盈利/景气上下文（ADR-023）
+    // ------------------------------------------------------------------
+
+    private MarketDataClient.UniverseSnapshot loadLocalUniverseSnapshot(LocalDate today) {
+        if (prefetchService != null) {
+            try {
+                Optional<MarketDataClient.UniverseSnapshot> snap = prefetchService.latestSnapshotUpTo(today, 45);
+                if (snap.isPresent() && snap.get().rows() != null && !snap.get().rows().isEmpty()) {
+                    return snap.get();
+                }
+            } catch (RuntimeException e) {
+                log.debug("读取本地预取快照用于六维同行/行业评分跳过：{}", e.getMessage());
+            }
+        }
+        if (screenerCache != null) {
+            try {
+                Optional<MarketDataClient.UniverseSnapshot> cached = screenerCache.universeOrStale();
+                if (cached.isPresent() && cached.get().rows() != null && !cached.get().rows().isEmpty()) {
+                    return cached.get();
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private FactsSnapshot.PeerContext buildPeerContext(
+            String stockCode,
+            String industryName,
+            FactsSnapshot.Quote quote,
+            List<WarehouseRows.FinancialReport> financials,
+            LocalDate today) {
+        if (industryName == null || industryName.isBlank()) {
+            return null;
+        }
+        MarketDataClient.UniverseSnapshot snap = loadLocalUniverseSnapshot(today);
+        if (snap == null || snap.rows() == null || snap.rows().isEmpty()) {
+            return null;
+        }
+        String targetInd = industryName.trim();
+        List<StockRow> peers = new ArrayList<>();
+        StockRow selfInSnap = null;
+        for (StockRow r : snap.rows()) {
+            if (r == null || r.isEtf()) continue;
+            if (r.getCode() != null && r.getCode().equals(stockCode)) {
+                selfInSnap = r;
+            }
+            String ind = r.getIndustry() == null ? "" : r.getIndustry().trim();
+            if (!targetInd.equals(ind)) continue;
+            String n = r.getName() == null ? "" : r.getName().toUpperCase(java.util.Locale.ROOT);
+            if (n.contains("ST") || n.contains("退")) continue;
+            peers.add(r);
+        }
+        if (peers.size() < IndustryMomentumRules.MIN_INDUSTRY_SAMPLES) {
+            return null;
+        }
+
+        WarehouseRows.FinancialReport latestFin =
+                financials != null && !financials.isEmpty() ? financials.get(0) : null;
+        BigDecimal selfPe = selfInSnap != null && selfInSnap.getPeTtm() != null && selfInSnap.getPeTtm().signum() > 0
+                ? selfInSnap.getPeTtm()
+                : (quote != null && quote.peTtm() != null && quote.peTtm().signum() > 0 ? quote.peTtm() : null);
+        BigDecimal selfGrowth = selfInSnap != null && selfInSnap.getRevenueGrowth() != null
+                ? selfInSnap.getRevenueGrowth()
+                : (latestFin == null ? null : latestFin.revenueYoy());
+        BigDecimal selfRoe = selfInSnap != null && selfInSnap.getRoe() != null
+                ? selfInSnap.getRoe()
+                : (latestFin == null ? null : latestFin.roe());
+
+        List<BigDecimal> peerPes = peers.stream()
+                .map(StockRow::getPeTtm)
+                .filter(v -> v != null && v.signum() > 0 && v.compareTo(BigDecimal.valueOf(300)) <= 0)
+                .toList();
+        List<BigDecimal> peerGrowths = peers.stream()
+                .map(StockRow::getRevenueGrowth)
+                .filter(java.util.Objects::nonNull)
+                .toList();
+        List<BigDecimal> peerRoes = peers.stream()
+                .map(StockRow::getRoe)
+                .filter(java.util.Objects::nonNull)
+                .toList();
+
+        BigDecimal peRank = rankPercentile(selfPe, peerPes, true);
+        BigDecimal growthRank = rankPercentile(selfGrowth, peerGrowths, false);
+        BigDecimal roeRank = rankPercentile(selfRoe, peerRoes, false);
+
+        IndustryMomentumRules.RadarView radar = IndustryMomentumRules.evaluate(
+                snap.tradeDate(), snap.rows(), null, List.of());
+        IndustryMomentumRules.IndustryRow indRow = radar.industries().stream()
+                .filter(ir -> targetInd.equals(ir.industry()))
+                .findFirst()
+                .orElse(null);
+
+        if (peRank == null && growthRank == null && roeRank == null && indRow == null) {
+            return null;
+        }
+        return new FactsSnapshot.PeerContext(
+                targetInd,
+                peers.size(),
+                peRank,
+                growthRank,
+                roeRank,
+                indRow == null ? null : indRow.medianChange60d(),
+                indRow == null ? null : indRow.dualExpandingRatioPct(),
+                indRow == null ? null : indRow.stage(),
+                indRow == null ? null : indRow.stageLabel(),
+                snap.tradeDate()
+        );
+    }
+
+    private FactsSnapshot.IndexResearchContext buildIndexResearchContext(
+            String indexCode,
+            List<WarehouseRows.IndustryWeight> weights,
+            LocalDate today) {
+        if (indexCode == null || indexCode.isBlank()) {
+            return null;
+        }
+        EtfResearch.Earnings earnings = null;
+        if (etfResearch != null) {
+            try {
+                earnings = etfResearch.earnings(List.of(indexCode), today).get(indexCode);
+            } catch (RuntimeException e) {
+                log.debug("读取指数成分股盈利跳过 indexCode={}：{}", indexCode, e.getMessage());
+            }
+        }
+
+        BigDecimal weightedMom60 = null;
+        BigDecimal weightedExp = null;
+        BigDecimal matchedWeight = BigDecimal.ZERO;
+        LocalDate snapDate = null;
+        String industryNote = null;
+
+        if (weights != null && !weights.isEmpty()) {
+            MarketDataClient.UniverseSnapshot snap = loadLocalUniverseSnapshot(today);
+            if (snap != null && snap.rows() != null && !snap.rows().isEmpty()) {
+                snapDate = snap.tradeDate();
+                IndustryMomentumRules.RadarView radar = IndustryMomentumRules.evaluate(
+                        snapDate, snap.rows(), null, List.of());
+                Map<String, IndustryMomentumRules.IndustryRow> byKey = new LinkedHashMap<>();
+                for (IndustryMomentumRules.IndustryRow r : radar.industries()) {
+                    byKey.put(normalizeIndustryKey(r.industry()), r);
+                }
+                BigDecimal momSum = BigDecimal.ZERO;
+                BigDecimal momW = BigDecimal.ZERO;
+                BigDecimal expSum = BigDecimal.ZERO;
+                BigDecimal expW = BigDecimal.ZERO;
+                for (WarehouseRows.IndustryWeight iw : weights) {
+                    if (iw == null || iw.industryName() == null || iw.weight() == null
+                            || iw.weight().signum() <= 0) {
+                        continue;
+                    }
+                    IndustryMomentumRules.IndustryRow matched = matchIndustryRow(iw.industryName(), byKey);
+                    if (matched == null) continue;
+                    matchedWeight = matchedWeight.add(iw.weight());
+                    if (matched.medianChange60d() != null) {
+                        momSum = momSum.add(matched.medianChange60d().multiply(iw.weight()));
+                        momW = momW.add(iw.weight());
+                    }
+                    if (matched.dualExpandingRatioPct() != null) {
+                        expSum = expSum.add(matched.dualExpandingRatioPct().multiply(iw.weight()));
+                        expW = expW.add(iw.weight());
+                    }
+                }
+                if (matchedWeight.compareTo(BigDecimal.valueOf(20)) >= 0) {
+                    if (momW.signum() > 0) {
+                        weightedMom60 = momSum.divide(momW, 2, RoundingMode.HALF_UP);
+                    }
+                    if (expW.signum() > 0) {
+                        weightedExp = expSum.divide(expW, 1, RoundingMode.HALF_UP);
+                    }
+                    industryNote = "按指数行业权重匹配本地快照（已匹配权重 "
+                            + matchedWeight.setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+                            + "%，截面日 " + snapDate + "）";
+                }
+            }
+        }
+
+        if ((earnings == null || "UNCONFIRMED".equals(earnings.state()))
+                && weightedMom60 == null && weightedExp == null) {
+            return null;
+        }
+        return new FactsSnapshot.IndexResearchContext(
+                earnings, weightedMom60, weightedExp,
+                matchedWeight.signum() > 0 ? matchedWeight.setScale(1, RoundingMode.HALF_UP) : null,
+                snapDate, industryNote);
+    }
+
+    /** 0~100 百分位排名（100 = 同行最优；lowerIsBetter=true 时越小越接近 100）。 */
+    static BigDecimal rankPercentile(BigDecimal target, List<BigDecimal> sample, boolean lowerIsBetter) {
+        if (target == null || sample == null || sample.size() < IndustryMomentumRules.MIN_INDUSTRY_SAMPLES) {
+            return null;
+        }
+        int betterOrEqual = 0;
+        for (BigDecimal v : sample) {
+            int cmp = target.compareTo(v);
+            if (lowerIsBetter ? cmp <= 0 : cmp >= 0) {
+                betterOrEqual++;
+            }
+        }
+        return BigDecimal.valueOf(betterOrEqual * 100.0 / sample.size())
+                .setScale(1, RoundingMode.HALF_UP);
+    }
+
+    private static String normalizeIndustryKey(String name) {
+        if (name == null) return "";
+        return name.trim().replaceAll("(?:行业|制造|服务|产业|板块)$", "");
+    }
+
+    private static IndustryMomentumRules.IndustryRow matchIndustryRow(
+            String indexIndustryName, Map<String, IndustryMomentumRules.IndustryRow> byKey) {
+        String key = normalizeIndustryKey(indexIndustryName);
+        if (key.isEmpty()) return null;
+        IndustryMomentumRules.IndustryRow exact = byKey.get(key);
+        if (exact != null) return exact;
+        if (key.length() >= 2) {
+            for (Map.Entry<String, IndustryMomentumRules.IndustryRow> e : byKey.entrySet()) {
+                if (e.getKey().length() >= 2 && (e.getKey().contains(key) || key.contains(e.getKey()))) {
+                    return e.getValue();
+                }
+            }
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------
