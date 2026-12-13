@@ -190,12 +190,111 @@ export interface MacroCalendarResponse {
   events: MacroCalendarEvent[]
   holdingHitCount: number
   note: string | null
+  occurredCount: number
+  settledCount: number
+  pendingResultCount: number
+  lastMonitoredAt: string | null
+}
+
+export interface RelatedEventNews {
+  title: string
+  source: string
+  publishedAt: string
+  url: string | null
+  polarityLabel: string
+}
+
+export interface OccurredCalendarEvent {
+  id: number | null
+  eventKey: string
+  calendarType: string
+  calendarTypeLabel: string
+  eventTime: string
+  eventDate: string
+  elapsedLabel: string
+  country: string
+  countryCode: string | null
+  title: string
+  importance: number
+  actual: string
+  forecast: string
+  previous: string
+  unit: string
+  surpriseLabel: string | null
+  monitorStatus: 'SETTLED' | 'PENDING_RESULT'
+  monitorStatusLabel: string
+  resultSummary: string
+  resultSource: string
+  resultUrl: string | null
+  stockPolarity: NewsPolarity
+  stockPolarityLabel: string
+  stockImpactReason: string
+  bullishEtfs: ImpactTarget[]
+  bearishEtfs: ImpactTarget[]
+  neutralEtfs: ImpactTarget[]
+  relatedNews: RelatedEventNews[]
+  aiAnalyzed: boolean
+  hitsUserHolding: boolean
+  matchedHoldingNames: string[]
+  monitoredAt: string | null
+}
+
+export interface OccurredCalendarResponse {
+  generatedAt: string
+  days: number
+  lastMonitoredAt: string | null
+  readOnlyDemo: boolean
+  totalCount: number
+  settledCount: number
+  pendingCount: number
+  bullishCount: number
+  bearishCount: number
+  mixedCount: number
+  neutralCount: number
+  holdingHitCount: number
+  events: OccurredCalendarEvent[]
+  disclaimer: string
+}
+
+export interface CalendarMonitorResultResponse {
+  monitoredAt: string
+  syncedUpcomingCount: number
+  scannedOccurredCount: number
+  newlySettledCount: number
+  aiRefinedCount: number
+  pendingCount: number
+  message: string
 }
 
 export interface TrackBackfillResponse {
   scannedCount: number
   updatedCount: number
   message: string
+}
+
+export interface TrackTargetStat {
+  code: string
+  name: string
+  sampleCount: number
+  t1PositiveRatioPct: number | null
+  avgT1Pct: number | null
+  t3PositiveRatioPct: number | null
+  avgT3Pct: number | null
+}
+
+export interface TrackStatsResponse {
+  days: number
+  totalSettledCount: number
+  bullishCount: number
+  bullishT1RealizedPct: number | null
+  bullishAvgT1Pct: number | null
+  bullishT3RealizedPct: number | null
+  bullishAvgT3Pct: number | null
+  bearishCount: number
+  bearishT1RealizedPct: number | null
+  bearishAvgT1Pct: number | null
+  topTargets: TrackTargetStat[]
+  note: string
 }
 
 export interface FeedQueryParams {
@@ -253,6 +352,33 @@ export async function fetchMacroCalendar(days = 7): Promise<MacroCalendarRespons
   return unwrap(resp, '加载未来财经日历失败')
 }
 
+export async function fetchOccurredMacroCalendar(params?: {
+  days?: number
+  polarity?: string
+  onlyHoldings?: boolean
+}): Promise<OccurredCalendarResponse> {
+  const qs = new URLSearchParams()
+  qs.set('days', String(params?.days ?? 14))
+  if (params?.polarity && params.polarity !== 'ALL') qs.set('polarity', params.polarity)
+  if (params?.onlyHoldings) qs.set('onlyHoldings', 'true')
+  const resp = await api.get<ApiEnvelope<OccurredCalendarResponse>>(`/news-radar/calendar/occurred?${qs.toString()}`, {
+    timeout: 45_000,
+  })
+  return unwrap(resp, '加载已发生重大事件失败')
+}
+
+export async function triggerMacroCalendarMonitor(
+  days = 14,
+  aiRefine = true,
+): Promise<CalendarMonitorResultResponse> {
+  const resp = await api.post<ApiEnvelope<CalendarMonitorResultResponse>>(
+    `/news-radar/calendar/monitor?days=${days}&aiRefine=${aiRefine}`,
+    {},
+    { timeout: 60_000 },
+  )
+  return unwrap(resp, '触发重大事件监督核查失败')
+}
+
 export async function triggerNewsAiRefine(batch = 6): Promise<AiRefineResponse> {
   const resp = await api.post<ApiEnvelope<AiRefineResponse>>(`/news-radar/ai-refine?batch=${batch}`, {}, { timeout: 45_000 })
   return unwrap(resp, '触发 L1 新闻 AI 精标失败')
@@ -268,4 +394,9 @@ export async function searchNewsRadarStocks(q: string, limit = 12): Promise<Targ
 export async function triggerNewsTrackBackfill(days = 14): Promise<TrackBackfillResponse> {
   const resp = await api.post<ApiEnvelope<TrackBackfillResponse>>(`/news-radar/backfill-tracks?days=${days}`, {}, { timeout: 30_000 })
   return unwrap(resp, '回填新闻事后涨跌幅失败')
+}
+
+export async function fetchNewsTrackStats(days = 30): Promise<TrackStatsResponse> {
+  const resp = await api.get<ApiEnvelope<TrackStatsResponse>>(`/news-radar/track-stats?days=${days}`)
+  return unwrap(resp, '加载新闻事后兑现统计失败')
 }

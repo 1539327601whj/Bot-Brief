@@ -210,7 +210,94 @@ public final class NewsRadarDTO {
             int days,
             List<MacroCalendarEvent> events,
             int holdingHitCount,
-            String note
+            String note,
+            int occurredCount,
+            int settledCount,
+            int pendingResultCount,
+            String lastMonitoredAt
+    ) {
+        public MacroCalendarResponse(
+                String generatedAt,
+                int days,
+                List<MacroCalendarEvent> events,
+                int holdingHitCount,
+                String note) {
+            this(generatedAt, days, events, holdingHitCount, note, 0, 0, 0, null);
+        }
+    }
+
+    /** 已发生重大事件关联的落地佐证快讯/报道摘录（ADR-032）。 */
+    public record RelatedEventNews(
+            String title,
+            String source,
+            String publishedAt,
+            String url,
+            String polarityLabel
+    ) {}
+
+    /** 事前预警事后监督：已发生重大事件结果与利好/利空 ETF 拆解条目（ADR-032）。 */
+    public record OccurredCalendarEvent(
+            Long id,
+            String eventKey,
+            String calendarType,            // FD / FE
+            String calendarTypeLabel,       // 财经数据 / 重磅事件
+            String eventTime,               // yyyy-MM-dd HH:mm
+            String eventDate,               // yyyy-MM-dd
+            String elapsedLabel,            // 2小时前 / 昨天 21:30 / 3天前
+            String country,
+            String countryCode,
+            String title,
+            int importance,                 // 1..4
+            String actual,
+            String forecast,
+            String previous,
+            String unit,
+            String surpriseLabel,           // 高于预期 / 低于预期 / 符合预期 / 高于前值 / 低于前值
+            String monitorStatus,           // SETTLED / PENDING_RESULT
+            String monitorStatusLabel,      // 已出结果 / 持续监督中
+            String resultSummary,           // 事件结果摘要
+            String resultSource,            // 结果核验来源
+            String resultUrl,               // 权威报道核验链接
+            String stockPolarity,           // BULLISH / BEARISH / MIXED / NEUTRAL
+            String stockPolarityLabel,      // 利好股市 / 利空股市 / 多空交织 / 中性影响 / 待出结果
+            String stockImpactReason,       // 对股市利好/利空传导理由
+            List<ImpactTarget> bullishEtfs, // 明确利好的 ETF 列表
+            List<ImpactTarget> bearishEtfs, // 明确利空的 ETF 列表
+            List<ImpactTarget> neutralEtfs, // 其他关联观察 ETF
+            List<RelatedEventNews> relatedNews,
+            boolean aiAnalyzed,
+            boolean hitsUserHolding,
+            List<String> matchedHoldingNames,
+            String monitoredAt
+    ) {}
+
+    /** 已发生重大事件复盘列表响应（ADR-032）。 */
+    public record OccurredCalendarResponse(
+            String generatedAt,
+            int days,
+            String lastMonitoredAt,
+            boolean readOnlyDemo,
+            int totalCount,
+            int settledCount,
+            int pendingCount,
+            int bullishCount,
+            int bearishCount,
+            int mixedCount,
+            int neutralCount,
+            int holdingHitCount,
+            List<OccurredCalendarEvent> events,
+            String disclaimer
+    ) {}
+
+    /** 手动触发事前预警日程监督核查响应（ADR-032）。 */
+    public record CalendarMonitorResultResponse(
+            String monitoredAt,
+            int syncedUpcomingCount,
+            int scannedOccurredCount,
+            int newlySettledCount,
+            int aiRefinedCount,
+            int pendingCount,
+            String message
     ) {}
 
     /** L1/L2 新闻事后 T+1 / T+3 真实涨跌幅回填结果（ADR-029）。 */
@@ -218,5 +305,32 @@ public final class NewsRadarDTO {
             int scannedCount,
             int updatedCount,
             String message
+    ) {}
+
+    /** 单只标的近 N 天重磅新闻事后兑现统计（ADR-031）。 */
+    public record TrackTargetStat(
+            String code,
+            String name,
+            int sampleCount,
+            Double t1PositiveRatioPct,
+            Double avgT1Pct,
+            Double t3PositiveRatioPct,
+            Double avgT3Pct
+    ) {}
+
+    /** 近 N 天 L1/L2 重磅新闻事后 T+1 / T+3 兑现度聚合看板（纯历史客观统计，不构成收益预测）。 */
+    public record TrackStatsResponse(
+            int days,
+            int totalSettledCount,
+            int bullishCount,
+            Double bullishT1RealizedPct,
+            Double bullishAvgT1Pct,
+            Double bullishT3RealizedPct,
+            Double bullishAvgT3Pct,
+            int bearishCount,
+            Double bearishT1RealizedPct,
+            Double bearishAvgT1Pct,
+            List<TrackTargetStat> topTargets,
+            String note
     ) {}
 }

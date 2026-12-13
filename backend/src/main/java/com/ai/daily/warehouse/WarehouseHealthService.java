@@ -56,8 +56,29 @@ public class WarehouseHealthService {
             String latestSnapshotTradeDate,
             String latestEtfPriceDate,
             Map<String, Long> syncJobsByStatus,
-            List<SourceCooldownItem> sourceCooldowns
-    ) {}
+            List<SourceCooldownItem> sourceCooldowns,
+            long newsStoredCount,
+            String newsLastCrawledAt,
+            int aiRefineUsedToday,
+            int aiRefineDailyLimit,
+            int paperStrategiesEnabled,
+            String paperLastSignalDate
+    ) {
+        public HealthSummary(
+                String checkedAt, boolean warehouseReady, int poolTotal, int poolEtfFiveYearReady,
+                int domesticIndexTotal, int domesticIndexWithConstituents, int domesticIndexEarningsReady,
+                long catalogStockCount, long catalogEtfCount, long stocksWithLongPrices,
+                long stocksWithPeHistory, long stocksWithFinancials, String latestSnapshotTradeDate,
+                String latestEtfPriceDate, Map<String, Long> syncJobsByStatus,
+                List<SourceCooldownItem> sourceCooldowns) {
+            this(checkedAt, warehouseReady, poolTotal, poolEtfFiveYearReady,
+                    domesticIndexTotal, domesticIndexWithConstituents, domesticIndexEarningsReady,
+                    catalogStockCount, catalogEtfCount, stocksWithLongPrices,
+                    stocksWithPeHistory, stocksWithFinancials, latestSnapshotTradeDate,
+                    latestEtfPriceDate, syncJobsByStatus, sourceCooldowns,
+                    0L, null, 0, 40, 0, null);
+        }
+    }
 
     public HealthSummary summarize() {
         LocalDateTime now = LocalDateTime.now(SHANGHAI);
@@ -110,6 +131,14 @@ public class WarehouseHealthService {
             cooldowns = querySourceCooldowns();
         }
 
+        long newsStoredCount = queryLong("SELECT COUNT(*) FROM market_news_item");
+        String newsLastCrawledAt = queryString("SELECT DATE_FORMAT(MAX(crawled_at), '%Y-%m-%d %H:%i:%s') FROM market_news_item");
+        int aiRefineUsedToday = (int) queryLong(
+                "SELECT COUNT(*) FROM market_news_item WHERE ai_refined IN (1, 2) AND DATE(updated_at) = ?",
+                java.sql.Date.valueOf(today));
+        int paperStrategiesEnabled = (int) queryLong("SELECT COUNT(*) FROM quant_strategy WHERE paper_trading_enabled = 1");
+        String paperLastSignalDate = queryString("SELECT MAX(last_signal_date) FROM quant_strategy WHERE paper_trading_enabled = 1");
+
         return new HealthSummary(
                 now.format(TS),
                 ready,
@@ -126,7 +155,13 @@ public class WarehouseHealthService {
                 latestSnapshotDate,
                 latestEtfPriceDate,
                 jobsByStatus,
-                cooldowns
+                cooldowns,
+                newsStoredCount,
+                newsLastCrawledAt,
+                aiRefineUsedToday,
+                40,
+                paperStrategiesEnabled,
+                paperLastSignalDate
         );
     }
 

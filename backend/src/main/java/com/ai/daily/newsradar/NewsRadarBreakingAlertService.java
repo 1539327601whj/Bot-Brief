@@ -9,13 +9,16 @@ import com.ai.daily.portfolio.PortfolioDTO;
 import com.ai.daily.portfolio.PortfolioRepository;
 import com.ai.daily.portfolio.PortfolioRepository.AccountRow;
 import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
+import com.ai.daily.screener.MarketDataClient;
 import com.ai.daily.service.PushChannelService;
+import com.ai.daily.service.PushLogService;
 import com.ai.daily.service.push.PushDispatcher;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -40,7 +43,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class NewsRadarBreakingAlertService {
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
@@ -50,13 +52,34 @@ public class NewsRadarBreakingAlertService {
     private final PortfolioRepository portfolioRepository;
     private final PushChannelService pushChannelService;
     private final PushDispatcher pushDispatcher;
+    @Nullable
+    private final PushLogService pushLogService;
 
     @Value("${news.radar.breaking-push-enabled:true}")
-    private boolean enabled;
+    private boolean enabled = true;
 
     private volatile LocalDate activeDate = LocalDate.now(SHANGHAI);
     private final Set<String> sentKeys = ConcurrentHashMap.newKeySet();
     private final Map<Long, AtomicInteger> dailyCountByUser = new ConcurrentHashMap<>();
+
+    @Autowired
+    public NewsRadarBreakingAlertService(
+            PortfolioRepository portfolioRepository,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher,
+            @Nullable PushLogService pushLogService) {
+        this.portfolioRepository = portfolioRepository;
+        this.pushChannelService = pushChannelService;
+        this.pushDispatcher = pushDispatcher;
+        this.pushLogService = pushLogService;
+    }
+
+    NewsRadarBreakingAlertService(
+            PortfolioRepository portfolioRepository,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher) {
+        this(portfolioRepository, pushChannelService, pushDispatcher, null);
+    }
 
     public int inspectAndDispatch(List<StoredNewsRow> recentRows, LocalDateTime now) {
         if (!enabled || recentRows == null || recentRows.isEmpty()) return 0;
@@ -113,11 +136,31 @@ public class NewsRadarBreakingAlertService {
                     virtualReport.setCreatedAt(now);
 
                     int ok = 0;
+                    String fpShort = row.news().fingerprint() != null && row.news().fingerprint().length() > 16
+                            ? row.news().fingerprint().substring(0, 16)
+                            : String.valueOf(row.news().fingerprint());
                     for (PushChannel ch : channels) {
+                        Long logId = null;
+                        if (pushLogService != null) {
+                            String dispatchKey = "news-breaking:" + now.toLocalDate() + ":" + fpShort
+                                    + ":" + userId + ":" + ch.getId();
+                            logId = pushLogService.claimScheduled(
+                                    userId, null, ch.getId(), ch.getChannelType(), dispatchKey);
+                            if (logId == null) {
+                                // 容器重启后已在 DB 推送过，跳过避免重复打扰
+                                continue;
+                            }
+                        }
                         try {
                             pushDispatcher.sendOne(ch, virtualReport);
+                            if (pushLogService != null && logId != null) {
+                                pushLogService.markSuccess(logId);
+                            }
                             ok++;
                         } catch (Exception e) {
+                            if (pushLogService != null && logId != null) {
+                                pushLogService.markFailed(logId, MarketDataClient.shortReason(e));
+                            }
                             log.debug("持仓重磅突发推送单渠道跳过 userId={} ch={}: {}", userId, ch.getId(), e.getMessage());
                         }
                     }

@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * 启动时自动幂等检查并补建「实时资讯雷达」数据表 {@code market_news_item} 及增量列。
+ * 启动时自动幂等检查并补建「实时资讯雷达」数据表 {@code market_news_item}、{@code macro_calendar_event} 及增量列。
  */
 @Slf4j
 @Component
@@ -25,7 +25,7 @@ public class NewsRadarSchemaRepairRunner implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         List<String> existing = jdbcTemplate.queryForList(
                 "SELECT TABLE_NAME FROM information_schema.TABLES "
-                        + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('market_news_item')",
+                        + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('market_news_item', 'macro_calendar_event')",
                 String.class);
         List<String> missing = NewsRadarSchemaRepair.missingTables(existing);
         for (String table : missing) {

@@ -128,6 +128,7 @@ export default function StrategyLabPage() {
   const [searchingEtf, setSearchingEtf] = useState(false)
   const [importingPortfolio, setImportingPortfolio] = useState(false)
   const [portfolioNameMap, setPortfolioNameMap] = useState<Record<string, string>>({})
+  const [realPortfolioWeightByCode, setRealPortfolioWeightByCode] = useState<Record<string, { name: string; weightPct: number }>>({})
 
   // 二期模拟盘跟踪交互状态
   const [paperBusyId, setPaperBusyId] = useState<number | null>(null)
@@ -226,6 +227,20 @@ export default function StrategyLabPage() {
         }
         if (data.canExecute) {
           await refreshSavedLists()
+          fetchPortfolioEtfs()
+            .then(pfRes => {
+              if (!cancelled && pfRes.code === 200 && Array.isArray(pfRes.data)) {
+                const map: Record<string, { name: string; weightPct: number }> = {}
+                const names: Record<string, string> = {}
+                for (const item of pfRes.data) {
+                  map[item.code] = { name: item.name, weightPct: item.weightPct }
+                  if (item.name) names[item.code] = item.name
+                }
+                setRealPortfolioWeightByCode(map)
+                setPortfolioNameMap(prev => ({ ...prev, ...names }))
+              }
+            })
+            .catch(() => {})
         }
       } catch (err: unknown) {
         if (!cancelled) {
@@ -1061,6 +1076,57 @@ export default function StrategyLabPage() {
                           ))}
                         </div>
                       )}
+                      {Object.keys(realPortfolioWeightByCode).length > 0 && (() => {
+                        const targetMap = new Map<string, { name: string; weightPct: number }>()
+                        for (const pos of pState.targetPositions || []) {
+                          targetMap.set(pos.code, { name: pos.name, weightPct: pos.weightPct })
+                        }
+                        const poolCodes = Array.from(
+                          new Set([
+                            ...Array.from(targetMap.keys()),
+                            ...s.symbols.filter(c => realPortfolioWeightByCode[c] != null),
+                          ]),
+                        )
+                        const diffs = poolCodes
+                          .map(c => {
+                            const tgt = targetMap.get(c)?.weightPct ?? 0
+                            const real = realPortfolioWeightByCode[c]?.weightPct ?? 0
+                            const name = targetMap.get(c)?.name || realPortfolioWeightByCode[c]?.name || etfNameMap.get(c) || c
+                            return { code: c, name, tgt, real, delta: tgt - real }
+                          })
+                          .filter(d => d.tgt > 0 || d.real > 0)
+                          .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
+                          .slice(0, 4)
+                        if (diffs.length === 0) return null
+                        return (
+                          <div className="sl-paper-diff-box tabular-nums">
+                            <div className="sl-paper-diff-head">
+                              <span>策略目标 vs 我的实盘占比偏差</span>
+                              <Link to="/portfolio" className="sl-field-hint" style={{ textDecoration: 'underline' }}>
+                                去实盘沙盘推演 →
+                              </Link>
+                            </div>
+                            {diffs.map(d => (
+                              <div key={d.code} className="sl-paper-diff-row">
+                                <span>
+                                  {d.code} {d.name}：目标 {d.tgt.toFixed(1)}% vs 实盘 {d.real.toFixed(1)}%
+                                </span>
+                                <span
+                                  className={`sl-paper-diff-gap ${
+                                    Math.abs(d.delta) < 3 ? 'is-aligned' : d.delta > 0 ? 'is-under' : 'is-over'
+                                  }`}
+                                >
+                                  {Math.abs(d.delta) < 3
+                                    ? '基本对齐'
+                                    : d.delta > 0
+                                      ? `低配 ${d.delta.toFixed(1)}%`
+                                      : `超配 ${Math.abs(d.delta).toFixed(1)}%`}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )
+                      })()}
                       {Array.isArray(pState.recentSignals) && pState.recentSignals.length > 0 && (
                         <div className="sl-field-hint">
                           最新信号：

@@ -604,11 +604,17 @@ public class PortfolioAnalyticsService {
     // 辅助工具方法
     // ------------------------------------------------------------------
 
-    private List<DailySnapshotPoint> buildNavCurve(List<DailySnapshotRow> rows) {
+    /**
+     * 时间加权净值曲线（TWR / 份额法，ADR-030）：
+     * <ul>
+     *   <li>逐日剔除银证转账/新入资金干扰：以 {@code effectiveCapital = totalAssets - dayPnl} 为当日实际风险敞口本金，
+     *       核算当日真实市场收益率 {@code r_t = dayPnl / effectiveCapital} 并复利累乘单位净值；</li>
+     *   <li>即使中途转入大额资金或提现，收益率曲线、超额收益（对比沪深 300）与最大回撤均保持真实不失真。</li>
+     * </ul>
+     */
+    static List<DailySnapshotPoint> buildNavCurve(List<DailySnapshotRow> rows) {
         if (rows == null || rows.isEmpty()) return List.of();
-        DailySnapshotRow first = rows.get(0);
-        BigDecimal baseAssets = first.totalAssets();
-        BigDecimal baseCsi = first.benchmarkCsi300Close();
+        BigDecimal baseCsi = rows.get(0).benchmarkCsi300Close();
         if (baseCsi == null || baseCsi.signum() <= 0) {
             for (DailySnapshotRow r : rows) {
                 if (r.benchmarkCsi300Close() != null && r.benchmarkCsi300Close().signum() > 0) {
@@ -618,10 +624,14 @@ public class PortfolioAnalyticsService {
             }
         }
         List<DailySnapshotPoint> out = new ArrayList<>(rows.size());
-        for (DailySnapshotRow r : rows) {
-            BigDecimal portRet = (baseAssets != null && baseAssets.signum() > 0)
-                    ? r.totalAssets().subtract(baseAssets).multiply(HUNDRED).divide(baseAssets, 2, RoundingMode.HALF_UP)
-                    : r.totalPnlPct();
+        double nav = 1.0;
+        for (int i = 0; i < rows.size(); i++) {
+            DailySnapshotRow r = rows.get(i);
+            if (i > 0) {
+                double dailyRet = computeTimeWeightedDailyReturn(rows.get(i - 1), r);
+                nav = nav * (1.0 + dailyRet);
+            }
+            BigDecimal portRet = BigDecimal.valueOf((nav - 1.0) * 100.0).setScale(2, RoundingMode.HALF_UP);
             BigDecimal csiRet = (baseCsi != null && baseCsi.signum() > 0 && r.benchmarkCsi300Close() != null)
                     ? r.benchmarkCsi300Close().subtract(baseCsi).multiply(HUNDRED).divide(baseCsi, 2, RoundingMode.HALF_UP)
                     : BigDecimal.ZERO;
@@ -632,6 +642,27 @@ public class PortfolioAnalyticsService {
                     portRet, csiRet, excess, r.holdingsCount(), r.healthScore()));
         }
         return out;
+    }
+
+    private static double computeTimeWeightedDailyReturn(DailySnapshotRow prev, DailySnapshotRow curr) {
+        BigDecimal currAssets = curr.totalAssets();
+        BigDecimal dayPnl = curr.dayPnl();
+        if (currAssets != null && currAssets.signum() > 0 && dayPnl != null) {
+            BigDecimal effectiveBase = currAssets.subtract(dayPnl);
+            if (effectiveBase.signum() > 0) {
+                double r = dayPnl.doubleValue() / effectiveBase.doubleValue();
+                // 防止异常数据造成单日极端畸变（A 股 ETF/个股单日组合波动极难超过 ±25%）
+                return Math.max(-0.25, Math.min(0.25, r));
+            }
+        }
+        // 兜底（历史缺失 dayPnl 字段时）：用累计浮盈增量除以期初总资产，同样不受无盈亏资金转入影响
+        if (prev != null && prev.totalAssets() != null && prev.totalAssets().signum() > 0
+                && curr.totalPnl() != null && prev.totalPnl() != null) {
+            double deltaPnl = curr.totalPnl().subtract(prev.totalPnl()).doubleValue();
+            double r = deltaPnl / prev.totalAssets().doubleValue();
+            return Math.max(-0.25, Math.min(0.25, r));
+        }
+        return 0.0;
     }
 
     static BigDecimal computeMaxDrawdownPct(List<DailySnapshotPoint> curve) {

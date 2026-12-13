@@ -2,6 +2,7 @@ package com.ai.daily.portfolio;
 
 import com.ai.daily.config.PortfolioSchemaRepair;
 import com.ai.daily.portfolio.PortfolioAnalyticsDTO.DailySnapshotPoint;
+import com.ai.daily.portfolio.PortfolioAnalyticsRepository.DailySnapshotRow;
 import com.ai.daily.portfolio.PortfolioAnalyticsRepository.PriceAlertRow;
 import com.ai.daily.portfolio.PortfolioAnalyticsRepository.TradeLogRow;
 import com.ai.daily.portfolio.PortfolioDTO.HoldingView;
@@ -72,5 +73,32 @@ class PortfolioAnalyticsServiceTest {
         assertTrue(evaluated.get(0).currentlyTriggered());
         assertFalse(evaluated.get(1).currentlyTriggered());
         assertEquals(7, PortfolioSchemaRepair.requiredTables().size());
+    }
+
+    @Test
+    void timeWeightedNavCurve_isImmuneToCashDepositsAndWithdrawals() {
+        // Day 1: 30,000 元起始
+        // Day 2: 银证转入 +50,000 元，当日持仓真实盈利 +800 元（实际市场收益 +800 / 80,000 = +1.00%，绝非 +169%！）
+        // Day 3: 提现 -20,000 元，当日持仓亏损 -608 元（实际市场收益 -608 / 60,800 = -1.00%）
+        List<DailySnapshotRow> rows = List.of(
+                new DailySnapshotRow(1L, 1L, LocalDate.of(2026, 12, 10),
+                        new BigDecimal("30000"), new BigDecimal("30000"), BigDecimal.ZERO,
+                        new BigDecimal("30000"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                        new BigDecimal("4.000"), 3, 85),
+                new DailySnapshotRow(2L, 1L, LocalDate.of(2026, 12, 11),
+                        new BigDecimal("80800"), new BigDecimal("80800"), BigDecimal.ZERO,
+                        new BigDecimal("80000"), new BigDecimal("800"), new BigDecimal("1.00"), new BigDecimal("800"),
+                        new BigDecimal("4.040"), 4, 88),
+                new DailySnapshotRow(3L, 1L, LocalDate.of(2026, 12, 12),
+                        new BigDecimal("60192"), new BigDecimal("60192"), BigDecimal.ZERO,
+                        new BigDecimal("60000"), new BigDecimal("192"), new BigDecimal("0.32"), new BigDecimal("-608"),
+                        new BigDecimal("4.000"), 4, 86)
+        );
+        List<DailySnapshotPoint> curve = PortfolioAnalyticsService.buildNavCurve(rows);
+        assertEquals(3, curve.size());
+        assertEquals(new BigDecimal("0.00"), curve.get(0).portfolioCumReturnPct());
+        assertEquals(new BigDecimal("1.00"), curve.get(1).portfolioCumReturnPct(), "大额银证转入后收益率应仅反映真实 +1.00% 市场盈利");
+        // (1 + 0.01) * (1 - 0.01) - 1 = -0.01%
+        assertEquals(new BigDecimal("-0.01"), curve.get(2).portfolioCumReturnPct(), "大额提现后收益率应准确反映复利净值");
     }
 }

@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import * as echarts from 'echarts'
+import type { EChartsOption } from 'echarts'
 import ReactMarkdown from 'react-markdown'
+import EChart, { type ChartColors } from '../../components/EChart'
+import { useTheme } from '../../context/ThemeContext'
 import {
   backfillPortfolioHistory,
   confirmPortfolioImport,
@@ -69,71 +71,74 @@ function syncSourceLabel(src: string | null | undefined) {
   }
 }
 
+/** 判断当前是否处于中国 A 股盘中实时行情窗口（北京时间周一至周五 09:25–11:35 / 12:55–15:05）。 */
+function isChinaTradingHoursNow(): boolean {
+  const now = new Date()
+  // 转为北京时间（UTC+8）
+  const bjMs = now.getTime() + (now.getTimezoneOffset() + 480) * 60_000
+  const bj = new Date(bjMs)
+  const day = bj.getDay()
+  if (day === 0 || day === 6) return false
+  const mins = bj.getHours() * 60 + bj.getMinutes()
+  return (mins >= 9 * 60 + 25 && mins <= 11 * 60 + 35) || (mins >= 12 * 60 + 55 && mins <= 15 * 60 + 5)
+}
+
 function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
-  const ref = useRef<HTMLDivElement>(null)
+  const { theme } = useTheme()
+  const buildOption = useCallback(
+    (colors: ChartColors): EChartsOption => {
+      const styles = getComputedStyle(document.documentElement)
+      const tok = (name: string, fb: string) => styles.getPropertyValue(name).trim() || fb
+      const palette = [
+        colors.accent,
+        colors.teal,
+        colors.warning,
+        tok('--purple', colors.accentStrong),
+        tok('--blue-sky', colors.accent),
+        colors.success,
+        colors.danger,
+        tok('--amber-warm', colors.warning),
+        colors.muted,
+      ]
+      const data = overview.allocations
+        .filter(a => a.marketValue > 0)
+        .map(a => ({ name: a.groupLabel, value: Number(a.marketValue.toFixed(2)) }))
 
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const styles = getComputedStyle(document.documentElement)
-    const token = (name: string) => styles.getPropertyValue(name).trim()
-    const palette = [
-      token('--accent'),
-      token('--teal'),
-      token('--warning'),
-      token('--purple'),
-      token('--blue-sky'),
-      token('--success'),
-      token('--danger'),
-      token('--amber-warm'),
-      token('--text-muted'),
-    ].filter(Boolean)
-
-    const chart = echarts.init(el)
-    const data = overview.allocations
-      .filter(a => a.marketValue > 0)
-      .map(a => ({ name: a.groupLabel, value: Number(a.marketValue.toFixed(2)) }))
-
-    chart.setOption({
-      backgroundColor: 'transparent',
-      color: palette,
-      tooltip: {
-        trigger: 'item',
-        formatter: '{b}<br/>市值：{c} 元（{d}%）',
-      },
-      legend: {
-        bottom: 0,
-        textStyle: { color: token('--text-muted'), fontSize: 11 },
-        itemWidth: 10,
-        itemHeight: 10,
-      },
-      series: [
-        {
-          name: '资产分布',
-          type: 'pie',
-          radius: ['46%', '72%'],
-          center: ['50%', '43%'],
-          avoidLabelOverlap: true,
-          itemStyle: {
-            borderRadius: 6,
-            borderColor: token('--bg-panel-solid'),
-            borderWidth: 2,
-          },
-          label: { show: false },
-          data: data.length > 0 ? data : [{ name: '暂无资产', value: 1 }],
+      return {
+        backgroundColor: 'transparent',
+        color: palette,
+        tooltip: {
+          trigger: 'item',
+          formatter: '{b}<br/>市值：{c} 元（{d}%）',
         },
-      ],
-    })
+        legend: {
+          bottom: 0,
+          textStyle: { color: colors.muted, fontSize: 11 },
+          itemWidth: 10,
+          itemHeight: 10,
+        },
+        series: [
+          {
+            name: '资产分布',
+            type: 'pie',
+            radius: ['46%', '72%'],
+            center: ['50%', '43%'],
+            avoidLabelOverlap: true,
+            itemStyle: {
+              borderRadius: 6,
+              borderColor: tok('--bg-panel-solid', colors.surface),
+              borderWidth: 2,
+            },
+            label: { show: false },
+            data: data.length > 0 ? data : [{ name: '暂无资产', value: 1 }],
+          },
+        ],
+      }
+    },
+    [overview],
+  )
 
-    const onResize = () => chart.resize()
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      chart.dispose()
-    }
-  }, [overview])
-
-  return <div ref={ref} className="pf-chart-box" />
+  return <EChart buildOption={buildOption} theme={theme} height={240} ariaLabel="实盘资产分布图" className="pf-chart-box" />
 }
 
 export default function PortfolioPage() {
@@ -141,6 +146,8 @@ export default function PortfolioPage() {
   const [overview, setOverview] = useState<PortfolioOverviewView | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [autoRefresh, setAutoRefresh] = useState(true)
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string>('')
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
@@ -181,24 +188,45 @@ export default function PortfolioPage() {
   const [setTargets, setSetTargets] = useState<Record<string, string>>({})
   const [savingSettings, setSavingSettings] = useState(false)
 
-  const loadOverview = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true)
-    else setLoading(true)
-    setError('')
+  const loadOverview = useCallback(async (isRefresh = false, silent = false) => {
+    if (!silent) {
+      if (isRefresh) setRefreshing(true)
+      else setLoading(true)
+      setError('')
+    }
     try {
       const data = await fetchPortfolioOverview()
       setOverview(data)
+      const d = new Date()
+      setLastRefreshedAt(
+        `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`,
+      )
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载个人持仓总览失败')
+      if (!silent) {
+        setError(err instanceof Error ? err.message : '加载个人持仓总览失败')
+      }
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (!silent) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }, [])
 
   useEffect(() => {
     loadOverview(false)
   }, [loadOverview])
+
+  // 交易时段每 60 秒自动静默刷新实时行情与持仓盈亏（休市或切后台自动静默不耗流）
+  useEffect(() => {
+    if (!autoRefresh) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && isChinaTradingHoursNow()) {
+        void loadOverview(true, true)
+      }
+    }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [autoRefresh, loadOverview])
 
   // 检测浏览器 localStorage 旧 ETF 仓位是否可一键迁移上云
   const legacyLocalHoldings = useMemo(() => {
@@ -531,6 +559,22 @@ export default function PortfolioPage() {
           >
             监控规则与推送设置
           </button>
+          <label
+            className="pf-auto-pill"
+            title={
+              isChinaTradingHoursNow()
+                ? '当前为 A 股交易时段，已开启每 60 秒自动静默更新实时盈亏与 ETF 溢价'
+                : '仅在 A 股交易时段（09:25–11:35 / 12:55–15:05）自动每 60 秒刷新，休市自动静默'
+            }
+          >
+            <input
+              type="checkbox"
+              checked={autoRefresh}
+              onChange={e => setAutoRefresh(e.target.checked)}
+            />
+            <span className={`pf-live-dot ${autoRefresh && isChinaTradingHoursNow() ? 'is-live' : ''}`} />
+            <span>盘中 60s 自动刷新{lastRefreshedAt ? ` · ${lastRefreshedAt}` : ''}</span>
+          </label>
           <button
             type="button"
             className="pf-btn"

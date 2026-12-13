@@ -5,6 +5,7 @@ import com.ai.daily.newsradar.NewsRadarCrawlerClient.SourceFetchBatch;
 import com.ai.daily.newsradar.NewsRadarDTO.AiRefineResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryRequest;
 import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.CalendarMonitorResultResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.CatalogResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.CrawlResultResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.CrawlSourceStatus;
@@ -13,6 +14,7 @@ import com.ai.daily.newsradar.NewsRadarDTO.ImpactTarget;
 import com.ai.daily.newsradar.NewsRadarDTO.MacroCalendarResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.NewsItemView;
 import com.ai.daily.newsradar.NewsRadarDTO.NewsRadarFeedResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.OccurredCalendarResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.TargetCatalogItem;
 import com.ai.daily.newsradar.NewsRadarDTO.TargetHeatItem;
 import com.ai.daily.newsradar.NewsRadarRepository.StoredNewsRow;
@@ -79,6 +81,8 @@ public class NewsRadarService {
     @Nullable
     private final MacroCalendarService macroCalendarService;
     @Nullable
+    private final MacroCalendarMonitorService macroCalendarMonitorService;
+    @Nullable
     private final WarehouseRepository warehouseRepository;
     private final Clock clock;
     private final boolean schedulerEnabled;
@@ -102,11 +106,12 @@ public class NewsRadarService {
             @Nullable NewsRadarAiRefiner aiRefiner,
             @Nullable NewsRadarBreakingAlertService breakingAlertService,
             @Nullable MacroCalendarService macroCalendarService,
+            @Nullable MacroCalendarMonitorService macroCalendarMonitorService,
             @Nullable WarehouseRepository warehouseRepository,
             @Value("${news.radar.scheduler-enabled:true}") boolean schedulerEnabled,
             @Value("${news.radar.ai-timeout-ms:20000}") int aiTimeoutMs) {
         this(crawlerClient, repository, portfolioRepository, aiClientService,
-                aiRefiner, breakingAlertService, macroCalendarService, warehouseRepository,
+                aiRefiner, breakingAlertService, macroCalendarService, macroCalendarMonitorService, warehouseRepository,
                 Clock.system(SHANGHAI), schedulerEnabled, aiTimeoutMs);
     }
 
@@ -122,7 +127,7 @@ public class NewsRadarService {
             boolean schedulerEnabled,
             int aiTimeoutMs) {
         this(crawlerClient, repository, portfolioRepository, aiClientService,
-                aiRefiner, breakingAlertService, macroCalendarService, null,
+                aiRefiner, breakingAlertService, macroCalendarService, null, null,
                 clock, schedulerEnabled, aiTimeoutMs);
     }
 
@@ -134,6 +139,7 @@ public class NewsRadarService {
             @Nullable NewsRadarAiRefiner aiRefiner,
             @Nullable NewsRadarBreakingAlertService breakingAlertService,
             @Nullable MacroCalendarService macroCalendarService,
+            @Nullable MacroCalendarMonitorService macroCalendarMonitorService,
             @Nullable WarehouseRepository warehouseRepository,
             Clock clock,
             boolean schedulerEnabled,
@@ -145,6 +151,7 @@ public class NewsRadarService {
         this.aiRefiner = aiRefiner;
         this.breakingAlertService = breakingAlertService;
         this.macroCalendarService = macroCalendarService;
+        this.macroCalendarMonitorService = macroCalendarMonitorService;
         this.warehouseRepository = warehouseRepository;
         this.clock = clock;
         this.schedulerEnabled = schedulerEnabled;
@@ -226,7 +233,7 @@ public class NewsRadarService {
                 focusLabel = spec != null
                         ? (spec.name() + "（" + spec.code() + "）")
                         : (resolvedName != null ? (resolvedName + "（" + cleanFocus + "）") : cleanFocus);
-                batches.add(crawlerClient.fetchTargetedEastMoney(keyword, 15));
+                batches.add(crawlerClient.fetchTargetedEastMoney(keyword, cleanFocus, 15));
             }
 
             List<RawCrawledNews> allRaw = new ArrayList<>();
@@ -276,13 +283,34 @@ public class NewsRadarService {
         }
     }
 
-    /** 获取未来 N 天重磅宏观财经日历（自动标注命中的用户实盘持仓）。 */
+    /** 获取未来 N 天重磅宏观财经日历（仅未来未发生事件，并附带已发生监督计数）。 */
     public MacroCalendarResponse upcomingCalendar(Long userId, boolean demoReadOnly, int days) {
         Map<String, String> userHoldings = loadUserHoldingsMap(userId, demoReadOnly);
         if (macroCalendarService == null) {
             return new MacroCalendarResponse(LocalDateTime.now(clock).format(DT_SEC_FMT), days, List.of(), 0, "财经日历服务未启用");
         }
         return macroCalendarService.upcomingEvents(days, userHoldings);
+    }
+
+    /** 查询事前预警中已经发生的重大事件结果、股市利好/利空与逐只 ETF 利好/利空拆解（ADR-032）。 */
+    public OccurredCalendarResponse occurredCalendar(
+            Long userId, boolean demoReadOnly, int days, String polarity, boolean onlyHoldings) {
+        Map<String, String> userHoldings = loadUserHoldingsMap(userId, demoReadOnly);
+        if (macroCalendarMonitorService == null) {
+            return new OccurredCalendarResponse(
+                    LocalDateTime.now(clock).format(DT_SEC_FMT), days, null, demoReadOnly,
+                    0, 0, 0, 0, 0, 0, 0, 0, List.of(), NewsRadarDTO.DISCLAIMER);
+        }
+        return macroCalendarMonitorService.queryOccurredEvents(days, polarity, onlyHoldings, demoReadOnly, userHoldings);
+    }
+
+    /** 手动触发一轮事前预警日程的落地监督核查与 DeepSeek 精标（ADR-032）。 */
+    public CalendarMonitorResultResponse monitorCalendarNow(int days, boolean aiRefine) {
+        if (macroCalendarMonitorService == null) {
+            return new CalendarMonitorResultResponse(
+                    LocalDateTime.now(clock).format(DT_SEC_FMT), 0, 0, 0, 0, 0, "日程监督服务未启用");
+        }
+        return macroCalendarMonitorService.triggerManualMonitor(days, aiRefine);
     }
 
     /** 手动触发一批高权重 L1/标红新闻的 DeepSeek 语义精标。 */

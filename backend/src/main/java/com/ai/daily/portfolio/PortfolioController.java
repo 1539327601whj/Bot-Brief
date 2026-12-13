@@ -4,6 +4,7 @@ import com.ai.daily.dto.Result;
 import com.ai.daily.portfolio.PortfolioAnalyticsDTO.CreatePriceAlertRequest;
 import com.ai.daily.portfolio.PortfolioAnalyticsDTO.PortfolioAnalyticsView;
 import com.ai.daily.portfolio.PortfolioAnalyticsDTO.PriceAlertView;
+import com.ai.daily.portfolio.PortfolioAnalyticsDTO.WeeklyReviewView;
 import com.ai.daily.portfolio.PortfolioAnalyticsDTO.WhatIfComparisonView;
 import com.ai.daily.portfolio.PortfolioAnalyticsDTO.WhatIfRequest;
 import com.ai.daily.portfolio.PortfolioBriefingDTO.BriefingReportView;
@@ -62,6 +63,7 @@ public class PortfolioController {
     private final PortfolioService portfolioService;
     private final PortfolioBriefingService briefingService;
     private final PortfolioAnalyticsService analyticsService;
+    private final PortfolioWeeklyReviewService weeklyReviewService;
 
     @GetMapping("/overview")
     public Result<PortfolioOverviewView> overview() {
@@ -388,6 +390,34 @@ public class PortfolioController {
         } catch (RuntimeException e) {
             log.error("调仓沙盘推演失败", e);
             return Result.error(500, "调仓沙盘推演失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/weekly-review")
+    public Result<WeeklyReviewView> weeklyReview(
+            @RequestParam(name = "ai", defaultValue = "false") boolean ai) {
+        try {
+            boolean demo = isReadOnlyDemo();
+            Long userId = demo ? 0L : SecurityUtils.requireUserId();
+            return Result.ok(weeklyReviewService.generateWeeklyReview(userId, demo, ai));
+        } catch (RuntimeException e) {
+            log.error("生成个人实盘复盘周报失败", e);
+            return Result.error(500, "生成实盘周报失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/weekly-review/push")
+    public Result<PushReportResponse> pushWeeklyReview() {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持推送周报");
+        }
+        try {
+            return Result.ok(weeklyReviewService.pushWeeklyReviewNow(SecurityUtils.requireUserId()));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("推送个人实盘复盘周报失败", e);
+            return Result.error(500, "推送实盘周报失败：" + e.getMessage());
         }
     }
 

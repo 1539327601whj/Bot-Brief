@@ -111,11 +111,19 @@ public class NewsRadarCrawlerClient {
         return batches;
     }
 
-    /** 按需定向补充检索某具体 ETF / 主题的东财专项深度资讯（遵守独立限流冷却）。 */
+    /** 按需定向补充检索某具体 ETF / A 股 / 主题的东财专项深度资讯（遵守独立限流冷却）。 */
     public SourceFetchBatch fetchTargetedEastMoney(String keyword, int limit) {
+        return fetchTargetedEastMoney(keyword, null, limit);
+    }
+
+    /** 按需定向深挖并把 6 位目标代码显式注入 {@code stockCodeHints}，确保任意 A 股定向深挖结果 100% 可按代码召回。 */
+    public SourceFetchBatch fetchTargetedEastMoney(String keyword, String focusCodeHint, int limit) {
         if (keyword == null || keyword.isBlank() || marketPulseClient == null) {
             return new SourceFetchBatch(NewsRadarDTO.SOURCE_EASTMONEY, true, "未指定定向关键词", List.of());
         }
+        List<String> hints = (focusCodeHint != null && focusCodeHint.trim().matches("\\d{6}"))
+                ? List.of(focusCodeHint.trim())
+                : List.of();
         try {
             List<RawNews> raw = marketPulseClient.fetchEastMoneyNewsWithContent(keyword.trim(), Math.min(20, Math.max(4, limit)));
             List<RawCrawledNews> out = new ArrayList<>(raw.size());
@@ -128,7 +136,7 @@ public class NewsRadarCrawlerClient {
                         n.url(),
                         n.tags() == null ? List.of(keyword.trim()) : n.tags(),
                         false,
-                        List.of()));
+                        hints));
             }
             return new SourceFetchBatch(
                     NewsRadarDTO.SOURCE_EASTMONEY,

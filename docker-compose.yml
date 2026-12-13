@@ -19,7 +19,9 @@ services:
     environment:
       TZ: Asia/Shanghai
       SERVER_PORT: "8081"
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      PORTFOLIO_VISION_API_KEY: ${PORTFOLIO_VISION_API_KEY:-}
       DB_HOST: ${DB_HOST}
       DB_PORT: ${DB_PORT}
       DB_NAME: ${DB_NAME}
@@ -54,6 +56,12 @@ services:
       LOG_MAX_HISTORY: ${LOG_MAX_HISTORY:-14}
     volumes:
       - ./logs/backend:/app/logs
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/api/health', timeout=4)"]
+      interval: 45s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
     restart: always
 
   poller:
@@ -137,4 +145,10 @@ services:
     logging: *default-logging
     ports:
       - "127.0.0.1:8080:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ > /dev/null || exit 1"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     restart: always

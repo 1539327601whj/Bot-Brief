@@ -64,9 +64,26 @@ public class NewsRadarAiRefiner {
         this.clock = Clock.system(SHANGHAI);
     }
 
-    public int remainingQuota() {
+    public int dailyLimit() {
+        return dailyLimit;
+    }
+
+    public int usedTodayCount() {
         resetQuotaIfNewDay();
-        return Math.max(0, dailyLimit - usedToday.get());
+        int dbUsed = safeCountDbUsed(LocalDate.now(clock));
+        return Math.max(usedToday.get(), dbUsed);
+    }
+
+    public int remainingQuota() {
+        return Math.max(0, dailyLimit - usedTodayCount());
+    }
+
+    private int safeCountDbUsed(LocalDate today) {
+        try {
+            return repository.countAiRefinedOnDate(today);
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     /** 批量对最近 24 小时内尚未 AI 精标的重磅新闻执行一次 DeepSeek 精标。 */
@@ -95,12 +112,23 @@ public class NewsRadarAiRefiner {
                                 new AiMessage("user", buildUserPayload(candidates))),
                         0.15, 1800, timeoutMs);
 
+                if (reply == null || reply.isBlank()
+                        || reply.startsWith("AI 服务暂未配置")
+                        || reply.startsWith("AI 调用失败")) {
+                    return new AiRefineResponse(candidates.size(), 0, remainingQuota(),
+                            "DeepSeek 暂不可用，保持规则引擎结论（未消耗精标配额）");
+                }
+
                 Map<Long, RefinedItem> parsed = parseAiJson(reply);
                 int refined = 0;
                 for (StoredNewsRow row : candidates) {
                     RefinedItem ref = parsed.get(row.id());
-                    if (ref == null) continue;
-                    if (NewsRadarRuleEngine.containsBannedAdviceWord(ref.note())) continue;
+                    if (ref == null || NewsRadarRuleEngine.containsBannedAdviceWord(ref.note())) {
+                        // 标记为 ai_refined=2（已尝试跳过），避免每 3 分钟反复重复送审烧额度
+                        repository.markAiRefineAttempted(row.id());
+                        usedToday.incrementAndGet();
+                        continue;
+                    }
                     AnalyzedNews orig = row.news();
 
                     List<ImpactTarget> finalImpacts = ref.impacts().isEmpty() ? orig.impacts() : ref.impacts();
@@ -125,7 +153,7 @@ public class NewsRadarAiRefiner {
                         remainingQuota(),
                         refined > 0
                                 ? String.format("DeepSeek 已完成 %d 条重磅新闻的精准利好/利空语义精标", refined)
-                                : "本次 DeepSeek 未返回有效结构化更新，保持原规则标注");
+                                : "本批候选无需修正或未通过合规过滤，已标记跳过并保留规则引擎结论");
             } catch (Exception e) {
                 log.warn("L1 新闻 DeepSeek 语义精标跳过：{}", e.getMessage());
                 return new AiRefineResponse(candidates.size(), 0, remainingQuota(),

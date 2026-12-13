@@ -675,7 +675,43 @@ export async function deletePortfolioAlert(id: number): Promise<void> {
   unwrap(res.data, '删除预警失败')
 }
 
+export interface WeeklyReviewView {
+  weekLabel: string
+  fromDate: string
+  toDate: string
+  snapshotDays: number
+  weekReturnPct: number | null
+  csi300WeekReturnPct: number | null
+  excessReturnPct: number | null
+  maxDrawdownPct: number | null
+  latestTotalAssets: number | null
+  totalPnl: number | null
+  totalPnlPct: number | null
+  healthScore: number
+  topWinners: PnlContributionItem[]
+  topLosers: PnlContributionItem[]
+  weekTrades: TradeLogItem[]
+  upcomingMacroAlerts: string[]
+  summaryMarkdown: string
+  aiGenerated: boolean
+  generatedAt: string
+  disclaimer: string
+}
+
 export async function simulatePortfolioWhatIf(adjustments: WhatIfAdjustment[]): Promise<WhatIfComparisonView> {
   const res = await api.post<ApiEnvelope<WhatIfComparisonView>>('/portfolio/what-if', { adjustments })
   return unwrap(res.data, '调仓沙盘推演失败')
+}
+
+export async function fetchPortfolioWeeklyReview(ai = false): Promise<WeeklyReviewView> {
+  const res = await api.get<ApiEnvelope<WeeklyReviewView>>('/portfolio/weekly-review', {
+    params: { ai },
+    timeout: 45_000,
+  })
+  return unwrap(res.data, '生成实盘复盘周报失败')
+}
+
+export async function pushPortfolioWeeklyReview(): Promise<PushReportResponse> {
+  const res = await api.post<ApiEnvelope<PushReportResponse>>('/portfolio/weekly-review/push', {}, { timeout: 45_000 })
+  return unwrap(res.data, '推送实盘复盘周报失败')
 }

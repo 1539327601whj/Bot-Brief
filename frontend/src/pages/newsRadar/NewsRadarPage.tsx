@@ -6,6 +6,7 @@ import {
   fetchNewsRadarAiSummary,
   fetchNewsRadarCatalog,
   fetchNewsRadarFeed,
+  fetchNewsTrackStats,
   searchNewsRadarStocks,
   triggerNewsAiRefine,
   triggerNewsRadarCrawl,
@@ -18,8 +19,10 @@ import {
   type NewsItemView,
   type NewsRadarFeedResponse,
   type TargetCatalogItem,
+  type TrackStatsResponse,
 } from '../../api/newsRadar'
 import { safeHttpUrl } from '../../utils/safeUrl'
+import OccurredCalendarModal from './OccurredCalendarModal'
 import './NewsRadarPage.css'
 
 const RANGE_OPTIONS: { key: DateRangePreset; label: string }[] = [
@@ -103,6 +106,10 @@ export default function NewsRadarPage() {
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null)
   const [calendar, setCalendar] = useState<MacroCalendarResponse | null>(null)
   const [calendarExpanded, setCalendarExpanded] = useState<boolean>(true)
+  const [calendarShowAll, setCalendarShowAll] = useState<boolean>(false)
+  const [occurredModalOpen, setOccurredModalOpen] = useState<boolean>(false)
+  const [trackStats, setTrackStats] = useState<TrackStatsResponse | null>(null)
+  const [trackStatsOpen, setTrackStatsOpen] = useState<boolean>(false)
   const [feed, setFeed] = useState<NewsRadarFeedResponse | null>(null)
   const [timelineItems, setTimelineItems] = useState<NewsItemView[]>([])
 
@@ -198,25 +205,36 @@ export default function NewsRadarPage() {
     [exactDate, range, selectedTargets, onlyHoldings, polarity, tier, source, effectiveOnly, appliedKeyword],
   )
 
+  const loadCalendar = useCallback(async () => {
+    try {
+      const cal = await fetchMacroCalendar(7)
+      setCalendar(cal)
+    } catch {
+      // 容错：主列表会继续加载
+    }
+  }, [])
+
   useEffect(() => {
     loadCatalog()
-    fetchMacroCalendar(7).then(setCalendar).catch(() => {})
-  }, [loadCatalog])
+    loadCalendar()
+    fetchNewsTrackStats(30).then(setTrackStats).catch(() => {})
+  }, [loadCatalog, loadCalendar])
 
   useEffect(() => {
     loadFeed()
   }, [loadFeed])
 
-  // 每 60 秒无感自动刷新最新资讯
+  // 每 60 秒无感自动刷新最新资讯与未来财经日历（到期事件自动流转入已发生监督）
   useEffect(() => {
     if (!autoRefresh) return
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadFeed({ silent: true })
+        loadCalendar()
       }
     }, 60_000)
     return () => window.clearInterval(timer)
-  }, [autoRefresh, loadFeed])
+  }, [autoRefresh, loadFeed, loadCalendar])
 
   // Esc 关闭详情弹窗
   useEffect(() => {
@@ -359,7 +377,10 @@ export default function NewsRadarPage() {
     try {
       const res = await triggerNewsTrackBackfill(14)
       setNotice(res.message)
-      await loadFeed({ silent: true })
+      await Promise.all([
+        loadFeed({ silent: true }),
+        fetchNewsTrackStats(30).then(setTrackStats).catch(() => {}),
+      ])
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '事后涨跌幅回填失败')
     } finally {
@@ -516,73 +537,113 @@ export default function NewsRadarPage() {
         </div>
       )}
 
-      {/* 未来 7 天重磅财经日历（事前预警） */}
-      {calendar && calendar.events.length > 0 && (
+      {/* 未来 7 天重磅财经日历（事前预警 · 仅展示未来未发生大事件 + 红框已发生重大事件监督入口） */}
+      {calendar && (calendar.events.length > 0 || calendar.occurredCount > 0) && (
         <section className="nr-card nr-cal-card" aria-label="未来7天重磅财经日历">
           <div className="nr-section-head">
             <div className="nr-cal-head-left">
               <h2 className="nr-section-title">
                 <span className="nr-zone-tag is-cal">事前预警</span>
                 <span>未来 7 天重磅财经日历</span>
-                <span className="nr-count-badge tabular-nums">{calendar.events.length} 项日程</span>
+                <span className="nr-count-badge tabular-nums">{calendar.events.length} 项未来日程</span>
                 {calendar.holdingHitCount > 0 && (
                   <span className="nr-hold-badge">命中您持仓 {calendar.holdingHitCount} 项</span>
                 )}
+                <span
+                  className="nr-cal-monitor-pill"
+                  title="系统自动监督日程：事件越过预定时间或公布结果后，自动移出此处并归入「已发生重大事件」，核验结果并标注股市及 ETF 利好/利空"
+                >
+                  <span className="nr-cal-monitor-dot" />
+                  <span>事后监督中</span>
+                </span>
               </h2>
             </div>
-            <button
-              type="button"
-              className="nr-btn nr-btn-xs"
-              onClick={() => setCalendarExpanded((v) => !v)}
-            >
-              {calendarExpanded ? '收起日历' : '展开日历'}
-            </button>
+            <div className="nr-cal-head-actions">
+              <button
+                type="button"
+                className="nr-btn nr-btn-xs nr-btn-occurred"
+                onClick={() => setOccurredModalOpen(true)}
+                title="查看事前预警中已经发生的重大事件结果、对股市利好/利空及具体对哪些 ETF 利好/利空"
+              >
+                <span>已发生重大事件</span>
+                {calendar.occurredCount > 0 && (
+                  <span className="nr-occ-btn-count tabular-nums">{calendar.occurredCount}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                className="nr-btn nr-btn-xs"
+                onClick={() => setCalendarExpanded((v) => !v)}
+              >
+                {calendarExpanded ? '收起日历' : '展开日历'}
+              </button>
+            </div>
           </div>
           {calendarExpanded && (
-            <div className="nr-cal-grid">
-              {calendar.events.slice(0, 8).map((ev) => (
-                <div
-                  key={ev.id}
-                  className={`nr-cal-item ${ev.hitsUserHolding ? 'is-holding-hit' : ''}`}
-                >
-                  <div className="nr-cal-top">
-                    <span className="nr-cal-countdown">{ev.countdownLabel}</span>
-                    <span className="nr-cal-country">{ev.country}</span>
-                    <span className="nr-cal-stars" title={`重要度 ${ev.importance} 星`}>
-                      {'★'.repeat(Math.min(4, Math.max(1, ev.importance)))}
-                    </span>
-                    {ev.hitsUserHolding && (
-                      <span className="nr-hold-badge">
-                        持仓：{ev.matchedHoldingNames.slice(0, 2).join('、')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="nr-cal-title">{ev.title}</div>
-                  {(ev.forecast || ev.previous) && (
-                    <div className="nr-cal-nums tabular-nums">
-                      {ev.previous && <span>前值 {ev.previous}{ev.unit}</span>}
-                      {ev.forecast && <span>预期 {ev.forecast}{ev.unit}</span>}
-                      {ev.actual && <span className="is-actual">公布 {ev.actual}{ev.unit}</span>}
+            calendar.events.length > 0 ? (
+              <>
+                <div className="nr-cal-grid">
+                  {(calendarShowAll ? calendar.events : calendar.events.slice(0, 8)).map((ev) => (
+                    <div
+                      key={ev.id}
+                      className={`nr-cal-item ${ev.hitsUserHolding ? 'is-holding-hit' : ''}`}
+                    >
+                      <div className="nr-cal-top">
+                        <span className="nr-cal-countdown">{ev.countdownLabel}</span>
+                        <span className="nr-cal-country">{ev.country}</span>
+                        <span className="nr-cal-stars" title={`重要度 ${ev.importance} 星`}>
+                          {'★'.repeat(Math.min(4, Math.max(1, ev.importance)))}
+                        </span>
+                        {ev.hitsUserHolding && (
+                          <span className="nr-hold-badge">
+                            持仓：{ev.matchedHoldingNames.slice(0, 2).join('、')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="nr-cal-title">{ev.title}</div>
+                      {(ev.forecast || ev.previous) && (
+                        <div className="nr-cal-nums tabular-nums">
+                          {ev.previous && <span>前值 {ev.previous}{ev.unit}</span>}
+                          {ev.forecast && <span>预期 {ev.forecast}{ev.unit}</span>}
+                        </div>
+                      )}
+                      {ev.affectedCodes.length > 0 && (
+                        <div className="nr-cal-etfs">
+                          {ev.affectedCodes.slice(0, 3).map((code, i) => (
+                            <button
+                              key={code}
+                              type="button"
+                              className="nr-cal-etf-btn"
+                              onClick={() => focusSingleTarget(code)}
+                              title={`点击聚焦 ${ev.affectedNames[i] || code} 相关新闻`}
+                            >
+                              {ev.affectedNames[i] || code}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )}
-                  {ev.affectedCodes.length > 0 && (
-                    <div className="nr-cal-etfs">
-                      {ev.affectedCodes.slice(0, 3).map((code, i) => (
-                        <button
-                          key={code}
-                          type="button"
-                          className="nr-cal-etf-btn"
-                          onClick={() => focusSingleTarget(code)}
-                          title={`点击聚焦 ${ev.affectedNames[i] || code} 相关新闻`}
-                        >
-                          {ev.affectedNames[i] || code}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  ))}
                 </div>
-              ))}
-            </div>
+                {calendar.events.length > 8 && (
+                  <div className="nr-cal-foot">
+                    <button
+                      type="button"
+                      className="nr-link-btn"
+                      onClick={() => setCalendarShowAll((v) => !v)}
+                    >
+                      {calendarShowAll
+                        ? '收起至前 8 项未来日程'
+                        : `展开全部 ${calendar.events.length} 项未来日程`}
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="nr-cal-empty-inline">
+                <span>未来 7 天暂未监测到新的待发生重磅日程，可点击右上角「已发生重大事件」查看近期事件结果与 ETF 利好/利空复盘。</span>
+              </div>
+            )
           )}
         </section>
       )}
@@ -923,6 +984,100 @@ export default function NewsRadarPage() {
                 })}
               </div>
             </div>
+          )}
+        </section>
+      )}
+
+      {/* 近 30 天 L1/L2 重磅新闻 T+1 / T+3 事后兑现统计看板（ADR-031） */}
+      {trackStats && (
+        <section className="nr-card nr-track-stats-card" aria-label="近30天重磅新闻事后兑现统计">
+          <div className="nr-section-head">
+            <h2 className="nr-section-title">
+              <span className="nr-zone-tag is-time">事后复盘</span>
+              <span>近 {trackStats.days} 天重磅消息 T+1 / T+3 历史兑现统计</span>
+              <span className="nr-count-badge tabular-nums">已验证 {trackStats.totalSettledCount} 条</span>
+            </h2>
+            <button
+              type="button"
+              className="nr-btn nr-btn-xs"
+              onClick={() => setTrackStatsOpen((v) => !v)}
+            >
+              {trackStatsOpen ? '收起统计' : '展开详情'}
+            </button>
+          </div>
+          {trackStatsOpen && (
+            <>
+              {trackStats.totalSettledCount > 0 ? (
+                <>
+                  <div className="nr-track-stats-grid tabular-nums">
+                    <div className="nr-track-kpi">
+                      <span>利好消息 T+1 同向收红占比</span>
+                      <strong className="nr-track-val is-up">
+                        {trackStats.bullishT1RealizedPct != null ? `${trackStats.bullishT1RealizedPct.toFixed(1)}%` : '--'}
+                      </strong>
+                      <span>
+                        样本 {trackStats.bullishCount} 条 · 均值{' '}
+                        {trackStats.bullishAvgT1Pct != null ? fmtSignedPct(trackStats.bullishAvgT1Pct) : '--'}
+                      </span>
+                    </div>
+                    <div className="nr-track-kpi">
+                      <span>利好消息 T+3 同向收红占比</span>
+                      <strong className="nr-track-val is-up">
+                        {trackStats.bullishT3RealizedPct != null ? `${trackStats.bullishT3RealizedPct.toFixed(1)}%` : '--'}
+                      </strong>
+                      <span>
+                        T+3 均值{' '}
+                        {trackStats.bullishAvgT3Pct != null ? fmtSignedPct(trackStats.bullishAvgT3Pct) : '--'}
+                      </span>
+                    </div>
+                    <div className="nr-track-kpi">
+                      <span>利空消息 T+1 同向承压占比</span>
+                      <strong className="nr-track-val is-down">
+                        {trackStats.bearishT1RealizedPct != null ? `${trackStats.bearishT1RealizedPct.toFixed(1)}%` : '--'}
+                      </strong>
+                      <span>
+                        样本 {trackStats.bearishCount} 条 · 均值{' '}
+                        {trackStats.bearishAvgT1Pct != null ? fmtSignedPct(trackStats.bearishAvgT1Pct) : '--'}
+                      </span>
+                    </div>
+                    <div className="nr-track-kpi">
+                      <span>高频兑现样本标的数</span>
+                      <strong>{trackStats.topTargets.length} 只</strong>
+                      <span>纯历史客观回溯，不构成预测</span>
+                    </div>
+                  </div>
+                  {trackStats.topTargets.length > 0 && (
+                    <div className="nr-track-targets-row">
+                      <span className="nr-sub-label">按标的看历史 T+1 / T+3 均幅：</span>
+                      {trackStats.topTargets.map((tg) => (
+                        <button
+                          key={tg.code}
+                          type="button"
+                          className="nr-track-target-chip tabular-nums"
+                          onClick={() => focusSingleTarget(tg.code)}
+                          title={`点击聚焦 ${tg.name}（${tg.code}）相关资讯`}
+                        >
+                          <span>{tg.name}</span>
+                          <span>({tg.sampleCount}条)</span>
+                          {tg.avgT1Pct != null && (
+                            <span className={`nr-track-val ${tg.avgT1Pct >= 0 ? 'is-up' : 'is-down'}`}>
+                              T+1 {fmtSignedPct(tg.avgT1Pct)}
+                            </span>
+                          )}
+                          {tg.avgT3Pct != null && (
+                            <span className={`nr-track-val ${tg.avgT3Pct >= 0 ? 'is-up' : 'is-down'}`}>
+                              T+3 {fmtSignedPct(tg.avgT3Pct)}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="nr-section-sub">{trackStats.note}</p>
+              )}
+            </>
           )}
         </section>
       )}
@@ -1274,6 +1429,14 @@ export default function NewsRadarPage() {
       )}
 
       <footer className="nr-disclaimer">{feed?.disclaimer}</footer>
+
+      {/* 事前预警事后监督：已发生重大事件结果与利好/利空 ETF 复盘弹窗 */}
+      <OccurredCalendarModal
+        open={occurredModalOpen}
+        onClose={() => setOccurredModalOpen(false)}
+        onFocusTarget={focusSingleTarget}
+        onSupervisionUpdated={loadCalendar}
+      />
 
       {/* 新闻详情与逐标的影响拆解弹窗 */}
       {activeDetail && (

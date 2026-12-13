@@ -174,4 +174,28 @@ public final class PortfolioAnalyticsDTO {
             List<WhatIfGroupShift> groupShifts,
             List<String> summaryNotes
     ) {}
+
+    /** 个人实盘每周五复盘周报视图（ADR-031）。 */
+    public record WeeklyReviewView(
+            String weekLabel,
+            String fromDate,
+            String toDate,
+            int snapshotDays,
+            BigDecimal weekReturnPct,
+            BigDecimal csi300WeekReturnPct,
+            BigDecimal excessReturnPct,
+            BigDecimal maxDrawdownPct,
+            BigDecimal latestTotalAssets,
+            BigDecimal totalPnl,
+            BigDecimal totalPnlPct,
+            int healthScore,
+            List<PnlContributionItem> topWinners,
+            List<PnlContributionItem> topLosers,
+            List<TradeLogItem> weekTrades,
+            List<String> upcomingMacroAlerts,
+            String summaryMarkdown,
+            boolean aiGenerated,
+            String generatedAt,
+            String disclaimer
+    ) {}
 }

@@ -40,6 +40,12 @@ interface WarehouseHealth {
   latestEtfPriceDate: string | null
   syncJobsByStatus: Record<string, number>
   sourceCooldowns: SourceCooldownItem[]
+  newsStoredCount?: number
+  newsLastCrawledAt?: string | null
+  aiRefineUsedToday?: number
+  aiRefineDailyLimit?: number
+  paperStrategiesEnabled?: number
+  paperLastSignalDate?: string | null
 }
 
 export default function Admin() {
@@ -193,6 +199,18 @@ export default function Admin() {
                 <div className="admin-wh-metric">
                   <span>同步队列（待跑 / 失败 / 已完）</span>
                   <strong>{whHealth.syncJobsByStatus?.PENDING ?? 0} / {whHealth.syncJobsByStatus?.FAILED ?? 0} / {whHealth.syncJobsByStatus?.DONE ?? 0}</strong>
+                </div>
+                <div className="admin-wh-metric">
+                  <span>实时资讯库 / 最近抓取</span>
+                  <strong>{whHealth.newsStoredCount ?? 0} 条 · {whHealth.newsLastCrawledAt ? whHealth.newsLastCrawledAt.slice(11, 16) : '待抓取'}</strong>
+                </div>
+                <div className="admin-wh-metric">
+                  <span>DeepSeek 今日 L1 精标配额</span>
+                  <strong>{whHealth.aiRefineUsedToday ?? 0} / {whHealth.aiRefineDailyLimit ?? 40}</strong>
+                </div>
+                <div className="admin-wh-metric">
+                  <span>模拟盘开启策略 / 最近信号日</span>
+                  <strong>{whHealth.paperStrategiesEnabled ?? 0} 个 · {whHealth.paperLastSignalDate || '尚未核算'}</strong>
                 </div>
               </div>
               {whHealth.sourceCooldowns.length > 0 && (

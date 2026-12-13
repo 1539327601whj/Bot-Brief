@@ -403,3 +403,42 @@
   3. **低估精选一键 DeepSeek 前 8 只横向排雷对比**：新增 `ScreenerAiCompareService` 与 `POST /api/stock-screener/ai-compare`，零外呼融合多期财报质量指标（3年 CAGR、OCF/净利、商誉/应收占比、估值分位）与本地 `market_news_item` 近 7 日多源新闻，在 `/stock-pick` 一键输出结构化横向对比矩阵 + DeepSeek 深度排雷报告（Demo/异常自动降级纯规则版，全量零违规词）。
 - 取舍：模拟盘核算复用只读沙箱通道，不向 `quant_backtest_run` 写入每日噪音行；新闻事后验证严守本地同源前复权日线，不触发额外外部行情请求。
 - 回退：通过 `strategy.paper-trading.scheduler-enabled=false` 与 `news.radar.track-backfill-enabled=false` 可独立关闭新增定时任务。
+
+## ADR-030 投研与持仓系统第一波精准修复与性能优化（TWR 净值、盘中自刷、精标与推送防重、包瘦身、运维加固）
+
+- 日期：2026-12-13
+- 状态：已采纳
+- 背景：系统十大升级上线后开展全栈代码巡检，识别出 7 处直接影响真实资金核算精度、运行成本与页面性能的隐性缺陷：简单总资产比值净值受银证转账干扰；持仓页盘中无自动刷新；AI 精标跳过条目反复重试扣额与突发推送重启失忆；任意 A 股定向深挖未写入 `stock_codes` 且事后回填未覆盖纯个股；`PortfolioPage` 全量引入 ECharts 致单包 493 KB 且饼图不随主题同步；15+ 定时任务共用 4 线程在 15:20–15:35 易排队；容器与后台缺运行态可观测指标。
+- 决策：
+  1. **份额法时间加权净值（TWR）**：`PortfolioAnalyticsService.buildNavCurve` 改为基于当日真实市场盈亏与有效风险本金（`totalAssets - dayPnl`）逐日复利累乘，彻底隔离银证转账与新增资金对收益率与回撤的污染。
+  2. **交易时段 60s 自动静默刷新 + 前端包瘦身**：`PortfolioPage.tsx` 接入 A 股交易时段 + 可见性感知的 60s 自动刷新；将 `AllocationDonut` 替换为按需 `<EChart>` 同步深浅主题；在 `vite.config.ts` 配置 `vendor-react / vendor-echarts / vendor-antd / vendor-markdown` 稳定拆包。
+  3. **精标三态防循环 + DB 持久化配额与推送防重**：`market_news_item.ai_refined` 扩展三态（`0=待标 / 1=成功 / 2=已跳过`）并按库内当日计数防重启清零；`NewsRadarBreakingAlertService` 接入 `PushLogService.claimScheduled` CAS 持久化防重并进入通知记录审计。
+  4. **任意 A 股定向深挖与纯个股 T+N 回填**：`NewsRadarCrawlerClient.fetchTargetedEastMoney` 将目标 6 位代码注入 `stockCodeHints`；`NewsRadarTrackBackfillService` 在无主 ETF 时回退使用 `stock_codes` 首位查本地前复权个股日线。
+  5. **调度扩容与运维可观测**：`PushDispatchConfig.taskScheduler` 扩至 8 线程；`docker-compose.yml` 补齐 `backend` / `frontend` 健康检查及 `ALLOWED_ORIGINS` / `PORTFOLIO_VISION_API_KEY` 透传；`WarehouseHealthService` 与 `Admin.tsx` 补齐资讯库、AI 精标配额与模拟盘运行态展示。
+- 回退：所有修复均向后兼容既有表结构与接口，无新增 DDL。
+
+## ADR-031 全链路体验跃迁（首页投研驾驶舱、每周五实盘周报、新闻兑现统计、全站 Ctrl+K 与模拟盘实盘偏差对照）
+
+- 日期：2026-12-13
+- 状态：已采纳
+- 背景：用户每日最核心的投研信号分散在持仓、实时资讯、财经日历与策略模拟盘四个页面；已有每日快照与事后 T+N 数据但缺乏周度总结和胜率聚合统计；功能增至 16+ 页面后跨页查标的成本升高；模拟盘给出目标仓位后缺乏与真实持仓占比的直接偏差对照。
+- 决策：
+  1. **首页今日投研总控驾驶舱**：新增 `InvestmentCockpitStrip.tsx` 嵌入 `/` 顶部，并行非阻塞聚合实盘今日盈亏与健康分、命中持仓的重磅资讯、未来 7 天财经日历与策略模拟盘信号。
+  2. **个人实盘每周五复盘周报**：新增 `PortfolioWeeklyReviewService`（`GET /api/portfolio/weekly-review`、`POST /api/portfolio/weekly-review/push` 及周五 16:00 经法定节假日门禁与 `PushLogService` CAS 防重的自动推送），汇总本周 TWR 收益 vs 沪深 300、盈亏贡献 Top3、本周同花顺 diff 流水与下周重磅日程，并在 `/portfolio` 复盘中心新增「周度复盘周报」Tab。
+  3. **近 30 天重磅新闻 T+1 / T+3 历史兑现统计看板**：在 `NewsRadarTrackBackfillService` 新增 `computeTrackStats`（`GET /api/news-radar/track-stats`），在 `/news-radar` 展示利好/利空同向历史兑现占比、均值与高频标的均幅（零外呼、纯历史客观统计）。
+  4. **全站 `Ctrl+K` / `⌘K` 快捷投研指令框**：新增 `CommandPalette.tsx` 挂载于 `App.tsx` 全局布局及顶栏按钮，支持键盘检索 5,000+ 本地股票/ETF 与全部工作台页面并一键直达「六维体检」或「实时资讯」。
+  5. **策略模拟盘目标仓位 vs 实盘占比偏差对照**：在 `StrategyLabPage.tsx` 模拟盘卡片内自动比对策略目标权重与用户当前实盘 ETF 占比，直观标出「低配 / 超配 / 基本对齐」并可一键跳转实盘沙盘推演。
+- 回退：全部为增量只读聚合与独立组件，周五周报推送受既有 `portfolio.monitor.enabled` 开关控制。
+
+## ADR-032 事前预警财经日历闭环监督与已发生重大事件复盘（事件结果、股市利好/利空与逐只 ETF 拆解）
+
+- 日期：2026-12-13
+- 状态：已采纳
+- 背景：实时资讯页（`/news-radar`）顶部「事前预警 · 未来 7 天重磅财经日历」此前仅作瞬时内存拉取并保留过去 2 小时内日程，既未严格做到「仅展示未来要发生的大事件」，也缺少对已到期重大事件的事后监督闭环——用户无法一键回看曾预警过的重大事件究竟出了什么结果、对股票整体是利好还是利空、以及具体对哪些 ETF 利好/利空。
+- 决策：
+  1. **财经日历监督归档表与启动幂等补建**：新增 `V23__macro_calendar_monitor.sql`（同步 `init.sql`）并扩展 `NewsRadarSchemaRepair` / `NewsRadarSchemaRepairRunner`，启动自动幂等补建 `macro_calendar_event`（45 天滚动留存），跟踪日程从 `UPCOMING`（事前预警）→ `PENDING_RESULT`（已过时待出结果）→ `SETTLED`（已获结果并研判）的完整生命周期。
+  2. **事前预警严格“仅未来”**：升级 `MacroCalendarService.upcomingEvents`，严格过滤掉 `eventTime <= now` 或 `actual` 已公布的日程，仅展示未来尚未发生的重磅大事件；同步修正中国编码 `CH` 映射并扩充科技/军工/新能源/消费行业日程 ETF 覆盖，同时在响应中返回近 14 天已发生事件监督统计。
+  3. **三层零幻觉事后监督与纯函数+AI 双层研判**：新增 `MacroCalendarRepository`、`MacroCalendarRuleEngine` 与 `MacroCalendarMonitorService`（每 15 分钟自动巡检 + `GET /api/news-radar/calendar/occurred` + `POST /api/news-radar/calendar/monitor`）。对已到期事件依次核验官方公布值（`actual`/`forecast`/`previous`）→ 本地三源 7×24 快讯库（`[T-6h, T+48h]` 强实体匹配）→ 华尔街见闻报道检索（严格限定 `[T-6h, T+72h]`，复用 `wscn-7x24` 冷却桶不重试）；纯函数规则引擎按宏观传导方向与跨资产规则输出客观结果、股市整体方向（利好股市 / 利空股市 / 多空交织 / 中性影响）及逐只拆分的 `bullishEtfs` / `bearishEtfs` 清单；若未捕获官方公布值或落地报道，诚实标注 `PENDING_RESULT`（持续监督中），严禁凭事前前瞻臆测；支持按日配额（30 项/日）由 DeepSeek 结合事实精标并经违规词拦截校验。
+  4. **前端红框入口与已发生重大事件复盘弹窗**：在 `/news-radar` 事前预警头部右侧「收起日历」旁新增带实时计数的「已发生重大事件」按钮与「事后监督中」状态徽章；新增 `OccurredCalendarModal.tsx`（100% 复用 `index.css` 语义 Token），支持按时间窗口（近 7/14/30 天）、股市多空方向与「仅看命中我持仓」筛选，逐条直观呈现事件公布结果与预期差、对股市利好/利空结论、双栏分组的「▲ 利好 ETF / ▼ 利空 ETF」具体标的及传导理由（支持一键聚焦新闻与跳转 `/code-lookup` 体检）和关联佐证快讯。
+- 取舍：为防止外部接口触发限流，事后核验优先零外呼匹配本地三源快讯库，仅对缺失结果的重要事件限额温和查询华尔街见闻文章接口（单轮最多 6 项、180ms 间隔、失败不重试）；Demo 账户可只读查看复盘但禁止手动触发核查与消耗 AI 配额。
+- 回退：通过既有 `news.radar.scheduler-enabled=false` 可关闭定时监督任务，新表与新接口独立解耦，不影响既有资讯抓取与盘前财经日程前瞻。

@@ -31,14 +31,15 @@ public class PushDispatchConfig {
     @Bean
     public ThreadPoolTaskScheduler taskScheduler() {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(4);
+        // 全系统含盘后研判、模拟盘沙箱、新闻 T+N 回填、预取、3 分钟快讯爬虫等 15+ 定时任务，扩至 8 线程防止 15:20–15:35 高峰互相阻塞
+        scheduler.setPoolSize(8);
         scheduler.setThreadNamePrefix("sched-");
         scheduler.setRemoveOnCancelPolicy(true);
         scheduler.setWaitForTasksToCompleteOnShutdown(true);
         scheduler.setAwaitTerminationSeconds(15);
         scheduler.setErrorHandler(t -> log.error("定时任务执行异常", t));
         scheduler.initialize();
-        log.info("推送调度线程池已初始化 poolSize={}", 4);
+        log.info("推送调度线程池已初始化 poolSize={}", 8);
         return scheduler;
     }
 }

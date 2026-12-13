@@ -4,12 +4,15 @@ import com.ai.daily.dto.Result;
 import com.ai.daily.newsradar.NewsRadarDTO.AiRefineResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryRequest;
 import com.ai.daily.newsradar.NewsRadarDTO.AiSummaryResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.CalendarMonitorResultResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.CatalogResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.CrawlResultResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.MacroCalendarResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.NewsRadarFeedResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.OccurredCalendarResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.TargetCatalogItem;
 import com.ai.daily.newsradar.NewsRadarDTO.TrackBackfillResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.TrackStatsResponse;
 import com.ai.daily.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -101,6 +104,36 @@ public class NewsRadarController {
         }
     }
 
+    @GetMapping("/calendar/occurred")
+    public Result<OccurredCalendarResponse> occurredCalendar(
+            @RequestParam(name = "days", defaultValue = "14") int days,
+            @RequestParam(name = "polarity", defaultValue = "ALL") String polarity,
+            @RequestParam(name = "onlyHoldings", defaultValue = "false") boolean onlyHoldings) {
+        try {
+            boolean demo = SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
+            Long userId = demo ? null : SecurityUtils.requireUserId();
+            return Result.ok(newsRadarService.occurredCalendar(userId, demo, days, polarity, onlyHoldings));
+        } catch (RuntimeException e) {
+            log.error("加载已发生重大财经事件复盘失败", e);
+            return Result.error(500, "加载已发生重大事件失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/calendar/monitor")
+    public Result<CalendarMonitorResultResponse> monitorCalendar(
+            @RequestParam(name = "days", defaultValue = "14") int days,
+            @RequestParam(name = "aiRefine", defaultValue = "true") boolean aiRefine) {
+        if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
+            return Result.error(403, "公开 Demo 账户为只读演示，登录正式账户后可手动触发重大事件监督核查。");
+        }
+        try {
+            return Result.ok(newsRadarService.monitorCalendarNow(days, aiRefine));
+        } catch (RuntimeException e) {
+            log.error("手动触发财经日历事后监督失败", e);
+            return Result.error(500, "重大事件监督核查失败：" + e.getMessage());
+        }
+    }
+
     @PostMapping("/ai-refine")
     public Result<AiRefineResponse> aiRefine(
             @RequestParam(name = "batch", defaultValue = "6") int batch) {
@@ -152,6 +185,17 @@ public class NewsRadarController {
         } catch (RuntimeException e) {
             log.error("手动回填新闻 T+1/T+3 涨跌幅失败", e);
             return Result.error(500, "事后验证回填失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/track-stats")
+    public Result<TrackStatsResponse> trackStats(
+            @RequestParam(name = "days", defaultValue = "30") int days) {
+        try {
+            return Result.ok(trackBackfillService.computeTrackStats(days));
+        } catch (RuntimeException e) {
+            log.warn("加载新闻事后兑现统计失败: {}", e.getMessage());
+            return Result.error(500, "加载事后兑现统计失败：" + e.getMessage());
         }
     }
 

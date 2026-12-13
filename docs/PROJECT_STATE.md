@@ -1,12 +1,23 @@
 # 项目状态
 
-> 最后更新：2026-12-12
+> 最后更新：2026-12-13
 
 ## 当前阶段
 
-已完成股票与 ETF 投研全链路十大优化升级（三批落地：ADR-027 / ADR-028 / ADR-029），涵盖多源实时资讯跨模块统一、L1 DeepSeek 异步精标、中国 A 股法定节假日门禁、持仓 L1 突发直推与未来 7 天重磅财经日历、实盘每日净值曲线对比沪深 300 与盈亏归因、同花顺同步自动 diff 交易流水与单标的条件预警、调仓沙盘推演、策略回测二期每日模拟盘自动跟踪与实盘持仓一键导入、任意 A 股实时资讯检索与 L1/L2 新闻 T+1/T+3 事后涨跌幅自动回填验证，以及低估精选一键 DeepSeek 前 8 只横向排雷对比。
+已完成「事前预警」财经日历闭环监督与已发生重大事件复盘功能（ADR-032），以及全站 12 项精修加固与体验跃迁升级（ADR-030 / ADR-031）。
 
 ## 已完成
+
+- 2026-12-13：完成「事前预警」重磅财经日历事后监督与已发生重大事件复盘功能（ADR-032）：
+  - **监督归档表与启动幂等补建**：新增 `V23__macro_calendar_monitor.sql`（同步 `init.sql`）并扩展 `NewsRadarSchemaRepair` / `NewsRadarSchemaRepairRunner`，自动补建 `macro_calendar_event` 表记录日程从 `UPCOMING` → `PENDING_RESULT` → `SETTLED` 的完整监督状态。
+  - **事前预警严格仅展示未来大事件 + 后端自动监督引擎**：升级 `MacroCalendarService` 使「未来 7 天重磅财经日历」严格剔除已到期或已公布日程并透出已发生监督计数；新增 `MacroCalendarRepository`、`MacroCalendarRuleEngine` 与 `MacroCalendarMonitorService`，每 15 分钟自动巡检并开放 `GET /api/news-radar/calendar/occurred` 与 `POST /api/news-radar/calendar/monitor`（Demo 只读拦截），融合官方实际值 vs 预期/前值、本地三源 7×24 快讯匹配、华尔街见闻时间窗报道核验及 DeepSeek 精标（带违规词拦截与纯规则兜底），客观产出事件结果、对股市整体利好/利空方向及拆分的利好/利空 ETF 列表。
+  - **前端红框入口与已发生重大事件复盘弹窗**：更新 `frontend/src/api/newsRadar.ts`、`NewsRadarPage.tsx`、`NewsRadarPage.css` 并新增 `OccurredCalendarModal.tsx`（0 硬编码色值、0 违规禁止词），在事前预警头部「收起日历」左侧新增带数量角标的「已发生重大事件」按钮与「事后监督中」状态指示；弹窗支持时间范围、股市多空方向与持仓筛选、一键监督核查，清晰展示事件公布结果、对股市利好/利空判定以及双栏「利好 ETF / 利空 ETF」具体标的与传导理由。
+  - **验证**：新增 `MacroCalendarMonitorTest` 并扩展 `NewsRadarSchemaRepairTest`，CSS 硬编码色值与投研合规禁止词扫描全绿。
+
+- 2026-12-13：完成全站 12 项精修加固与体验跃迁升级（ADR-030 / ADR-031）：
+  - **第一波精准修复与性能优化（ADR-030）**：`PortfolioAnalyticsService.buildNavCurve` 升级为份额法时间加权净值（TWR，免疫银证转账与提现干扰）；`PortfolioPage.tsx` 新增 A 股交易时段 60s 自动静默刷新并将饼图迁至按需 `<EChart>`（消除全量 ECharts 引入并支持深浅主题同步），`vite.config.ts` 配置 `manualChunks` 稳定拆包；`NewsRadarAiRefiner` 改为 `ai_refined` 三态（`0/1/2`）与数据库持久化配额防重复扣额，`NewsRadarBreakingAlertService` 接入 `PushLogService.claimScheduled` CAS 持久化防重；`NewsRadarCrawlerClient` 补齐定向深挖 `stockCodeHints`，`NewsRadarTrackBackfillService` 支持纯 A 股个股前复权 T+1/T+3 回填；`PushDispatchConfig` 定时调度池扩至 8 线程，`docker-compose.yml` 补齐 `backend`/`frontend` 健康检查与环境变量透传，`WarehouseHealthService` 与 `Admin.tsx` 补齐资讯库/AI 精标配额/模拟盘运行态监控。
+  - **第二波体验跃迁功能（ADR-031）**：新增 `InvestmentCockpitStrip.tsx` 升级首页 `/` 为「今日投研总控驾驶舱」；新增 `PortfolioWeeklyReviewService`（周五 16:00 自动推送 + `/portfolio`「周度复盘周报」Tab）；新增 `GET /api/news-radar/track-stats` 与 `/news-radar` 近 30 天重磅新闻 T+1/T+3 事后兑现统计看板；新增全站 `Ctrl+K` / `⌘K` 快捷投研指令框 `CommandPalette.tsx`；在 `/strategy-lab` 模拟盘卡片内接入「策略目标权重 vs 我的实盘占比偏差对照」。
+  - **验证**：新增 `PortfolioWeeklyReviewServiceTest` 并扩展 `PortfolioAnalyticsServiceTest`（TWR 转账免疫测试）与 `NewsRadarTrackBackfillServiceTest`（纯个股回填与胜率聚合测试）；前后端测试、生产构建、CSS 硬编码色值扫描与合规禁止词扫描全绿。
 
 - 2026-12-12：完成股票与 ETF 投研全链路十大优化升级（三批落地：ADR-027 / ADR-028 / ADR-029）：
   - **第一批（ADR-027 · 信息孤岛打通与全天候预警）**：新增 `V21__news_radar_ai_and_calendar.sql`（同步 `init.sql`）与启动自动补列；`ChinaTradingCalendar` 接入 2025–2027 中国 A 股法定节假日门禁；`PortfolioBriefingService`、`ChatMarketFactsRetriever` 与 `/code-lookup` `LivePulseStrip` 全面接入三源持久化库 `market_news_item`（支持跳转 `/news-radar?target=CODE`）；新增 `NewsRadarAiRefiner`（每日 40 条 L1/标红 DeepSeek 语义精标）、`NewsRadarBreakingAlertService`（持仓 L1 突发高门槛即时直推）与 `MacroCalendarService`（未来 7 天重磅财经日历 + 盘前 48h 预警）。

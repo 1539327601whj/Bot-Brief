@@ -2,7 +2,10 @@ package com.ai.daily.newsradar;
 
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.newsradar.NewsRadarDTO.TrackBackfillResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.TrackStatsResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.TrackTargetStat;
 import com.ai.daily.newsradar.NewsRadarRepository.StoredNewsRow;
+import com.ai.daily.newsradar.NewsRadarRuleEngine.TargetSpec;
 import com.ai.daily.screener.ChinaTradingCalendar;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
 import com.ai.daily.service.EtfPriceHistoryService;
@@ -89,17 +92,17 @@ public class NewsRadarTrackBackfillService {
             return new TrackBackfillResponse(0, 0, "近期 L1/L2 重磅资讯均已完成 T+1/T+3 事后验证，暂无待回填记录。");
         }
 
-        // 按主关联 ETF 分组，避免重复查库
-        Map<String, List<StoredNewsRow>> byEtf = new LinkedHashMap<>();
+        // 按主关联标的分组（优先主 ETF，若为纯个股新闻则回退首位 A 股代码），避免重复查库
+        Map<String, List<StoredNewsRow>> byCode = new LinkedHashMap<>();
         for (StoredNewsRow row : unsettled) {
-            String etf = row.news().leadEtfCode();
-            if (etf == null || etf.isBlank()) continue;
-            byEtf.computeIfAbsent(etf.trim(), k -> new ArrayList<>()).add(row);
+            String code = resolveTrackTargetCode(row);
+            if (code == null) continue;
+            byCode.computeIfAbsent(code, k -> new ArrayList<>()).add(row);
         }
 
         int updated = 0;
         LocalDate barFrom = fromDate.minusDays(15);
-        for (Map.Entry<String, List<StoredNewsRow>> entry : byEtf.entrySet()) {
+        for (Map.Entry<String, List<StoredNewsRow>> entry : byCode.entrySet()) {
             String code = entry.getKey();
             List<ClosePoint> bars = loadLocalCloseSeries(code, barFrom, today);
             if (bars.size() < 2) continue;
@@ -120,6 +123,114 @@ public class NewsRadarTrackBackfillService {
                         unsettled.size(), updated)
                 : String.format("已扫描 %d 条近期 L1/L2 新闻，等待后续交易日收盘数据补齐后自动结算。", unsettled.size());
         return new TrackBackfillResponse(unsettled.size(), updated, msg);
+    }
+
+    /** 汇总近 N 天已完成事后验证的 L1/L2 重磅新闻客观兑现统计（零外呼纯读库）。 */
+    public TrackStatsResponse computeTrackStats(int days) {
+        int safeDays = Math.max(7, Math.min(90, days));
+        LocalDate fromDate = LocalDate.now(SHANGHAI).minusDays(safeDays);
+        List<StoredNewsRow> settled = newsRadarRepository.querySettledForStats(fromDate, 600);
+        return aggregateTrackStats(safeDays, settled);
+    }
+
+    static TrackStatsResponse aggregateTrackStats(int days, List<StoredNewsRow> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return new TrackStatsResponse(
+                    days, 0, 0, null, null, null, null, 0, null, null, List.of(),
+                    "近 " + days + " 天暂无已完成 T+1/T+3 结算的重磅新闻样本（收盘后系统将自动回填，或点击「回填 T+N 兑现度」立即结算）。");
+        }
+        int bullTotal = 0, bullT1Cnt = 0, bullT1Hit = 0, bullT3Cnt = 0, bullT3Hit = 0;
+        double bullT1Sum = 0.0, bullT3Sum = 0.0;
+        int bearTotal = 0, bearT1Cnt = 0, bearT1Hit = 0;
+        double bearT1Sum = 0.0;
+
+        Map<String, List<StoredNewsRow>> byTarget = new LinkedHashMap<>();
+        for (StoredNewsRow r : rows) {
+            if (r == null || r.news() == null) continue;
+            BigDecimal t1 = r.news().t1ReturnPct();
+            BigDecimal t3 = r.news().t3ReturnPct();
+            String pol = r.news().polarity();
+            if (NewsRadarDTO.POLARITY_BULLISH.equals(pol)) {
+                bullTotal++;
+                if (t1 != null) {
+                    bullT1Cnt++;
+                    bullT1Sum += t1.doubleValue();
+                    if (t1.signum() > 0) bullT1Hit++;
+                }
+                if (t3 != null) {
+                    bullT3Cnt++;
+                    bullT3Sum += t3.doubleValue();
+                    if (t3.signum() > 0) bullT3Hit++;
+                }
+            } else if (NewsRadarDTO.POLARITY_BEARISH.equals(pol)) {
+                bearTotal++;
+                if (t1 != null) {
+                    bearT1Cnt++;
+                    bearT1Sum += t1.doubleValue();
+                    if (t1.signum() < 0) bearT1Hit++;
+                }
+            }
+            String code = resolveTrackTargetCode(r);
+            if (code != null) {
+                byTarget.computeIfAbsent(code, k -> new ArrayList<>()).add(r);
+            }
+        }
+
+        List<TrackTargetStat> targetStats = new ArrayList<>();
+        for (Map.Entry<String, List<StoredNewsRow>> e : byTarget.entrySet()) {
+            String code = e.getKey();
+            List<StoredNewsRow> list = e.getValue();
+            int t1c = 0, t1Pos = 0, t3c = 0, t3Pos = 0;
+            double t1s = 0.0, t3s = 0.0;
+            for (StoredNewsRow r : list) {
+                if (r.news().t1ReturnPct() != null) {
+                    t1c++;
+                    double v = r.news().t1ReturnPct().doubleValue();
+                    t1s += v;
+                    if (v > 0) t1Pos++;
+                }
+                if (r.news().t3ReturnPct() != null) {
+                    t3c++;
+                    double v = r.news().t3ReturnPct().doubleValue();
+                    t3s += v;
+                    if (v > 0) t3Pos++;
+                }
+            }
+            TargetSpec spec = NewsRadarRuleEngine.findTarget(code);
+            String name = spec != null ? spec.name() : code;
+            targetStats.add(new TrackTargetStat(
+                    code, name, list.size(),
+                    t1c > 0 ? round1(t1Pos * 100.0 / t1c) : null,
+                    t1c > 0 ? round2(t1s / t1c) : null,
+                    t3c > 0 ? round1(t3Pos * 100.0 / t3c) : null,
+                    t3c > 0 ? round2(t3s / t3c) : null
+            ));
+        }
+        targetStats.sort(Comparator.comparingInt(TrackTargetStat::sampleCount).reversed());
+        List<TrackTargetStat> topTargets = targetStats.stream().limit(6).toList();
+
+        return new TrackStatsResponse(
+                days,
+                rows.size(),
+                bullTotal,
+                bullT1Cnt > 0 ? round1(bullT1Hit * 100.0 / bullT1Cnt) : null,
+                bullT1Cnt > 0 ? round2(bullT1Sum / bullT1Cnt) : null,
+                bullT3Cnt > 0 ? round1(bullT3Hit * 100.0 / bullT3Cnt) : null,
+                bullT3Cnt > 0 ? round2(bullT3Sum / bullT3Cnt) : null,
+                bearTotal,
+                bearT1Cnt > 0 ? round1(bearT1Hit * 100.0 / bearT1Cnt) : null,
+                bearT1Cnt > 0 ? round2(bearT1Sum / bearT1Cnt) : null,
+                topTargets,
+                "基于近 " + days + " 天已结算的 " + rows.size() + " 条 L1/L2 重磅消息历史统计（同向兑现占比仅反映历史规律，不代表未来走势）。"
+        );
+    }
+
+    private static Double round1(double v) {
+        return BigDecimal.valueOf(v).setScale(1, RoundingMode.HALF_UP).doubleValue();
+    }
+
+    private static Double round2(double v) {
+        return BigDecimal.valueOf(v).setScale(2, RoundingMode.HALF_UP).doubleValue();
     }
 
     /**
@@ -181,11 +292,34 @@ public class NewsRadarTrackBackfillService {
                 .divide(baseClose, 2, RoundingMode.HALF_UP);
     }
 
+    static String resolveTrackTargetCode(StoredNewsRow row) {
+        if (row == null || row.news() == null) return null;
+        String lead = row.news().leadEtfCode();
+        if (lead != null && lead.trim().matches("\\d{6}")) {
+            return lead.trim();
+        }
+        if (row.news().stockCodes() != null) {
+            for (String sc : row.news().stockCodes()) {
+                if (sc != null && sc.trim().matches("\\d{6}")) {
+                    return sc.trim();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isEtfCode(String code) {
+        return code != null && (code.startsWith("51") || code.startsWith("56") || code.startsWith("58") || code.startsWith("159"));
+    }
+
     private List<ClosePoint> loadLocalCloseSeries(String code, LocalDate from, LocalDate to) {
-        // 1. 优先读取本地数仓 md_price_daily（同源前复权）
+        // 1. 优先读取本地数仓 md_price_daily（同源前复权，自动区分 ETF 与 A 股个股）
         if (warehouseRepository != null) {
             try {
-                InstrumentCode inst = InstrumentCode.etf(code, InstrumentCode.guessMarket(code));
+                String market = InstrumentCode.guessMarket(code);
+                InstrumentCode inst = isEtfCode(code)
+                        ? InstrumentCode.etf(code, market)
+                        : InstrumentCode.stock(code, market);
                 List<WarehouseRows.PriceBar> bars = warehouseRepository.pricesBetween(
                         inst.key(), EtfPriceHistoryService.QFQ, from, to);
                 if (bars != null && bars.size() >= 2) {
@@ -200,8 +334,8 @@ public class NewsRadarTrackBackfillService {
             }
         }
 
-        // 2. 回退读取 etf_price_history（经同源选择器防混源）
-        if (etfPriceHistoryService != null) {
+        // 2. ETF 回退读取 etf_price_history（经同源选择器防混源）
+        if (isEtfCode(code) && etfPriceHistoryService != null) {
             try {
                 List<EtfPriceHistory> rows = etfPriceHistoryService.latest(code, 60, EtfPriceHistoryService.QFQ);
                 if (rows != null && !rows.isEmpty()) {

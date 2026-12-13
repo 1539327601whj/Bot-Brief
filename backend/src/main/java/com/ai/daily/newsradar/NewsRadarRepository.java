@@ -286,12 +286,30 @@ public class NewsRadarRepository {
                 id);
     }
 
-    /** 查出需要回填 T+1 / T+3 事后真实涨跌幅的历史 L1/L2 新闻。 */
+    /** 标记该条重磅新闻已尝试过 DeepSeek 精标（未采纳/跳过，ai_refined=2），防止下轮定时爬虫死循环重复扣额。 */
+    public void markAiRefineAttempted(Long id) {
+        jdbcTemplate.update(
+                "UPDATE market_news_item SET ai_refined = 2, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND ai_refined = 0",
+                id);
+    }
+
+    /** 统计今日已消耗的 DeepSeek 精标条数（持久化口径，容器重启不重置）。 */
+    public int countAiRefinedOnDate(LocalDate date) {
+        if (date == null) return 0;
+        Integer cnt = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM market_news_item WHERE ai_refined IN (1, 2) AND DATE(updated_at) = ?",
+                Integer.class,
+                Date.valueOf(date));
+        return cnt == null ? 0 : cnt;
+    }
+
+    /** 查出需要回填 T+1 / T+3 事后真实涨跌幅的历史 L1/L2 新闻（兼容主 ETF 与任意 A 股个股）。 */
     public List<StoredNewsRow> findUnsettledForTrackBackfill(LocalDate fromDate, LocalDate maxPublishDate, int limit) {
         int lim = Math.max(1, Math.min(200, limit));
         return jdbcTemplate.query(
                 "SELECT " + SELECT_COLS + "FROM market_news_item "
-                        + "WHERE lead_etf_code IS NOT NULL AND lead_etf_code <> '' "
+                        + "WHERE ((lead_etf_code IS NOT NULL AND lead_etf_code <> '') "
+                        + "   OR (stock_codes IS NOT NULL AND stock_codes <> '')) "
                         + "  AND tier IN ('L1','L2') "
                         + "  AND publish_date >= ? AND publish_date <= ? "
                         + "  AND (t1_return_pct IS NULL OR t3_return_pct IS NULL) "
@@ -299,6 +317,19 @@ public class NewsRadarRepository {
                 (rs, i) -> mapRow(rs),
                 Date.valueOf(fromDate),
                 Date.valueOf(maxPublishDate),
+                lim);
+    }
+
+    /** 查出近 N 天已完成 T+1 或 T+3 事后涨跌幅回填的 L1/L2 新闻（供兑现胜率统计看板聚合）。 */
+    public List<StoredNewsRow> querySettledForStats(LocalDate fromDate, int limit) {
+        int lim = Math.max(20, Math.min(1000, limit));
+        return jdbcTemplate.query(
+                "SELECT " + SELECT_COLS + "FROM market_news_item "
+                        + "WHERE publish_date >= ? AND tier IN ('L1','L2') "
+                        + "  AND (t1_return_pct IS NOT NULL OR t3_return_pct IS NOT NULL) "
+                        + "ORDER BY published_at DESC LIMIT ?",
+                (rs, i) -> mapRow(rs),
+                Date.valueOf(fromDate),
                 lim);
     }
 

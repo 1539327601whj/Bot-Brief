@@ -811,6 +811,48 @@
   cursor: not-allowed;
 }
 
+.sl-paper-diff-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--border-strong);
+  background: rgba(var(--surface-2-rgb), 0.55);
+  font-size: 11.5px;
+}
+
+.sl-paper-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.sl-paper-diff-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-gh-secondary);
+}
+
+.sl-paper-diff-gap.is-under {
+  color: var(--teal);
+  font-weight: 700;
+}
+
+.sl-paper-diff-gap.is-over {
+  color: var(--warning);
+  font-weight: 700;
+}
+
+.sl-paper-diff-gap.is-aligned {
+  color: var(--text-muted);
+}
+
 @media (max-width: 1180px) {
   .sl-workbench {
     grid-template-columns: 1fr;

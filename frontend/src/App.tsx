@@ -6,6 +6,7 @@ import { ThemeProvider, useTheme } from './context/ThemeContext'
 import { ProtectedRoute, AdminRoute } from './components/ProtectedRoute'
 import ErrorBoundary from './components/ErrorBoundary'
 import BrandLogo from './components/BrandLogo'
+import CommandPalette from './components/CommandPalette'
 import UserMenu from './components/UserMenu'
 import ViewScrollRestoration from './components/ViewScrollRestoration'
 import {
@@ -361,11 +362,13 @@ function Header({
   collapsed,
   onToggleNav,
   onToggleCollapse,
+  onOpenCmd,
 }: {
   navOpen: boolean
   collapsed: boolean
   onToggleNav: () => void
   onToggleCollapse: () => void
+  onOpenCmd: () => void
 }) {
   const location = useLocation()
   const navigate = useNavigate()
@@ -428,6 +431,14 @@ function Header({
 
       <div className="header-right">
         <div className="header-quick-actions">
+          <button
+            type="button"
+            className="header-quick-pill"
+            onClick={onOpenCmd}
+            title="打开全站快捷投研指令框（Ctrl+K / ⌘K）"
+          >
+            <span>⌘K 快捷检索</span>
+          </button>
           {canSeePublicDigest && !location.pathname.startsWith('/code-lookup') && (
             <Link to="/code-lookup" className="header-quick-pill">
               <IconCodeLookup size={14} />
@@ -465,6 +476,7 @@ function Header({
 function MainLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation()
   const [navOpen, setNavOpen] = useState(false)
+  const [cmdOpen, setCmdOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(() => safeGetItem(SIDEBAR_STORAGE_KEY) === '1')
   const closeNav = useCallback(() => setNavOpen(false), [])
 
@@ -474,6 +486,18 @@ function MainLayout({ children }: { children: React.ReactNode }) {
       safeSetItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
       return next
     })
+  }, [])
+
+  // 全局 Ctrl+K / Cmd+K 呼出快捷投研指令框
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCmdOpen(v => !v)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
   // 换页后自动收起移动端抽屉，避免遮住新页面。
@@ -502,10 +526,12 @@ function MainLayout({ children }: { children: React.ReactNode }) {
             collapsed={collapsed}
             onToggleNav={() => setNavOpen(v => !v)}
             onToggleCollapse={toggleCollapse}
+            onOpenCmd={() => setCmdOpen(true)}
           />
           <main className="main-content">{children}</main>
         </div>
       </div>
+      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
     </ProtectedRoute>
   )
 }

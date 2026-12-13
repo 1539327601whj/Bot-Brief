@@ -32,6 +32,7 @@ import { getReportEditionInfo, reportIsOnDate, reportSlotStamp } from '../utils/
 import { coversWeekday, weekdayRangeLabel, weekdaysOf } from '../utils/weekdays'
 import { useAuth } from '../context/AuthContext'
 import DemoNotice from '../components/DemoNotice'
+import InvestmentCockpitStrip from '../components/InvestmentCockpitStrip'
 import { demoPushLogs, demoSubscription, demoTodayStatus } from '../demo/fixtures'
 import GenerationMissList from '../components/GenerationMissList'
 import {
@@ -1077,6 +1078,8 @@ export default function Dashboard() {
           </div>
         </div>
       </div>
+
+      <InvestmentCockpitStrip isAdmin={isAdmin} isDemo={isDemo} />
 
       <QuickLaunchBar canSeePublicDigest={canSeePublicDigest} />
 

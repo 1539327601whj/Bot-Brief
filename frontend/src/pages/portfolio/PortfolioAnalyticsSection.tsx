@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import ReactMarkdown from 'react-markdown'
 import EChart, { type ChartColors } from '../../components/EChart'
 import { useTheme } from '../../context/ThemeContext'
 import {
   createPortfolioAlert,
   deletePortfolioAlert,
   fetchPortfolioAnalytics,
+  fetchPortfolioWeeklyReview,
+  pushPortfolioWeeklyReview,
   simulatePortfolioWhatIf,
   togglePortfolioAlert,
   type HoldingView,
   type PortfolioAnalyticsView,
+  type WeeklyReviewView,
   type WhatIfAdjustment,
   type WhatIfComparisonView,
 } from '../../api/portfolio'
@@ -22,7 +26,7 @@ interface Props {
   onError: (msg: string) => void
 }
 
-type TabKey = 'nav' | 'trades' | 'alerts' | 'whatif'
+type TabKey = 'nav' | 'trades' | 'alerts' | 'whatif' | 'weekly'
 
 const CONDITION_OPTIONS = [
   { key: 'PRICE_BELOW', label: '现价跌破（元）' },
@@ -70,6 +74,50 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
   const [newEtfAmount, setNewEtfAmount] = useState<string>('')
   const [simResult, setSimResult] = useState<WhatIfComparisonView | null>(null)
   const [simulating, setSimulating] = useState(false)
+
+  // 周度复盘报告（ADR-031）
+  const [weeklyData, setWeeklyData] = useState<WeeklyReviewView | null>(null)
+  const [weeklyLoading, setWeeklyLoading] = useState(false)
+  const [weeklyPushing, setWeeklyPushing] = useState(false)
+
+  const loadWeeklyReview = useCallback(
+    async (useAi = false) => {
+      setWeeklyLoading(true)
+      onError('')
+      try {
+        const res = await fetchPortfolioWeeklyReview(useAi)
+        setWeeklyData(res)
+        if (useAi) {
+          onNotify(res.aiGenerated ? 'DeepSeek 已生成本周深度实盘复盘周报' : '已生成本周规则版实盘复盘周报')
+        }
+      } catch (err) {
+        onError(err instanceof Error ? err.message : '加载实盘周报失败')
+      } finally {
+        setWeeklyLoading(false)
+      }
+    },
+    [onError, onNotify],
+  )
+
+  useEffect(() => {
+    if (tab === 'weekly' && !weeklyData && !weeklyLoading) {
+      void loadWeeklyReview(false)
+    }
+  }, [tab, weeklyData, weeklyLoading, loadWeeklyReview])
+
+  async function handlePushWeekly() {
+    setWeeklyPushing(true)
+    onError('')
+    try {
+      const res = await pushPortfolioWeeklyReview()
+      const totalCh = (res.sentChannels ?? 0) + (res.failedChannels ?? 0)
+      onNotify(`实盘复盘周报已推送（成功 ${res.sentChannels}/${totalCh} 个渠道）`)
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '推送实盘周报失败')
+    } finally {
+      setWeeklyPushing(false)
+    }
+  }
 
   const loadAnalytics = useCallback(async () => {
     setLoading(true)
@@ -241,6 +289,9 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
           </button>
           <button type="button" className={`pf-tab-btn ${tab === 'whatif' ? 'active' : ''}`} onClick={() => setTab('whatif')}>
             调仓沙盘推演
+          </button>
+          <button type="button" className={`pf-tab-btn ${tab === 'weekly' ? 'active' : ''}`} onClick={() => setTab('weekly')}>
+            周度复盘周报
           </button>
         </div>
       </div>
@@ -608,6 +659,81 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                 ))}
               </ul>
             </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 5: 每周五实盘复盘周报 */}
+      {tab === 'weekly' && (
+        <div className="pf-an-pane">
+          <div className="pf-card-head">
+            <div>
+              <h4 className="pf-sub-heading" style={{ margin: 0 }}>
+                {weeklyData?.weekLabel || '本周实盘复盘周报'}
+                {weeklyData?.aiGenerated && <span className="pf-tag pf-tag-low" style={{ marginLeft: 8 }}>✦ DeepSeek 精炼</span>}
+              </h4>
+              <span className="pf-kpi-sub">
+                每个交易日周五 16:00 自动归档并推送至已绑定的推送渠道（含 TWR 防转账真实收益、调仓复盘与下周财经日程预警）
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="pf-btn pf-btn-sm pf-btn-accent"
+                disabled={weeklyLoading || readOnly}
+                onClick={() => void loadWeeklyReview(true)}
+              >
+                {weeklyLoading ? '生成中…' : '✦ DeepSeek 深度润色周报'}
+              </button>
+              <button
+                type="button"
+                className="pf-btn pf-btn-sm pf-btn-primary"
+                disabled={weeklyPushing || readOnly}
+                onClick={() => void handlePushWeekly()}
+              >
+                {weeklyPushing ? '推送中…' : '立即推送本周周报'}
+              </button>
+            </div>
+          </div>
+
+          {weeklyLoading && !weeklyData ? (
+            <div className="pf-empty">正在汇总本周 TWR 净值、盈亏贡献、调仓流水与下周重磅日程…</div>
+          ) : weeklyData ? (
+            <>
+              <div className="pf-an-kpi-row">
+                <div className="pf-an-mini-kpi">
+                  <span>本周真实收益 (TWR)</span>
+                  <strong className={`tabular-nums ${(weeklyData.weekReturnPct ?? 0) >= 0 ? 'pf-up' : 'pf-down'}`}>
+                    {signedPct(weeklyData.weekReturnPct)}
+                  </strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>同期沪深300</span>
+                  <strong className="tabular-nums">{signedPct(weeklyData.csi300WeekReturnPct)}</strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>本周超额收益</span>
+                  <strong className={`tabular-nums ${(weeklyData.excessReturnPct ?? 0) >= 0 ? 'pf-up' : 'pf-down'}`}>
+                    {signedPct(weeklyData.excessReturnPct)}
+                  </strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>本周调仓笔数</span>
+                  <strong className="tabular-nums">{weeklyData.weekTrades.length} 笔</strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>当前健康分</span>
+                  <strong className="tabular-nums">{weeklyData.healthScore} / 100</strong>
+                </div>
+              </div>
+
+              <div className="pf-ai-box">
+                <ReactMarkdown>{weeklyData.summaryMarkdown}</ReactMarkdown>
+              </div>
+              <p className="pf-kpi-sub">{weeklyData.disclaimer}</p>
+            </>
+          ) : (
+            <div className="pf-empty">暂无周报数据，点击上方按钮即可生成本周复盘周报。</div>
           )}
         </div>
       )}
