@@ -26,7 +26,17 @@ import PortfolioBriefingSection from './PortfolioBriefingSection'
 import PortfolioAnalyticsSection from './PortfolioAnalyticsSection'
 import TonghuashunImportModal from './TonghuashunImportModal'
 import AddPositionCalcModal from './AddPositionCalcModal'
+import TaskStatusBanner from '../../components/TaskStatusBanner'
+import {
+  runBackgroundTask,
+  useBackgroundTask,
+  useRouteBackgroundTasks,
+} from '../../utils/backgroundTasks'
 import './PortfolioPage.css'
+
+const PORTFOLIO_BACKFILL_TASK = 'portfolio:backfill'
+const PORTFOLIO_RECLASSIFY_TASK = 'portfolio:reclassify'
+const PORTFOLIO_AI_DIAG_TASK = 'portfolio:ai-diagnosis'
 
 function money(v: number | null | undefined) {
   if (v == null || !Number.isFinite(v)) return '--'
@@ -144,6 +154,11 @@ function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
 
 export default function PortfolioPage() {
   const { user } = useAuth()
+  const portfolioTasks = useRouteBackgroundTasks('/portfolio')
+  const backfillTask = useBackgroundTask<{ overview: PortfolioOverviewView; details: string[]; summary: string }>(PORTFOLIO_BACKFILL_TASK)
+  const reclassifyTask = useBackgroundTask<{ overview: PortfolioOverviewView; details: string[]; summary: string }>(PORTFOLIO_RECLASSIFY_TASK)
+  const aiDiagTask = useBackgroundTask<PortfolioAiDiagnosisResponse>(PORTFOLIO_AI_DIAG_TASK)
+
   const [overview, setOverview] = useState<PortfolioOverviewView | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -160,12 +175,35 @@ export default function PortfolioPage() {
   const [pushPreview, setPushPreview] = useState<string | null>(null)
   const [channels, setChannels] = useState<UserPushChannelOption[]>([])
   const [showLogs, setShowLogs] = useState(false)
-  const [backfilling, setBackfilling] = useState(false)
-  const [reclassifying, setReclassifying] = useState(false)
   const [actionDetails, setActionDetails] = useState<string[]>([])
-  const [aiLoading, setAiLoading] = useState(false)
-  const [aiReport, setAiReport] = useState<PortfolioAiDiagnosisResponse | null>(null)
+  const [aiReport, setAiReport] = useState<PortfolioAiDiagnosisResponse | null>(
+    () => (aiDiagTask?.status === 'success' ? (aiDiagTask.data ?? null) : null),
+  )
   const [showCorrMatrix, setShowCorrMatrix] = useState(false)
+
+  const backfilling = backfillTask?.status === 'running'
+  const reclassifying = reclassifyTask?.status === 'running'
+  const aiLoading = aiDiagTask?.status === 'running'
+
+  useEffect(() => {
+    if (aiDiagTask?.status === 'success' && aiDiagTask.data) {
+      setAiReport(aiDiagTask.data)
+    }
+  }, [aiDiagTask?.status, aiDiagTask?.runId, aiDiagTask?.data])
+
+  useEffect(() => {
+    if (backfillTask?.status === 'success' && backfillTask.data) {
+      setOverview(backfillTask.data.overview)
+      setActionDetails(backfillTask.data.details)
+    }
+  }, [backfillTask?.status, backfillTask?.runId, backfillTask?.data])
+
+  useEffect(() => {
+    if (reclassifyTask?.status === 'success' && reclassifyTask.data) {
+      setOverview(reclassifyTask.data.overview)
+      setActionDetails(reclassifyTask.data.details)
+    }
+  }, [reclassifyTask?.status, reclassifyTask?.runId, reclassifyTask?.data])
 
   // 手动添加/编辑表单状态
   const [formCode, setFormCode] = useState('')
@@ -426,19 +464,26 @@ export default function PortfolioPage() {
     setError('')
     setMessage('')
     setActionDetails([])
-    setBackfilling(true)
     try {
-      const res = await backfillPortfolioHistory()
-      setOverview(res.overview)
-      setActionDetails(res.details)
-      setMessage(
-        `历史数据核查完成：共 ${res.totalChecked} 只持仓，本次新补齐 ${res.backfilledCount} 只，原本已齐全 ${res.alreadyReadyCount} 只` +
-          (res.skippedOrFailedCount > 0 ? `，未补齐 ${res.skippedOrFailedCount} 只` : ''),
-      )
+      const packed = await runBackgroundTask<{ overview: PortfolioOverviewView; details: string[]; summary: string }>({
+        key: PORTFOLIO_BACKFILL_TASK,
+        title: '我的持仓 · 补齐历史行情与估值',
+        route: '/portfolio',
+        detail: '批量核查并补齐持仓标的前复权日线与估值历史',
+        executor: async () => {
+          const res = await backfillPortfolioHistory()
+          const summary =
+            `历史数据核查完成：共 ${res.totalChecked} 只持仓，本次新补齐 ${res.backfilledCount} 只，原本已齐全 ${res.alreadyReadyCount} 只` +
+            (res.skippedOrFailedCount > 0 ? `，未补齐 ${res.skippedOrFailedCount} 只` : '')
+          return { overview: res.overview, details: res.details, summary }
+        },
+        summarize: data => data.summary,
+      })
+      setOverview(packed.overview)
+      setActionDetails(packed.details)
+      setMessage(packed.summary)
     } catch (err) {
       setError(err instanceof Error ? err.message : '补齐持仓历史数据失败')
-    } finally {
-      setBackfilling(false)
     }
   }
 
@@ -446,33 +491,44 @@ export default function PortfolioPage() {
     setError('')
     setMessage('')
     setActionDetails([])
-    setReclassifying(true)
     try {
-      const res = await reclassifyPortfolioHoldings()
-      setOverview(res.overview)
-      setActionDetails(res.details)
-      setMessage(
-        res.updatedCount > 0
-          ? `已按最新细分行业规则校准 ${res.updatedCount} 只持仓的资产分类`
-          : '当前所有持仓均已匹配最新行业分类，无需调整',
-      )
+      const packed = await runBackgroundTask<{ overview: PortfolioOverviewView; details: string[]; summary: string }>({
+        key: PORTFOLIO_RECLASSIFY_TASK,
+        title: '我的持仓 · 智能校准资产分类',
+        route: '/portfolio',
+        detail: '按最新细分行业与指数规则重新校准持仓分类',
+        executor: async () => {
+          const res = await reclassifyPortfolioHoldings()
+          const summary =
+            res.updatedCount > 0
+              ? `已按最新细分行业规则校准 ${res.updatedCount} 只持仓的资产分类`
+              : '当前所有持仓均已匹配最新行业分类，无需调整'
+          return { overview: res.overview, details: res.details, summary }
+        },
+        summarize: data => data.summary,
+      })
+      setOverview(packed.overview)
+      setActionDetails(packed.details)
+      setMessage(packed.summary)
     } catch (err) {
       setError(err instanceof Error ? err.message : '智能校准分类失败')
-    } finally {
-      setReclassifying(false)
     }
   }
 
   async function handleAiDiagnosis() {
     setError('')
-    setAiLoading(true)
     try {
-      const res = await runPortfolioAiDiagnosis()
+      const res = await runBackgroundTask<PortfolioAiDiagnosisResponse>({
+        key: PORTFOLIO_AI_DIAG_TASK,
+        title: '我的持仓 · 组合 AI 深度诊断',
+        route: '/portfolio',
+        detail: '正在计算相关性矩阵并调用 DeepSeek 生成组合诊断报告',
+        executor: () => runPortfolioAiDiagnosis(),
+        summarize: data => `${data.aiGenerated ? 'DeepSeek 深度版' : '规则量化版'}组合体检报告已生成`,
+      })
       setAiReport(res)
     } catch (err) {
       setError(err instanceof Error ? err.message : '执行组合深度诊断失败')
-    } finally {
-      setAiLoading(false)
     }
   }
 
@@ -596,6 +652,8 @@ export default function PortfolioPage() {
           </button>
         </div>
       </section>
+
+      <TaskStatusBanner tasks={portfolioTasks} showSuccess={true} showError={false} />
 
       {legacyLocalHoldings.length > 0 && (
         <div className="pf-banner pf-banner-info">

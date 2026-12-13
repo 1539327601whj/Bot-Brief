@@ -4,9 +4,19 @@
 
 ## 当前阶段
 
-已完成投研全链路 9 项闭环增强与实盘护城河升级（ADR-034）、实时资讯高信噪比提纯与五源智能节流升级（ADR-033）、「事前预警」财经日历闭环监督与已发生重大事件复盘功能（ADR-032），以及全站 12 项精修加固与体验跃迁升级（ADR-030 / ADR-031）。
+已完成全站耗时任务后台化与跨页无感保活中心（ADR-035）、投研全链路 9 项闭环增强与实盘护城河升级（ADR-034）、实时资讯高信噪比提纯与五源智能节流升级（ADR-033）、「事前预警」财经日历闭环监督与已发生重大事件复盘功能（ADR-032），以及全站 12 项精修加固与体验跃迁升级（ADR-030 / ADR-031）。
 
 ## 已完成
+
+- 2026-12-13：完成全站耗时任务后台化与跨页无感保活中心（ADR-035）：
+  - **全局后台任务底座**：新增 `frontend/src/utils/backgroundTasks.ts`（`useSyncExternalStore` 全局任务表 + 在途 Promise 防重复点击去重 + 用户作用域页面状态缓存 `pageStateCaches` + 账号切换/登出自动隔离清空）。
+  - **全站统一状态感知**：新增 `BackgroundTaskDock.tsx`、`BackgroundTaskDock.css`（0 硬编码色值）与 `TaskStatusBanner.tsx` 并接入 `App.tsx`，提供顶栏全局任务胶囊与下拉任务中心、侧边栏导航项「运行中 / 已完成 / 异常」动态角标、跨页完成右下角浮层直达提醒以及各页面内实时运行/完成状态横幅。
+  - **全站 8 大页面 20+ 耗时功能接入**：完整覆盖「低估精选」（实时筛选/换一批/AI 横向排雷对比 + 条件与结果跨页保留）、「我的持仓」（三时段新闻政策研判/AI 组合深度诊断/AI 复盘周报/补齐历史/校准分类/同步巨潮公告）、「实时资讯」（多源实时爬取/定向深挖/AI 聚焦总结/AI 语义精标/T+N 涨跌幅回填）、「策略回测」（沙箱回测/AI 生成改码/模拟盘核算 + 编辑草稿跨页保留）、「市场观察」（实时抓取刷新/归档今日日报）、「代码查询」（深度加载/`syncPending` 后台轮询保活/AI 综合简报）、「AI 对话」（问答生成与会话消息跨页保留）以及「内容增长」（爆款拆解/选题/改稿）与「店铺分析」（AI 经营日报）。
+
+- 2026-12-13：修复低估精选（`/stock-pick`）「开始筛选」冷启动/限流时易超时并笼统报「筛选请求失败，请稍后重试」的稳定性缺陷：
+  - **后端日线并发熔断早停与耗时预算保护**：`StockScreenerService.fetchKlines` 为东财日线批量抓取新增「首次限流立即熔断早停 + 连续 4 次失败早停 + 20s 预算上限」，避免短名单 50–60 只个股全部排队超时并加深 IP 封禁；`fetchStockKlinesFromTencent` 新增遇限流早停与 25s 预算上限；`EtfResearch.backfillMissingStockData` 为同步按需补齐多期财报与 PE 历史增加 15s 墙钟时间预算；`ScreenerPrefetchPolicy` 新增日期感知 `canReadFromDb(readEnabled, today, now)`，周末与法定节假日全天复用本地收盘预取库，避免休市日 09:30–15:00 误打实时全市场快照。
+  - **前端超时对齐与精准报错**：`StockPick.tsx` 将 `POST /stock-screener/scan` 请求超时由默认 60s 放宽至 120s（与 `frontend/nginx.conf` 对齐），并在异常分支明确区分请求超时、502/504 网关超时/服务重启、401 失效与断网提示。
+  - **验证**：扩展 `ScreenerPrefetchPolicyTest`、`StockScreenerServicePrefetchReadTest` 与 `StockScreenerServiceTest`，相关后端单测与前端 `tsc` / `vite build` 全绿。
 
 - 2026-12-13：完成投研全链路 9 项闭环增强与实盘护城河升级（ADR-034）：
   - **V24 增量表与免打扰基座**：新增 `V24__invest_closed_loop_upgrade.sql`（同步 `init.sql`）与 `InvestClosedLoopSchemaRepair` / `InvestClosedLoopSchemaRepairRunner`，自动幂等补建 `user_watchlist_item`、`market_cninfo_announcement`、`quant_paper_nav_daily`、`user_news_keyword_watch` 四张表及 `user_portfolio_account` 夜间免打扰列。

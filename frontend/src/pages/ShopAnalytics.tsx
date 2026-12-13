@@ -24,6 +24,8 @@ import {
 } from '../api/shopAnalytics'
 import { useAuth } from '../context/AuthContext'
 import DemoNotice from '../components/DemoNotice'
+import TaskStatusBanner from '../components/TaskStatusBanner'
+import { runBackgroundTask, useBackgroundTask } from '../utils/backgroundTasks'
 import { demoShopReportPage, demoShopStores, getDemoShopOverview } from '../demo/fixtures'
 import './ShopAnalytics.css'
 
@@ -230,13 +232,23 @@ function ReportHistory({ storeId, latest, onLatestChange, isDemo }: { storeId: n
 export default function ShopAnalytics() {
   const { user } = useAuth()
   const isDemo = user?.accountType === 'DEMO'
+  const aiReportTask = useBackgroundTask<ShopAiReport>('shop-analytics:ai-report')
   const [stores, setStores] = useState<ShopStore[]>([])
   const [storeId, setStoreId] = useState<number | undefined>()
   const [range, setRange] = useState(7)
   const [overview, setOverview] = useState<ShopOverview | null>(null)
-  const [selectedReport, setSelectedReport] = useState<ShopAiReport | null>(null)
+  const [selectedReport, setSelectedReport] = useState<ShopAiReport | null>(
+    () => (aiReportTask?.status === 'success' ? (aiReportTask.data ?? null) : null),
+  )
   const [loading, setLoading] = useState(true)
-  const [acting, setActing] = useState(false)
+  const [actingState, setActing] = useState(false)
+  const acting = actingState || aiReportTask?.status === 'running'
+
+  useEffect(() => {
+    if (!isDemo && aiReportTask?.status === 'success' && aiReportTask.data) {
+      setSelectedReport(aiReportTask.data)
+    }
+  }, [isDemo, aiReportTask?.status, aiReportTask?.runId, aiReportTask?.data])
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [showImport, setShowImport] = useState(false)
   const [showCreate, setShowCreate] = useState(false)
@@ -309,13 +321,24 @@ export default function ShopAnalytics() {
   }
   const handleAiReport = async () => {
     if (isDemo) return
-    setActing(true); setNotice(null)
+    setNotice(null)
     try {
-      const res = await generateShopAiReport(storeId)
-      if (res?.code !== 200) throw new Error(res?.message || '生成经营日报失败')
-      setSelectedReport(res.data); await loadOverview(storeId, range)
+      const report = await runBackgroundTask<ShopAiReport>({
+        key: 'shop-analytics:ai-report',
+        title: `店铺分析 · AI 经营日报（${currentStoreName}）`,
+        route: '/shop-analytics',
+        detail: '正在结合近阶段销售趋势、热滞销与补货数据生成经营日报',
+        executor: async () => {
+          const res = await generateShopAiReport(storeId)
+          if (res?.code === 200 && res.data) return res.data
+          throw new Error(res?.message || '生成经营日报失败')
+        },
+        summarize: () => `「${currentStoreName}」AI 经营日报已生成`,
+      })
+      setSelectedReport(report)
+      await loadOverview(storeId, range)
       setNotice({ type: 'success', text: '经营日报已生成' })
-    } catch (e) { setNotice({ type: 'error', text: errorText(e, '生成经营日报失败') }) } finally { setActing(false) }
+    } catch (e) { setNotice({ type: 'error', text: errorText(e, '生成经营日报失败') }) }
   }
   const handleImported = async () => {
     if (isDemo) return
@@ -349,7 +372,8 @@ export default function ShopAnalytics() {
   if (loading && !overview) return <div className="loading">加载中...</div>
   return <div className="shop-analytics-page">
     {isDemo && <DemoNotice />}
-    <div className="shop-hero"><div><h1>店铺分析</h1><p>导入真实经营数据，分析销售、商品、客户和库存；也可生成演示数据体验功能。</p><div className="shop-platform-tags">{platformOptions.filter(item => item.value !== 'manual').map(item => <span key={item.value}>{item.label}</span>)}</div></div><div className="shop-actions"><select value={storeId || ''} onChange={e => setStoreId(Number(e.target.value) || undefined)}>{stores.length === 0 ? <option value="">加载店铺中...</option> : stores.map(store => <option key={store.id} value={store.id}>{store.storeName} · {platformLabels[store.platform] || store.platform}</option>)}</select><select value={range} disabled={isDemo} onChange={e => setRange(Number(e.target.value))}><option value={7}>近 7 日</option><option value={30}>近 30 日</option></select><button className="shop-btn-secondary" disabled={isDemo} onClick={() => { if (!isDemo) setShowCreate(true) }}>添加店铺</button><button className="shop-btn-secondary" disabled={isDemo || acting || stores.length <= 1} onClick={handleDisableStore}>移除店铺</button><button disabled={isDemo || !storeId} onClick={() => { if (!isDemo) setShowImport(true) }}>导入真实数据</button><button className="shop-btn-secondary" disabled={isDemo || acting} onClick={handleDemoData}>生成演示数据</button><button disabled={isDemo || acting || !hasSalesData} onClick={handleAiReport}>生成经营日报</button></div></div>
+    <div className="shop-hero"><div><h1>店铺分析</h1><p>导入真实经营数据，分析销售、商品、客户和库存；也可生成演示数据体验功能。</p><div className="shop-platform-tags">{platformOptions.filter(item => item.value !== 'manual').map(item => <span key={item.value}>{item.label}</span>)}</div></div><div className="shop-actions"><select value={storeId || ''} onChange={e => setStoreId(Number(e.target.value) || undefined)}>{stores.length === 0 ? <option value="">加载店铺中...</option> : stores.map(store => <option key={store.id} value={store.id}>{store.storeName} · {platformLabels[store.platform] || store.platform}</option>)}</select><select value={range} disabled={isDemo} onChange={e => setRange(Number(e.target.value))}><option value={7}>近 7 日</option><option value={30}>近 30 日</option></select><button className="shop-btn-secondary" disabled={isDemo} onClick={() => { if (!isDemo) setShowCreate(true) }}>添加店铺</button><button className="shop-btn-secondary" disabled={isDemo || acting || stores.length <= 1} onClick={handleDisableStore}>移除店铺</button><button disabled={isDemo || !storeId} onClick={() => { if (!isDemo) setShowImport(true) }}>导入真实数据</button><button className="shop-btn-secondary" disabled={isDemo || acting} onClick={handleDemoData}>生成演示数据</button><button disabled={isDemo || acting || !hasSalesData} onClick={handleAiReport}>{aiReportTask?.status === 'running' ? '生成日报中...' : '生成经营日报'}</button></div></div>
+    <TaskStatusBanner tasks={[aiReportTask]} showSuccess={true} showError={false} />
     {notice && <div className={`shop-message ${notice.type}`}>{notice.text}{notice.type === 'error' && <button onClick={() => loadOverview(storeId, range)}>重试</button>}</div>}
     {!overview || !hasSalesData ? <EmptyAnalysis storeName={currentStoreName} platformLabel={currentPlatformLabel} multiStore={stores.length > 1} storeId={storeId} isDemo={!!isDemo} acting={acting} onImport={() => setShowImport(true)} onDemo={handleDemoData} /> : <><div className="shop-store-line">当前店铺：<strong>{currentStoreName}</strong><span>{platformLabels[selectedStore?.platform || 'manual']}</span><em>分析日期：{overview.analysisDate} · 近 {overview.requestedRange} 日 · {overview.effectiveDays} 个有效数据日</em></div>{!isToday && <div className="shop-data-date-warning">今天暂无经营汇总，当前展示最近数据日 {overview.analysisDate}，不会将历史数据冒充今日。</div>}<div className="shop-metrics-grid"><MetricCard label={`${metricPrefix}销售额`} value={money(overview.today.salesAmount)} hint={`较前一日 ${rate(overview.today.salesChangeRate)}`} tone="green" /><MetricCard label={`${metricPrefix}订单数`} value={`${overview.today.orderCount} 单`} hint={`较前一日 ${rate(overview.today.orderChangeRate)}`} tone="purple" /><MetricCard label="客单价" value={money(overview.today.averageOrderValue)} hint={`${overview.today.buyerCount} 位买家`} /><MetricCard label="复购用户" value={`${overview.today.repeatCustomerCount} 人`} hint={`高价值客户 ${overview.customers.highValueCustomerCount} 人`} /></div><div className="shop-grid-two"><ProductList title={`爆款商品 · 近 ${overview.requestedRange} 日`} items={overview.hotProducts} empty="暂无爆款商品" /><ProductList title={`滞销商品 · 近 ${overview.requestedRange} 日`} items={overview.slowProducts} empty="暂无明显滞销商品" slow /></div><div className="shop-grid-two"><CustomerProfile overview={overview} /><ActivitySuggestions items={overview.activitySuggestions} /></div><SalesTrend overview={overview} /><ReplenishmentTable items={overview.replenishmentSuggestions} /><div className="shop-panel shop-panel-wide shop-ai-report"><div className="shop-section-header"><h2>经营日报</h2><button disabled={isDemo || acting} onClick={handleAiReport}>重新生成</button></div><div className="shop-report-layout"><div className="shop-report-content">{selectedReport?.content ? <ReactMarkdown>{selectedReport.content}</ReactMarkdown> : <div className="shop-empty-small">暂无经营日报，点击生成后查看。</div>}</div>{storeId && <ReportHistory storeId={storeId} latest={selectedReport} onLatestChange={setSelectedReport} isDemo={isDemo} />}</div></div></>}
     {!isDemo && showImport && storeId && <CsvImportModal storeId={storeId} onClose={() => setShowImport(false)} onImported={handleImported} />}

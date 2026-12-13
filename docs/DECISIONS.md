@@ -466,3 +466,17 @@
   3. **宏观事件落地直推 + 盘中 5 分钟高频条件预警**：`MacroCalendarMonitorService` 改用 `MacroCalendarRepository.countAiAnalyzedOnDate` 持久化配额，并对新落地的高星（≥3 星）且命中持仓的事件直推结果速报；`PortfolioMonitorScheduler.runFrequentConditionAlertCheck` 在交易日竞价时段每 5 分钟轻量巡检条件预警，并扩展 `PortfolioAnalyticsService.evaluateAlertRows` 对未持仓云端自选标的补拉腾讯实时现价/溢价。
   4. **实盘利器与防雷护城河**：新增 `PortfolioLookthroughService`（`GET /api/portfolio/lookthrough`，零外呼穿透多只 ETF 前十大成分股识别重叠暴露）、`WatchlistService`（`/api/portfolio/watchlist` 上云同步 + 一键建到价提醒 + 联动 `/news-radar`「含云端自选」）、`AddPositionCalcModal.tsx`（持仓行一键补仓/摊低成本与回本测算）、`CninfoAnnouncementClient` / `CninfoAnnouncementService`（`GET /api/portfolio/announcements` + 工作日 18:10 低频定向拉取关注个股一手防雷公告，独立冷却桶 `cninfo-ann`）、`PaperNavRepository`（`GET /api/strategy-backtest/strategies/{id}/paper-nav` 样本外每日跟踪净值曲线）与 `NewsKeywordWatchRepository`（`/api/news-radar/keywords` 自定义主题监控词）。
 - 回退：全部新表与新接口采用独立增量设计与兼容构造器重载，不影响既有交易、回测与简报主链路；定时任务均受既有 `portfolio.monitor.enabled` / `news.radar.scheduler-enabled` / `strategy.paper-trading.scheduler-enabled` 总开关控制。
+
+## ADR-035 全站耗时任务后台化与跨页无感保活中心（切页不中断、实时状态回显与完成直达）
+
+- 日期：2026-12-13
+- 状态：已采纳
+- 背景：React Router 页面切换会卸载旧页面组件。此前「低估精选」筛选/AI 横向排雷、持仓三时段研判/AI 诊断/周报/补齐历史/巨潮公告、实时资讯爬取/AI 总结/精标/回填、策略沙箱回测/AI 生成/模拟盘核算、市场观察刷新/归档、代码查询深度加载/AI 简报、AI 对话以及内容增长/店铺分析 AI 生成均以组件局部 `useState` 管理请求状态，导致用户点击后切去其他页面再切回来时无法分辨任务是否仍在运行或已完成，且未落库的 AI 结果与聊天/策略草稿在组件卸载时丢失。
+- 决策：
+  1. **用户隔离的全局后台任务中心（`backgroundTasks.ts`）**：基于模块级单例与 `useSyncExternalStore` 托管在途 Promise、实时耗时、结果摘要、完整返回载荷与用户作用域页面状态缓存（`pageStateCaches`）；同 `key` 任务运行期间默认复用在途 Promise 防止重复点击触发行情源限流；监听登录态与 `SESSION_CLEARED_EVENT` 变更，切换账号或登出时立即清空所有缓存避免跨账号串数据。
+  2. **全站三处统一可视反馈（`BackgroundTaskDock.tsx` / `TaskStatusBanner.tsx` / `App.tsx`）**：
+     - 顶栏全局后台任务胶囊 + 下拉面板：随时显示运行中任务数/实时计时或未读完成数，一键跳回目标页面查看进度或结果；
+     - 侧边栏导航项状态角标：为存在运行中或未读完成任务的页面显示「运行中 / 已完成 / 异常」视觉标记（折叠态自动收敛为圆点）；
+     - 跨页完成右下角浮层通知 + 页面内统一进度横幅：在别的页面停留时任务跑完弹出「立即查看 →」，切回原页面后自动呈现实时进度或已就绪结果。
+  3. **覆盖全站 8 大业务页 20+ 耗时操作**：改造 `StockPick.tsx`、`useCodeLookup.ts` / `CodeLookupPage.tsx`（含 `syncPending` 后台轮询保活）、`MarketWatch.tsx`、`Chat.tsx`（含会话消息跨页保留）、`PortfolioPage.tsx` / `PortfolioBriefingSection.tsx` / `PortfolioAnalyticsSection.tsx`、`NewsRadarPage.tsx`、`StrategyLabPage.tsx`（含编辑器草稿与回测结果跨页保留）、`ContentGrowth.tsx` 与 `ShopAnalytics.tsx`；样式 100% 复用 `index.css` 语义 Token，深浅主题自适应且 0 硬编码色值。
+- 回退：纯前端无侵入架构，零后端接口与数据库变更；移除页面中对 `runBackgroundTask` 的包装即可恢复单页局部请求状态。

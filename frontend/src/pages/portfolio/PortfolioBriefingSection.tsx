@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import {
@@ -9,6 +9,9 @@ import {
   type BriefingSessionType,
 } from '../../api/portfolio'
 import { safeHttpUrl } from '../../utils/safeUrl'
+import { runBackgroundTask, useBackgroundTask } from '../../utils/backgroundTasks'
+
+const PORTFOLIO_BRIEFING_TASK = 'portfolio:briefing'
 
 interface Props {
   hasHoldings: boolean
@@ -42,13 +45,27 @@ function defaultClientSession(): BriefingSessionType {
 }
 
 export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNotify, onError }: Props) {
-  const [session, setSession] = useState<BriefingSessionType>(() => defaultClientSession())
-  const [selectedDate, setSelectedDate] = useState<string>('')
-  const [report, setReport] = useState<BriefingReportView | null>(null)
+  const briefingTask = useBackgroundTask<BriefingReportView>(PORTFOLIO_BRIEFING_TASK)
+  const [session, setSession] = useState<BriefingSessionType>(() => {
+    if (briefingTask?.status === 'success' && briefingTask.data?.sessionType) {
+      return briefingTask.data.sessionType
+    }
+    return defaultClientSession()
+  })
+  const [selectedDate, setSelectedDate] = useState<string>(() => {
+    if (briefingTask?.status === 'success' && briefingTask.data?.tradeDate) {
+      return briefingTask.data.tradeDate
+    }
+    return ''
+  })
+  const [report, setReport] = useState<BriefingReportView | null>(
+    () => (briefingTask?.status === 'success' ? (briefingTask.data ?? null) : null),
+  )
   const [loading, setLoading] = useState(false)
-  const [generating, setGenerating] = useState(false)
   const [pushing, setPushing] = useState(false)
   const [showAllEvents, setShowAllEvents] = useState(false)
+  const generating = briefingTask?.status === 'running'
+  const lastAppliedRunId = useRef<number>(briefingTask?.status === 'success' ? briefingTask.runId : 0)
 
   const loadSlot = useCallback(async (sess?: BriefingSessionType, date?: string) => {
     setLoading(true)
@@ -65,8 +82,18 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
   }, [])
 
   useEffect(() => {
-    loadSlot()
+    if (lastAppliedRunId.current > 0) return
+    void loadSlot()
   }, [loadSlot])
+
+  useEffect(() => {
+    if (briefingTask?.status === 'success' && briefingTask.data && briefingTask.runId !== lastAppliedRunId.current) {
+      lastAppliedRunId.current = briefingTask.runId
+      setReport(briefingTask.data)
+      if (briefingTask.data.sessionType) setSession(briefingTask.data.sessionType)
+      if (briefingTask.data.tradeDate) setSelectedDate(briefingTask.data.tradeDate)
+    }
+  }, [briefingTask?.status, briefingTask?.runId, briefingTask?.data])
 
   async function handleSwitchSession(next: BriefingSessionType) {
     setSession(next)
@@ -87,10 +114,19 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
       onError('请先导入或录入至少一只持仓，再生成三时段新闻政策研判')
       return
     }
-    setGenerating(true)
+    const targetSession = session
+    const sessionName = SESSIONS.find(s => s.key === targetSession)?.label || targetSession
     onError('')
     try {
-      const data = await generatePortfolioBriefing(session)
+      const data = await runBackgroundTask<BriefingReportView>({
+        key: PORTFOLIO_BRIEFING_TASK,
+        title: `我的持仓 · ${sessionName}新闻政策研判`,
+        route: '/portfolio',
+        detail: '正在抓取多源 7×24 快讯与隔夜外盘，结合持仓逐只研判并筛选未持有观察 ETF',
+        executor: () => generatePortfolioBriefing(targetSession),
+        summarize: res =>
+          `已完成「${res.sessionLabel}」：匹配 ${res.headlineEvents.length} 条要闻，筛选 ${res.etfPicks.length} 只未持有观察 ETF`,
+      })
       setReport(data)
       setSelectedDate(data.tradeDate)
       onNotify(
@@ -98,8 +134,6 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
       )
     } catch (err) {
       onError(err instanceof Error ? err.message : '生成持仓时段研判失败')
-    } finally {
-      setGenerating(false)
     }
   }
 

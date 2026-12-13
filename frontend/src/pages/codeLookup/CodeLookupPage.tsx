@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
+import TaskStatusBanner from '../../components/TaskStatusBanner'
 import api from '../../utils/api'
 import {
   assignPortfolioBenchmark,
@@ -81,8 +82,14 @@ export default function CodeLookupPage() {
   const {
     core, coreLoading, coreFailure, detail, detailLoading, detailFailure,
     brief, briefLoading, briefFailure, series, seriesLoading, seriesFailure,
-    notice, recentItems, load, loadSeries, runBrief, clear,
+    notice, recentItems, queryTask, syncTask, briefTask, load, loadSeries, runBrief, clear,
   } = lookup
+
+  useEffect(() => {
+    if (!input && !linkedCode && core?.inputCode) {
+      setInput(core.inputCode)
+    }
+  }, [core?.inputCode, input, linkedCode])
 
   const codeReady = looksLikeLookupCode(input)
   const portfolioManaged = user?.accountType === 'NORMAL' && core?.assetType === 'ETF'
@@ -146,6 +153,10 @@ export default function CodeLookupPage() {
 
   useEffect(() => {
     if (!canSee || !looksLikeLookupCode(linkedCode)) return
+    if (core?.inputCode === linkedCode.trim() && !coreLoading) {
+      setInput(linkedCode)
+      return
+    }
     setInput(linkedCode)
     setSuggestions([])
     setTab('overview')
@@ -247,6 +258,8 @@ export default function CodeLookupPage() {
           输入代码查询，或从「低估精选」打开对应标的。查询优先读取本地数据。
         </p>
       </section>
+
+      <TaskStatusBanner tasks={[queryTask, syncTask, briefTask]} showSuccess={true} showError={false} />
 
       {coreLoading && !core && <LoadingSkeleton />}
 

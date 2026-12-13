@@ -9,6 +9,8 @@ import BrandLogo from './components/BrandLogo'
 import CommandPalette from './components/CommandPalette'
 import UserMenu from './components/UserMenu'
 import ViewScrollRestoration from './components/ViewScrollRestoration'
+import { BackgroundTaskHeaderPill, BackgroundTaskToasts } from './components/BackgroundTaskDock'
+import { markRouteTasksSeen, syncBackgroundTasksOwner, useBackgroundTasks } from './utils/backgroundTasks'
 import {
   IconAdminKey,
   IconAiChat,
@@ -149,6 +151,7 @@ function Sidebar({
 }) {
   const location = useLocation()
   const { user } = useAuth()
+  const bgTasks = useBackgroundTasks()
   const nav = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
   const closeMenu = useCallback(() => setMenuOpen(false), [])
@@ -304,16 +307,46 @@ function Sidebar({
               <div className="nav-group-items">
                 {group.items.map(item => {
                   const active = isActive(item.path)
+                  const routeTasks = bgTasks.filter(t => t.route === item.path)
+                  const hasRunning = routeTasks.some(t => t.status === 'running')
+                  const hasUnseenErr = !hasRunning && routeTasks.some(t => t.status === 'error' && !t.seen)
+                  const hasUnseenDone = !hasRunning && !hasUnseenErr && routeTasks.some(t => t.status === 'success' && !t.seen)
                   return (
                     <Link
                       key={item.path}
                       to={item.path}
                       className={`nav-item ${active ? 'active' : ''}`}
                       onClick={onClose}
-                      title={collapsed ? `${item.label}（${group.title}）` : undefined}
+                      title={
+                        hasRunning
+                          ? `${item.label}（后台任务运行中）`
+                          : hasUnseenDone
+                            ? `${item.label}（后台任务已完成，点击查看）`
+                            : collapsed
+                              ? `${item.label}（${group.title}）`
+                              : undefined
+                      }
                     >
                       <span className="nav-icon">{item.icon}</span>
                       <span className="nav-label">{item.label}</span>
+                      {hasRunning && (
+                        <span className="nav-task-pill is-running">
+                          <span className="bgt-dot is-running" aria-hidden="true" />
+                          <span className="nav-task-pill-text">运行中</span>
+                        </span>
+                      )}
+                      {hasUnseenDone && (
+                        <span className="nav-task-pill is-done">
+                          <span className="bgt-dot is-success" aria-hidden="true" />
+                          <span className="nav-task-pill-text">已完成</span>
+                        </span>
+                      )}
+                      {hasUnseenErr && (
+                        <span className="nav-task-pill is-error">
+                          <span className="bgt-dot is-error" aria-hidden="true" />
+                          <span className="nav-task-pill-text">异常</span>
+                        </span>
+                      )}
                       {item.wip && <span className="nav-badge-wip">即将</span>}
                     </Link>
                   )
@@ -430,6 +463,7 @@ function Header({
       </div>
 
       <div className="header-right">
+        <BackgroundTaskHeaderPill />
         <div className="header-quick-actions">
           <button
             type="button"
@@ -475,10 +509,21 @@ function Header({
 // 主布局（带侧边栏、顶栏），并要求登录
 function MainLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation()
+  const { user } = useAuth()
   const [navOpen, setNavOpen] = useState(false)
   const [cmdOpen, setCmdOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(() => safeGetItem(SIDEBAR_STORAGE_KEY) === '1')
   const closeNav = useCallback(() => setNavOpen(false), [])
+
+  // 绑定后台任务中心归属用户，切号或登出自动隔离清空
+  useEffect(() => {
+    syncBackgroundTasksOwner(user ? `${user.accountType}:${user.id}` : null)
+  }, [user?.id, user?.accountType])
+
+  // 切回任务所在页面时消除顶栏与侧栏的未读角标，但保留任务结果供页面展示
+  useEffect(() => {
+    markRouteTasksSeen(location.pathname)
+  }, [location.pathname])
 
   const toggleCollapse = useCallback(() => {
     setCollapsed(prev => {
@@ -532,6 +577,7 @@ function MainLayout({ children }: { children: React.ReactNode }) {
         </div>
       </div>
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
+      <BackgroundTaskToasts />
     </ProtectedRoute>
   )
 }

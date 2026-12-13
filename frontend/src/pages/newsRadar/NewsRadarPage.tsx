@@ -26,8 +26,15 @@ import {
   type TrackStatsResponse,
 } from '../../api/newsRadar'
 import { safeHttpUrl } from '../../utils/safeUrl'
+import TaskStatusBanner from '../../components/TaskStatusBanner'
+import { runBackgroundTask, useBackgroundTask } from '../../utils/backgroundTasks'
 import OccurredCalendarModal from './OccurredCalendarModal'
 import './NewsRadarPage.css'
+
+const NEWS_RADAR_CRAWL_TASK = 'news-radar:crawl'
+const NEWS_RADAR_AI_SUMMARY_TASK = 'news-radar:ai-summary'
+const NEWS_RADAR_AI_REFINE_TASK = 'news-radar:ai-refine'
+const NEWS_RADAR_BACKFILL_TASK = 'news-radar:backfill'
 
 const RANGE_OPTIONS: { key: DateRangePreset; label: string }[] = [
   { key: 'today', label: '今天' },
@@ -139,23 +146,34 @@ export default function NewsRadarPage() {
   const [searchingStocks, setSearchingStocks] = useState<boolean>(false)
   const [extraTargetNames, setExtraTargetNames] = useState<Record<string, string>>({})
 
-  // 交互状态
+  // 交互状态（耗时动作托管到全局后台任务，切页不中断）
+  const crawlTask = useBackgroundTask<string>(NEWS_RADAR_CRAWL_TASK)
+  const aiSummaryTask = useBackgroundTask<AiSummaryResponse>(NEWS_RADAR_AI_SUMMARY_TASK)
+  const aiRefineTask = useBackgroundTask<string>(NEWS_RADAR_AI_REFINE_TASK)
+  const backfillTask = useBackgroundTask<string>(NEWS_RADAR_BACKFILL_TASK)
+
   const [loading, setLoading] = useState<boolean>(true)
   const [loadingMore, setLoadingMore] = useState<boolean>(false)
-  const [crawling, setCrawling] = useState<boolean>(false)
-  const [refining, setRefining] = useState<boolean>(false)
-  const [backfilling, setBackfilling] = useState<boolean>(false)
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true)
   const [notice, setNotice] = useState<string>('')
   const [errorMsg, setErrorMsg] = useState<string>('')
 
+  const crawling = crawlTask?.status === 'running'
+  const refining = aiRefineTask?.status === 'running'
+  const backfilling = backfillTask?.status === 'running'
+  const aiLoading = aiSummaryTask?.status === 'running'
+
   // AI 聚焦总结 & 详情弹窗
-  const [aiLoading, setAiLoading] = useState<boolean>(false)
-  const [aiSummary, setAiSummary] = useState<AiSummaryResponse | null>(null)
+  const [aiSummary, setAiSummary] = useState<AiSummaryResponse | null>(
+    () => (aiSummaryTask?.status === 'success' ? (aiSummaryTask.data ?? null) : null),
+  )
   const [activeDetail, setActiveDetail] = useState<NewsItemView | null>(null)
 
   const pageSize = 40
   const reqIdRef = useRef(0)
+  const lastCrawlRunId = useRef<number>(crawlTask?.status === 'success' ? crawlTask.runId : 0)
+  const lastRefineRunId = useRef<number>(aiRefineTask?.status === 'success' ? aiRefineTask.runId : 0)
+  const lastBackfillRunId = useRef<number>(backfillTask?.status === 'success' ? backfillTask.runId : 0)
 
   const loadCatalog = useCallback(async () => {
     try {
@@ -262,6 +280,37 @@ export default function NewsRadarPage() {
   useEffect(() => {
     loadFeed()
   }, [loadFeed])
+
+  // 后台任务在当前页或切页返回后完成时自动刷新对应视图与 AI 总结
+  useEffect(() => {
+    if (aiSummaryTask?.status === 'success' && aiSummaryTask.data) {
+      setAiSummary(aiSummaryTask.data)
+    }
+  }, [aiSummaryTask?.status, aiSummaryTask?.runId, aiSummaryTask?.data])
+
+  useEffect(() => {
+    if (crawlTask?.status === 'success' && crawlTask.runId !== lastCrawlRunId.current) {
+      lastCrawlRunId.current = crawlTask.runId
+      void Promise.all([loadCatalog(), loadFeed({ silent: true })])
+    }
+  }, [crawlTask?.status, crawlTask?.runId, loadCatalog, loadFeed])
+
+  useEffect(() => {
+    if (aiRefineTask?.status === 'success' && aiRefineTask.runId !== lastRefineRunId.current) {
+      lastRefineRunId.current = aiRefineTask.runId
+      void loadFeed({ silent: true })
+    }
+  }, [aiRefineTask?.status, aiRefineTask?.runId, loadFeed])
+
+  useEffect(() => {
+    if (backfillTask?.status === 'success' && backfillTask.runId !== lastBackfillRunId.current) {
+      lastBackfillRunId.current = backfillTask.runId
+      void Promise.all([
+        loadFeed({ silent: true }),
+        fetchNewsTrackStats(30).then(setTrackStats).catch(() => {}),
+      ])
+    }
+  }, [backfillTask?.status, backfillTask?.runId, loadFeed])
 
   // 每 60 秒无感自动刷新最新资讯与未来财经日历（到期事件自动流转入已发生监督）
   useEffect(() => {
@@ -382,50 +431,74 @@ export default function NewsRadarPage() {
     Boolean(appliedKeyword)
 
   async function handleManualCrawl(focusCode?: string) {
-    setCrawling(true)
     setErrorMsg('')
     setNotice('')
+    const focusName = focusCode ? targetNameByCode.get(focusCode) || focusCode : ''
     try {
-      const res = await triggerNewsRadarCrawl(focusCode, !focusCode)
-      setNotice(res.message)
+      const msg = await runBackgroundTask<string>({
+        key: NEWS_RADAR_CRAWL_TASK,
+        title: focusCode ? `实时资讯 · 定向深挖 ${focusName}` : '实时资讯 · 多源实时爬取',
+        route: '/news-radar',
+        detail: focusCode
+          ? `正在定向抓取 ${focusName} 专项财经资讯并入库分析`
+          : '正在同步人民财讯、东财 7×24、同花顺、华尔街见闻与新浪快讯',
+        executor: async () => {
+          const res = await triggerNewsRadarCrawl(focusCode, !focusCode)
+          return res.message
+        },
+        summarize: summary => summary,
+      })
+      setNotice(msg)
       await Promise.all([loadCatalog(), loadFeed({ silent: true })])
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '手动实时爬取失败')
-    } finally {
-      setCrawling(false)
     }
   }
 
   async function handleAiRefine() {
-    setRefining(true)
     setErrorMsg('')
     setNotice('')
     try {
-      const res = await triggerNewsAiRefine(6)
-      setNotice(`${res.message}（今日剩余精标配额 ${res.remainingDailyQuota} 条）`)
+      const msg = await runBackgroundTask<string>({
+        key: NEWS_RADAR_AI_REFINE_TASK,
+        title: '实时资讯 · AI 语义精标',
+        route: '/news-radar',
+        detail: '正在调用 DeepSeek 对近期 L1/L2 重磅消息做精准利好/利空精标',
+        executor: async () => {
+          const res = await triggerNewsAiRefine(6)
+          return `${res.message}（今日剩余精标配额 ${res.remainingDailyQuota} 条）`
+        },
+        summarize: summary => summary,
+      })
+      setNotice(msg)
       await loadFeed({ silent: true })
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '触发 AI 语义精标失败')
-    } finally {
-      setRefining(false)
     }
   }
 
   async function handleBackfillTracks() {
-    setBackfilling(true)
     setErrorMsg('')
     setNotice('')
     try {
-      const res = await triggerNewsTrackBackfill(14)
-      setNotice(res.message)
+      const msg = await runBackgroundTask<string>({
+        key: NEWS_RADAR_BACKFILL_TASK,
+        title: '实时资讯 · T+1/T+3 涨跌幅回填',
+        route: '/news-radar',
+        detail: '正在结合本地前复权日线核算近 14 天重磅新闻的事后兑现度',
+        executor: async () => {
+          const res = await triggerNewsTrackBackfill(14)
+          return res.message
+        },
+        summarize: summary => summary,
+      })
+      setNotice(msg)
       await Promise.all([
         loadFeed({ silent: true }),
         fetchNewsTrackStats(30).then(setTrackStats).catch(() => {}),
       ])
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '事后涨跌幅回填失败')
-    } finally {
-      setBackfilling(false)
     }
   }
 
@@ -435,24 +508,29 @@ export default function NewsRadarPage() {
   }
 
   async function handleAiSummary() {
-    setAiLoading(true)
     setErrorMsg('')
+    const req = {
+      date: exactDate || null,
+      range: exactDate ? undefined : range,
+      targets: selectedTargets,
+      onlyHoldings,
+      polarity,
+      tier,
+      keyword: appliedKeyword || null,
+      highValueOnly,
+    }
     try {
-      const res = await fetchNewsRadarAiSummary({
-        date: exactDate || null,
-        range: exactDate ? undefined : range,
-        targets: selectedTargets,
-        onlyHoldings,
-        polarity,
-        tier,
-        keyword: appliedKeyword || null,
-        highValueOnly,
+      const res = await runBackgroundTask<AiSummaryResponse>({
+        key: NEWS_RADAR_AI_SUMMARY_TASK,
+        title: '实时资讯 · AI 聚焦总结',
+        route: '/news-radar',
+        detail: '正在基于当前筛选条件归纳主线利好、利空与关注要点',
+        executor: () => fetchNewsRadarAiSummary(req),
+        summarize: data => `已完成「${data.scopeLabel}」归纳（共 ${data.analyzedCount} 条消息）`,
       })
       setAiSummary(res)
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '生成 AI 聚焦总结失败')
-    } finally {
-      setAiLoading(false)
     }
   }
 
@@ -561,6 +639,8 @@ export default function NewsRadarPage() {
           </button>
         </div>
       </section>
+
+      <TaskStatusBanner tasks={[crawlTask, aiSummaryTask, aiRefineTask, backfillTask]} showSuccess={true} showError={false} />
 
       {notice && (
         <div className="nr-banner nr-banner-ok" role="status">

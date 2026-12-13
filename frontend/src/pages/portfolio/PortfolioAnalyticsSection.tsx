@@ -29,6 +29,10 @@ import {
 import { useAuth } from '../../context/AuthContext'
 import { readWatchlistEtfs } from '../../utils/investmentStore'
 import { safeHttpUrl } from '../../utils/safeUrl'
+import { runBackgroundTask, useBackgroundTask } from '../../utils/backgroundTasks'
+
+const PORTFOLIO_WEEKLY_AI_TASK = 'portfolio:weekly-ai'
+const PORTFOLIO_ANN_REFRESH_TASK = 'portfolio:announcements'
 
 interface Props {
   holdings: HoldingView[]
@@ -89,8 +93,13 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
   const [savingWatch, setSavingWatch] = useState(false)
 
   // #8 巨潮官方公告防雷雷达
-  const [announcements, setAnnouncements] = useState<AnnouncementRadarResponse | null>(null)
-  const [annLoading, setAnnLoading] = useState(false)
+  const weeklyAiTask = useBackgroundTask<WeeklyReviewView>(PORTFOLIO_WEEKLY_AI_TASK)
+  const annRefreshTask = useBackgroundTask<AnnouncementRadarResponse>(PORTFOLIO_ANN_REFRESH_TASK)
+  const [announcements, setAnnouncements] = useState<AnnouncementRadarResponse | null>(
+    () => (annRefreshTask?.status === 'success' ? (annRefreshTask.data ?? null) : null),
+  )
+  const [annLoadingState, setAnnLoadingState] = useState(false)
+  const annLoading = annLoadingState || annRefreshTask?.status === 'running'
 
   // 条件预警表单
   const [alertCode, setAlertCode] = useState<string>('')
@@ -107,24 +116,53 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
   const [simulating, setSimulating] = useState(false)
 
   // 周度复盘报告（ADR-031）
-  const [weeklyData, setWeeklyData] = useState<WeeklyReviewView | null>(null)
-  const [weeklyLoading, setWeeklyLoading] = useState(false)
+  const [weeklyData, setWeeklyData] = useState<WeeklyReviewView | null>(
+    () => (weeklyAiTask?.status === 'success' ? (weeklyAiTask.data ?? null) : null),
+  )
+  const [weeklyLoadingState, setWeeklyLoadingState] = useState(false)
+  const weeklyLoading = weeklyLoadingState || weeklyAiTask?.status === 'running'
   const [weeklyPushing, setWeeklyPushing] = useState(false)
+
+  useEffect(() => {
+    if (weeklyAiTask?.status === 'success' && weeklyAiTask.data) {
+      setWeeklyData(weeklyAiTask.data)
+    }
+  }, [weeklyAiTask?.status, weeklyAiTask?.runId, weeklyAiTask?.data])
+
+  useEffect(() => {
+    if (annRefreshTask?.status === 'success' && annRefreshTask.data) {
+      setAnnouncements(annRefreshTask.data)
+    }
+  }, [annRefreshTask?.status, annRefreshTask?.runId, annRefreshTask?.data])
 
   const loadWeeklyReview = useCallback(
     async (useAi = false) => {
-      setWeeklyLoading(true)
       onError('')
-      try {
-        const res = await fetchPortfolioWeeklyReview(useAi)
-        setWeeklyData(res)
-        if (useAi) {
+      if (useAi) {
+        try {
+          const res = await runBackgroundTask<WeeklyReviewView>({
+            key: PORTFOLIO_WEEKLY_AI_TASK,
+            title: '我的持仓 · 生成 AI 复盘周报',
+            route: '/portfolio',
+            detail: '正在汇总本周盈亏归因、调仓记录并由 DeepSeek 生成深度复盘',
+            executor: () => fetchPortfolioWeeklyReview(true),
+            summarize: data => (data.aiGenerated ? 'DeepSeek 本周深度实盘复盘周报已生成' : '本周规则版复盘周报已生成'),
+          })
+          setWeeklyData(res)
           onNotify(res.aiGenerated ? 'DeepSeek 已生成本周深度实盘复盘周报' : '已生成本周规则版实盘复盘周报')
+        } catch (err) {
+          onError(err instanceof Error ? err.message : '加载实盘周报失败')
         }
+        return
+      }
+      setWeeklyLoadingState(true)
+      try {
+        const res = await fetchPortfolioWeeklyReview(false)
+        setWeeklyData(res)
       } catch (err) {
         onError(err instanceof Error ? err.message : '加载实盘周报失败')
       } finally {
-        setWeeklyLoading(false)
+        setWeeklyLoadingState(false)
       }
     },
     [onError, onNotify],
@@ -160,16 +198,32 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
 
   const loadAnnouncements = useCallback(
     async (refresh = false) => {
-      setAnnLoading(true)
       onError('')
+      if (refresh) {
+        try {
+          const res = await runBackgroundTask<AnnouncementRadarResponse>({
+            key: PORTFOLIO_ANN_REFRESH_TASK,
+            title: '我的持仓 · 同步巨潮官方公告',
+            route: '/portfolio',
+            detail: '正在拉取持仓个股、云端自选与 ETF 穿透头号重仓股近 30 天官方公告',
+            executor: () => fetchPortfolioAnnouncements(30, true),
+            summarize: data => `已更新 ${data.totalCount} 条官方公告（高危防雷 ${data.riskAlertCount} 条）`,
+          })
+          setAnnouncements(res)
+          onNotify(res.note)
+        } catch (err) {
+          onError(err instanceof Error ? err.message : '加载巨潮官方公告失败')
+        }
+        return
+      }
+      setAnnLoadingState(true)
       try {
-        const res = await fetchPortfolioAnnouncements(30, refresh)
+        const res = await fetchPortfolioAnnouncements(30, false)
         setAnnouncements(res)
-        if (refresh) onNotify(res.note)
       } catch (err) {
         onError(err instanceof Error ? err.message : '加载巨潮官方公告失败')
       } finally {
-        setAnnLoading(false)
+        setAnnLoadingState(false)
       }
     },
     [onError, onNotify],

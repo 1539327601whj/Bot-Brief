@@ -6,6 +6,15 @@ import { useAuth } from '../context/AuthContext'
 import { getReportEditionInfo } from '../utils/reportEdition'
 import MarketMarkdown from '../components/MarketMarkdown'
 import DemoNotice from '../components/DemoNotice'
+import TaskStatusBanner from '../components/TaskStatusBanner'
+import {
+  deletePageStateCache,
+  dismissBackgroundTask,
+  getPageStateCache,
+  runBackgroundTask,
+  setPageStateCache,
+  useBackgroundTask,
+} from '../utils/backgroundTasks'
 import {
   EditionSvgIcon,
   IconAlertTriangle,
@@ -53,17 +62,29 @@ const SUGGESTION_CARDS = [
   },
 ]
 
+const CHAT_ASK_TASK = 'chat:ask'
+const CHAT_MESSAGES_CACHE = 'chat:messages'
+
 export default function Chat() {
   const { user } = useAuth()
   const isDemo = user?.accountType === 'DEMO'
   const navigate = useNavigate()
-  const [messages, setMessages] = useState<Message[]>([])
+  const chatTask = useBackgroundTask<Message>(CHAT_ASK_TASK)
+  const [messages, setMessages] = useState<Message[]>(() => getPageStateCache<Message[]>(CHAT_MESSAGES_CACHE) ?? [])
   const [input, setInput] = useState('')
-  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  const loading = chatTask?.status === 'running'
+  const effectiveError = error || (chatTask?.status === 'error' ? (chatTask.errorMessage || '请求失败') : '')
+
+  // 切回页面或后台回答到达时，与全局会话缓存保持同步
+  useEffect(() => {
+    const cached = getPageStateCache<Message[]>(CHAT_MESSAGES_CACHE)
+    if (cached) setMessages(cached)
+  }, [chatTask?.status, chatTask?.runId])
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -78,30 +99,42 @@ export default function Chat() {
     if (isDemo || !q || loading) return
 
     const userMessage: Message = { role: 'user', content: q }
-    setMessages(prev => [...prev, userMessage])
+    const baseMessages = getPageStateCache<Message[]>(CHAT_MESSAGES_CACHE) ?? messages
+    const history = baseMessages.slice(-6).map(item => ({ role: item.role, content: item.content }))
+    const nextMessages = [...baseMessages, userMessage]
+    setPageStateCache(CHAT_MESSAGES_CACHE, nextMessages)
+    setMessages(nextMessages)
     setInput('')
-    setLoading(true)
     setError('')
 
-    const history = messages.slice(-6).map(item => ({ role: item.role, content: item.content }))
-
     try {
-      const res = await api.post('/chat', { question: q, history })
-      const result = res.data
-      if (result.code === 200 && result.data) {
-        const assistantMessage: Message = {
-          role: 'assistant',
-          content: result.data.answer || '抱歉，未能获取有效回答',
-          sources: result.data.sources || [],
-        }
-        setMessages(prev => [...prev, assistantMessage])
-      } else {
-        setError(result.message || '请求失败')
-      }
-    } catch (e: any) {
-      setError(e?.response?.data?.message || '网络错误，请检查后端服务是否启动')
+      await runBackgroundTask<Message>({
+        key: CHAT_ASK_TASK,
+        title: 'AI 对话 · 生成投研回答',
+        route: '/chat',
+        detail: q.length > 36 ? `${q.slice(0, 36)}…` : q,
+        executor: async () => {
+          const res = await api.post('/chat', { question: q, history }, { timeout: 90000 })
+          const result = res.data
+          if (result.code === 200 && result.data) {
+            return {
+              role: 'assistant',
+              content: result.data.answer || '抱歉，未能获取有效回答',
+              sources: result.data.sources || [],
+            }
+          }
+          throw new Error(result.message || '请求失败')
+        },
+        summarize: () => `已完成回答：「${q.length > 22 ? `${q.slice(0, 22)}…` : q}」`,
+        onSuccess: (assistantMessage) => {
+          const latest = getPageStateCache<Message[]>(CHAT_MESSAGES_CACHE) ?? nextMessages
+          setPageStateCache(CHAT_MESSAGES_CACHE, [...latest, assistantMessage])
+        },
+      })
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { message?: string } }; message?: string }
+      setError(err?.response?.data?.message || err?.message || '网络错误，请检查后端服务是否启动')
     } finally {
-      setLoading(false)
       inputRef.current?.focus()
     }
   }
@@ -116,6 +149,8 @@ export default function Chat() {
 
   const handleClear = () => {
     if (loading) return
+    deletePageStateCache(CHAT_MESSAGES_CACHE)
+    dismissBackgroundTask(CHAT_ASK_TASK)
     setMessages([])
     setError('')
     setCopiedIndex(null)
@@ -181,6 +216,7 @@ export default function Chat() {
         </header>
 
         <div className="chat-messages">
+          <TaskStatusBanner tasks={[chatTask]} showSuccess={false} showError={false} />
           {messages.length === 0 && !loading && (
             <div className="chat-welcome">
               <div className="chat-welcome-emblem">
@@ -313,10 +349,10 @@ export default function Chat() {
             </div>
           )}
 
-          {error && (
+          {effectiveError && (
             <div className="error-message" role="alert">
               <IconAlertTriangle size={15} />
-              <span>{error}</span>
+              <span>{effectiveError}</span>
             </div>
           )}
 

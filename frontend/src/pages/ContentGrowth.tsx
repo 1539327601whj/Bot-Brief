@@ -10,6 +10,8 @@ import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../context/ThemeContext'
 import { contentGrowthTheme } from '../theme/antdTheme'
 import DemoNotice from '../components/DemoNotice'
+import TaskStatusBanner from '../components/TaskStatusBanner'
+import { runBackgroundTask, useBackgroundTask } from '../utils/backgroundTasks'
 import { demoAiExamples, demoCompetitors, demoContentAccounts, demoContentWorks, getDemoContentOverview } from '../demo/fixtures'
 import {
   analyzeHotWork,
@@ -94,10 +96,37 @@ export default function ContentGrowth() {
   const [csvFileError, setCsvFileError] = useState('')
   const [importResult, setImportResult] = useState<WorkImportResult | null>(null)
   const [importing, setImporting] = useState(false)
-  const [aiLoading, setAiLoading] = useState('')
-  const [hotAnalysis, setHotAnalysis] = useState<AiTextResponse | null>(null)
-  const [topicResult, setTopicResult] = useState<AiTextResponse | null>(null)
-  const [rewriteResult, setRewriteResult] = useState<AiTextResponse | null>(null)
+  const hotTask = useBackgroundTask<AiTextResponse>('content-growth:hot')
+  const topicTask = useBackgroundTask<AiTextResponse>('content-growth:topic')
+  const rewriteTask = useBackgroundTask<AiTextResponse>('content-growth:rewrite')
+  const [hotAnalysis, setHotAnalysis] = useState<AiTextResponse | null>(
+    () => (hotTask?.status === 'success' ? (hotTask.data ?? null) : null),
+  )
+  const [topicResult, setTopicResult] = useState<AiTextResponse | null>(
+    () => (topicTask?.status === 'success' ? (topicTask.data ?? null) : null),
+  )
+  const [rewriteResult, setRewriteResult] = useState<AiTextResponse | null>(
+    () => (rewriteTask?.status === 'success' ? (rewriteTask.data ?? null) : null),
+  )
+  const aiLoading = hotTask?.status === 'running'
+    ? 'hot'
+    : topicTask?.status === 'running'
+      ? 'topic'
+      : rewriteTask?.status === 'running'
+        ? 'rewrite'
+        : ''
+
+  useEffect(() => {
+    if (!isDemo && hotTask?.status === 'success' && hotTask.data) setHotAnalysis(hotTask.data)
+  }, [isDemo, hotTask?.status, hotTask?.runId, hotTask?.data])
+
+  useEffect(() => {
+    if (!isDemo && topicTask?.status === 'success' && topicTask.data) setTopicResult(topicTask.data)
+  }, [isDemo, topicTask?.status, topicTask?.runId, topicTask?.data])
+
+  useEffect(() => {
+    if (!isDemo && rewriteTask?.status === 'success' && rewriteTask.data) setRewriteResult(rewriteTask.data)
+  }, [isDemo, rewriteTask?.status, rewriteTask?.runId, rewriteTask?.data])
   const [accountForm] = Form.useForm()
   const [workForm] = Form.useForm()
   const [competitorForm] = Form.useForm()
@@ -314,32 +343,65 @@ export default function ContentGrowth() {
   }
   const runHotAnalysis = async () => {
     if (isDemo) return
-    setAiLoading('hot')
     try {
-      const res = await analyzeHotWork({ accountId: selectedAccountId, workId: overview?.bestWork?.id })
-      if (res.data?.code === 200) setHotAnalysis(res.data.data)
-      else message.error(res.data?.message || '分析失败')
-    } finally { setAiLoading('') }
+      const data = await runBackgroundTask<AiTextResponse>({
+        key: 'content-growth:hot',
+        title: '内容增长 · AI 爆款拆解',
+        route: '/content-growth',
+        detail: overview?.bestWork?.title || '正在分析最佳作品的爆款动因',
+        executor: async () => {
+          const res = await analyzeHotWork({ accountId: selectedAccountId, workId: overview?.bestWork?.id })
+          if (res.data?.code === 200 && res.data.data) return res.data.data
+          throw new Error(res.data?.message || '分析失败')
+        },
+        summarize: () => '爆款作品拆解报告已生成',
+      })
+      setHotAnalysis(data)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '分析失败')
+    }
   }
   const runTopicRecommendation = async () => {
     if (isDemo) return
     const values = await topicForm.validateFields()
-    setAiLoading('topic')
     try {
-      const res = await recommendTopics({ accountId: selectedAccountId, goal: values.goal, count: 5 })
-      if (res.data?.code === 200) setTopicResult(res.data.data)
-      else message.error(res.data?.message || '生成失败')
-    } finally { setAiLoading('') }
+      const data = await runBackgroundTask<AiTextResponse>({
+        key: 'content-growth:topic',
+        title: '内容增长 · AI 明日选题建议',
+        route: '/content-growth',
+        detail: `增长目标：${values.goal}`,
+        executor: async () => {
+          const res = await recommendTopics({ accountId: selectedAccountId, goal: values.goal, count: 5 })
+          if (res.data?.code === 200 && res.data.data) return res.data.data
+          throw new Error(res.data?.message || '生成失败')
+        },
+        summarize: () => `已完成 5 条「${values.goal}」方向选题推荐`,
+      })
+      setTopicResult(data)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '生成失败')
+    }
   }
   const runRewriteAdvice = async () => {
     if (isDemo) return
     const values = await rewriteForm.validateFields()
-    setAiLoading('rewrite')
     try {
-      const res = await rewriteAdvice({ accountId: selectedAccountId, ...values })
-      if (res.data?.code === 200) setRewriteResult(res.data.data)
-      else message.error(res.data?.message || '生成失败')
-    } finally { setAiLoading('') }
+      const data = await runBackgroundTask<AiTextResponse>({
+        key: 'content-growth:rewrite',
+        title: '内容增长 · AI 改稿建议',
+        route: '/content-growth',
+        detail: values.draftTitle || '正在生成脚本优化建议',
+        executor: async () => {
+          const res = await rewriteAdvice({ accountId: selectedAccountId, ...values })
+          if (res.data?.code === 200 && res.data.data) return res.data.data
+          throw new Error(res.data?.message || '生成失败')
+        },
+        summarize: () => '脚本改稿优化建议已生成',
+      })
+      setRewriteResult(data)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '生成失败')
+    }
   }
 
   const openImportModal = () => {
@@ -432,6 +494,8 @@ export default function ContentGrowth() {
           <div><h1>内容创作者增长助手</h1><p>帮短视频用户、博主、MCN、小商家复盘数据、发现爆款、生成明日选题。</p><div className="growth-tags"><span>账号概览</span><span>作品表现</span><span>爆款分析</span><span>AI 改稿建议</span></div></div>
           <Button type="primary" size="large" onClick={openCreateAccount} disabled={isDemo}>添加内容账号</Button>
         </section>
+
+        <TaskStatusBanner tasks={[hotTask, topicTask, rewriteTask]} showSuccess={true} showError={false} />
 
         <section className="growth-toolbar">
           <Select allowClear placeholder="查看全部账号" value={selectedAccountId} options={accountSelectOptions} onChange={setSelectedAccountId} className="growth-account-select" />

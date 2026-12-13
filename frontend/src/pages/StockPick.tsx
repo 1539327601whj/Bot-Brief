@@ -10,9 +10,23 @@ import {
 } from './stockPick/ScreenerInsightsPanel'
 import { useAuth } from '../context/AuthContext'
 import { IconAlertTriangle, IconLock, IconStockPick } from '../components/Icons'
+import TaskStatusBanner from '../components/TaskStatusBanner'
 import api from '../utils/api'
+import {
+  deletePageStateCache,
+  dismissBackgroundTask,
+  getPageStateCache,
+  runBackgroundTask,
+  setPageStateCache,
+  useBackgroundTask,
+} from '../utils/backgroundTasks'
 import './MarketWatch.css'
 import './StockPick.css'
+
+const STOCK_PICK_SCAN_TASK = 'stock-pick:scan'
+const STOCK_PICK_AI_COMPARE_TASK = 'stock-pick:ai-compare'
+const STOCK_PICK_FORM_CACHE = 'stock-pick:form'
+const STOCK_PICK_REPLAY_CACHE = 'stock-pick:replay'
 
 /** 后端 record 的字段名与这里一一对应，改一处要同时改两边。 */
 interface StockRow {
@@ -1156,15 +1170,21 @@ export default function StockPick() {
   const canSee = user?.accountType === 'DEMO' || user?.role === 'ADMIN'
   const isAdmin = user?.role === 'ADMIN'
 
-  const [form, setForm] = useState<Form>(DEFAULT_FORM)
+  const scanTask = useBackgroundTask<ScanResult>(STOCK_PICK_SCAN_TASK)
+  const aiCompareTask = useBackgroundTask<AiCompareResponse>(STOCK_PICK_AI_COMPARE_TASK)
+
+  const [form, setFormState] = useState<Form>(() => getPageStateCache<Form>(STOCK_PICK_FORM_CACHE) ?? DEFAULT_FORM)
+  const setForm = useCallback((updater: Form | ((prev: Form) => Form)) => {
+    setFormState(prev => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      setPageStateCache(STOCK_PICK_FORM_CACHE, next)
+      return next
+    })
+  }, [])
   const [advanced, setAdvanced] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [result, setResult] = useState<ScanResult | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  // 限流单独一份状态：它的处置与「取数失败」完全不同——不能自动重试，
-  // 每重试一次都是在把这个 IP 往更深的封禁里推。
-  const [rateLimited, setRateLimited] = useState<string | null>(null)
-  const [elapsed, setElapsed] = useState<number | null>(null)
+  const [replayedState, setReplayedState] = useState<{ id: number; result: ScanResult } | null>(
+    () => getPageStateCache<{ id: number; result: ScanResult }>(STOCK_PICK_REPLAY_CACHE) ?? null,
+  )
   // 指数那一块的两个纯前端状态：筛选与展开。都不进 URL、不发请求——
   // 服务端返回的是一次扫描的完整口径，客户端切片是即时的，少改一处协议。
   const [categoryFilter, setCategoryFilter] = useState('all')
@@ -1173,7 +1193,6 @@ export default function StockPick() {
   const [stageFilter, setStageFilter] = useState<string>('LOW_PICK')
   const [stockSort, setStockSort] = useState<'score' | 'prospect'>('prospect')
   const [expandedCategories, setExpandedCategories] = useState<string[]>([])
-  const startedAt = useRef(0)
 
   // 筛选历史：后端每次成功筛选落一行，这里只读。
   const [history, setHistory] = useState<HistoryPage | null>(null)
@@ -1182,65 +1201,89 @@ export default function StockPick() {
   const [historyPage, setHistoryPage] = useState(1)
   // 跑完一次筛选要让列表重取一次，否则刚跑完的那条要刷新页面才看得见
   const [historyKey, setHistoryKey] = useState(0)
-  // 当前正在回放的那条（点了「恢复这次结果」之后），用来在那一行上做标记
-  const [replayedId, setReplayedId] = useState<number | null>(null)
-  const scanSeq = useRef(0)
+  const lastSyncedScanRunId = useRef<number>(scanTask?.status === 'success' ? scanTask.runId : 0)
+  const replaySeq = useRef(0)
 
-  // DeepSeek 前 8 只候选横向排雷对比状态（ADR-029）
-  const [aiCompareLoading, setAiCompareLoading] = useState(false)
-  const [aiCompareError, setAiCompareError] = useState<string | null>(null)
-  const [aiCompareData, setAiCompareData] = useState<AiCompareResponse | null>(null)
+  const loading = scanTask?.status === 'running'
+  const result = replayedState?.result ?? (scanTask?.status === 'success' ? (scanTask.data ?? null) : null)
+  const replayedId = replayedState?.id ?? null
+  const elapsed = replayedState ? null : (scanTask?.status === 'success' ? scanTask.durationMs : null)
+  const rateLimited = !replayedState && scanTask?.status === 'error' && scanTask.errorCode === 'rate_limited'
+    ? (scanTask.errorMessage || '行情源正在限流，请稍后再试')
+    : null
+  const error = !replayedState && scanTask?.status === 'error' && scanTask.errorCode !== 'rate_limited'
+    ? (scanTask.errorMessage || '筛选请求失败，请稍后重试')
+    : null
+
+  // DeepSeek 前 8 只候选横向排雷对比状态（ADR-029，托管于全局后台任务）
+  const aiCompareLoading = aiCompareTask?.status === 'running'
+  const aiCompareData = aiCompareTask?.status === 'success' ? (aiCompareTask.data ?? null) : null
+  const aiCompareError = aiCompareTask?.status === 'error' ? (aiCompareTask.errorMessage || '生成横向排雷对比失败') : null
 
   const resetResultFilters = useCallback(() => {
     setCategoryFilter('all')
     setEarningsOnly(false)
-    setAiCompareData(null)
-    setAiCompareError(null)
+    dismissBackgroundTask(STOCK_PICK_AI_COMPARE_TASK)
   }, [])
+
+  // 当后台筛选任务完成时自动同步历史列表，不丢弃正在查看的历史回放以外的新结果
+  useEffect(() => {
+    if (scanTask?.status === 'success' && scanTask.runId !== lastSyncedScanRunId.current) {
+      lastSyncedScanRunId.current = scanTask.runId
+      setReplayedState(null)
+      deletePageStateCache(STOCK_PICK_REPLAY_CACHE)
+      resetResultFilters()
+      setHistoryPage(1)
+      setHistoryKey(k => k + 1)
+    }
+  }, [scanTask?.status, scanTask?.runId, resetResultFilters])
 
   const runAiCompare = useCallback(
     async (scopeLabel: string, list: Selected[]) => {
       const top = list.slice(0, 8)
       if (top.length === 0) return
-      setAiCompareLoading(true)
-      setAiCompareError(null)
+      const candidates = top.map(s => ({
+        code: s.row.code,
+        name: s.row.name,
+        industry: s.row.industry,
+        bucket: s.bucket,
+        price: s.row.price,
+        peTtm: s.row.peTtm,
+        pb: s.row.pb,
+        pePercentile: s.prospect?.pePercentile ?? null,
+        pricePercentile: s.position?.pricePercentile ?? null,
+        roe: s.row.roe,
+        revenueGrowth: s.row.revenueGrowth,
+        profitGrowth: s.row.profitGrowth,
+        debtRatio: s.row.debtRatio,
+        dividendYield: s.row.dividendYield,
+        prospectScore: s.prospect?.score ?? null,
+        prospectLabel: s.prospect?.verdictLabel ?? null,
+        revenueCagr3y: s.prospect?.revenueCagr3y ?? null,
+        profitCagr3y: s.prospect?.profitCagr3y ?? null,
+        ocfToNetProfit: s.prospect?.ocfToNetProfit ?? null,
+        goodwillRatio: s.prospect?.goodwillRatio ?? null,
+        receivableRatio: s.prospect?.receivableRatio ?? null,
+        highlights: s.prospect?.highlights ?? s.reasons ?? [],
+        warnings: [...(s.prospect?.warnings ?? []), ...(s.risks ?? [])].slice(0, 4),
+      }))
       try {
-        const candidates = top.map(s => ({
-          code: s.row.code,
-          name: s.row.name,
-          industry: s.row.industry,
-          bucket: s.bucket,
-          price: s.row.price,
-          peTtm: s.row.peTtm,
-          pb: s.row.pb,
-          pePercentile: s.prospect?.pePercentile ?? null,
-          pricePercentile: s.position?.pricePercentile ?? null,
-          roe: s.row.roe,
-          revenueGrowth: s.row.revenueGrowth,
-          profitGrowth: s.row.profitGrowth,
-          debtRatio: s.row.debtRatio,
-          dividendYield: s.row.dividendYield,
-          prospectScore: s.prospect?.score ?? null,
-          prospectLabel: s.prospect?.verdictLabel ?? null,
-          revenueCagr3y: s.prospect?.revenueCagr3y ?? null,
-          profitCagr3y: s.prospect?.profitCagr3y ?? null,
-          ocfToNetProfit: s.prospect?.ocfToNetProfit ?? null,
-          goodwillRatio: s.prospect?.goodwillRatio ?? null,
-          receivableRatio: s.prospect?.receivableRatio ?? null,
-          highlights: s.prospect?.highlights ?? s.reasons ?? [],
-          warnings: [...(s.prospect?.warnings ?? []), ...(s.risks ?? [])].slice(0, 4),
-        }))
-        const res = await api.post('/stock-screener/ai-compare', { scopeLabel, candidates }, { timeout: 60000 })
-        if (res.data?.code === 200 && res.data.data) {
-          setAiCompareData(res.data.data as AiCompareResponse)
-        } else {
-          setAiCompareError(res.data?.message || '生成横向排雷对比失败')
-        }
-      } catch (e: unknown) {
-        const err = e as { response?: { data?: { message?: string } }; message?: string }
-        setAiCompareError(err?.response?.data?.message || err?.message || '请求超时或服务繁忙')
-      } finally {
-        setAiCompareLoading(false)
+        await runBackgroundTask<AiCompareResponse>({
+          key: STOCK_PICK_AI_COMPARE_TASK,
+          title: '低估精选 · AI 横向排雷对比',
+          route: '/stock-pick',
+          detail: `${scopeLabel}（共 ${candidates.length} 只候选）`,
+          executor: async () => {
+            const res = await api.post('/stock-screener/ai-compare', { scopeLabel, candidates }, { timeout: 90000 })
+            if (res.data?.code === 200 && res.data.data) {
+              return res.data.data as AiCompareResponse
+            }
+            throw new Error(res.data?.message || '生成横向排雷对比失败')
+          },
+          summarize: data => `已完成 ${data.candidateCount} 只候选横向排雷对比（${data.aiGenerated ? 'DeepSeek 深度版' : '规则摘要版'}）`,
+        })
+      } catch {
+        // 错误已记录到全局任务状态，由页面统一展示
       }
     },
     [],
@@ -1250,45 +1293,70 @@ export default function StockPick() {
     // 双保险：按钮已经置灰了，但这里再挡一次。真正生效的那道在服务端
     // （见 StockScreenerController）——只靠前端置灰，拿着 token 直接调接口照样能跑。
     if (!isAdmin) return
-    const seq = ++scanSeq.current
-    setLoading(true)
-    setError(null)
-    setRateLimited(null)
-    startedAt.current = Date.now()
+    replaySeq.current += 1
+    setReplayedState(null)
+    deletePageStateCache(STOCK_PICK_REPLAY_CACHE)
+    dismissBackgroundTask(STOCK_PICK_AI_COMPARE_TASK)
+    const modeText = MODE_LABEL[String(payload.mode ?? 'index_first')] ?? '指数基金优先'
+    const bucketText = BUCKET_LABEL[String(payload.bucket ?? 'both')] ?? '两档都出'
     try {
-      const res = await api.post('/stock-screener/scan', payload)
-      if (seq !== scanSeq.current) return
-      if (res.data?.code === 200 && res.data.data) {
-        setResult(res.data.data as ScanResult)
-        resetResultFilters()
-        // 这一次已经被后端记进历史了，让列表跟着刷新（回到第一页，新的在最上面）
-        setReplayedId(null)
-        setHistoryPage(1)
-        setHistoryKey(k => k + 1)
-      } else if (res.data?.code === 429) {
-        setResult(null)
-        setRateLimited(res.data?.message || '行情源正在限流，请稍后再试')
-      } else {
-        // 取数失败必须如实显示，不能把空结果当成「今天没有候选」
-        setResult(null)
-        setError(res.data?.message || '筛选未返回结果')
-      }
-    } catch (e: unknown) {
-      if (seq !== scanSeq.current) return
-      const err = e as { response?: { status?: number; data?: { code?: number; message?: string } } }
-      setResult(null)
-      if (err.response?.status === 429 || err.response?.data?.code === 429) {
-        setRateLimited(err.response?.data?.message || '行情源正在限流，请稍后再试')
-      } else {
-        setError(err.response?.data?.message || '筛选请求失败，请稍后重试')
-      }
-    } finally {
-      if (seq === scanSeq.current) {
-        setElapsed(Date.now() - startedAt.current)
-        setLoading(false)
-      }
+      await runBackgroundTask<ScanResult>({
+        key: STOCK_PICK_SCAN_TASK,
+        title: payload.rotate ? '低估精选 · 换一批筛选' : '低估精选 · 实时筛选',
+        route: '/stock-pick',
+        detail: `${modeText} · ${bucketText} · 每档 ${payload.perBucket ?? 5} 只`,
+        executor: async () => {
+          // 低估精选在冷启动/补齐个股日线与财报时可能超过默认 60s，超时与 Nginx 120s 网关对齐
+          const res = await api.post('/stock-screener/scan', payload, { timeout: 120_000 })
+          if (res.data?.code === 200 && res.data.data) {
+            return res.data.data as ScanResult
+          }
+          if (res.data?.code === 429) {
+            throw Object.assign(new Error(res.data?.message || '行情源正在限流，请稍后再试'), { code: 'rate_limited' })
+          }
+          throw new Error(res.data?.message || '筛选未返回结果')
+        },
+        summarize: data => `指数 ${data.indexFunds.length} 只 · 稳健 ${data.steadyStocks.length} 只 · 成长 ${data.growthStocks.length} 只`,
+        classifyError: (e: unknown) => {
+          const err = e as {
+            code?: string
+            message?: string
+            response?: { status?: number; data?: { code?: number; message?: string } }
+          }
+          if (err.code === 'rate_limited' || err.response?.status === 429 || err.response?.data?.code === 429) {
+            return { message: err.response?.data?.message || err.message || '行情源正在限流，请稍后再试', code: 'rate_limited' }
+          }
+          if (err.response?.data?.message) {
+            return { message: err.response.data.message }
+          }
+          if (err.code === 'ECONNABORTED' || err.message?.toLowerCase().includes('timeout')) {
+            return {
+              message: '筛选请求超时（超过 120 秒）：外部行情源响应偏慢或正在限流，可稍后重试，或先展开下方「本地估值观察」查看零外呼数据。',
+              code: 'timeout',
+            }
+          }
+          if (err.response?.status === 502 || err.response?.status === 504) {
+            return { message: `后端网关响应超时或服务正在重启（HTTP ${err.response.status}），请稍候 10 秒后重试。` }
+          }
+          if (err.response?.status === 401) {
+            return { message: '登录状态已失效，请重新登录后再试。' }
+          }
+          if (!err.response && err.message && err.message !== 'Network Error') {
+            return { message: err.message }
+          }
+          if (!err.response) {
+            return { message: '网络连接中断或后端服务暂不可达，请检查服务运行状态后重试。' }
+          }
+          return { message: `筛选请求失败（HTTP ${err.response.status}），请稍后重试。` }
+        },
+        onSuccess: () => {
+          deletePageStateCache(STOCK_PICK_REPLAY_CACHE)
+        },
+      })
+    } catch {
+      // 错误已记录到全局任务状态，切回页面也会原样展示
     }
-  }, [isAdmin, resetResultFilters])
+  }, [isAdmin])
 
   /**
    * 拉历史列表。
@@ -1339,11 +1407,11 @@ export default function StockPick() {
    * 那就不再是「那一次」了。快照里存的就是当初的返回体。
    */
   const replay = useCallback(async (id: number) => {
-    const seq = ++scanSeq.current
+    const seq = ++replaySeq.current
     setHistoryError('')
     try {
       const res = await api.get(`/stock-screener/history/${id}`)
-      if (seq !== scanSeq.current) return
+      if (seq !== replaySeq.current) return
       if (res.data?.code !== 200 || !res.data.data?.result) {
         setHistoryError(res.data?.message || '这次历史回放失败')
         return
@@ -1354,21 +1422,18 @@ export default function StockPick() {
       // 页面会一边显示 A 一边显示 B，而看不出谁是对的。列表项那份只作兜底。
       const applied = (snapshot?.appliedParams
         ?? res.data.data.item?.appliedParams ?? null) as ScreenerParamsView | null
-      setResult(snapshot)
+      const nextReplay = { id, result: snapshot }
+      setReplayedState(nextReplay)
+      setPageStateCache(STOCK_PICK_REPLAY_CACHE, nextReplay)
       resetResultFilters()
       if (applied) setForm(formFromParams(applied))
-      setReplayedId(id)
-      setError(null)
-      setRateLimited(null)
-      // 回放的是历史那一页，不是「刚跑完」：用时那句要清掉，免得两个时间对不上
-      setElapsed(null)
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (e: unknown) {
-      if (seq !== scanSeq.current) return
+      if (seq !== replaySeq.current) return
       const err = e as { response?: { data?: { message?: string } } }
       setHistoryError(err.response?.data?.message || '这次历史回放失败')
     }
-  }, [resetResultFilters])
+  }, [resetResultFilters, setForm])
 
   // 这里刻意**没有**「进页面自动跑一次」。东财按 IP 计时限流，自动跑等于每进出一次
   // 这个页面就消耗一次配额——反复进出本身就是撞上限流的主要来源。
@@ -1633,11 +1698,13 @@ export default function StockPick() {
             重置为默认条件
           </button>
           <span className="stockpick-timing">
-            {loading && '正在抓行情与日线，首次通常 3–5 秒；同一交易日内再点会快很多。'}
+            {loading && '正在后台抓行情与日线（切换其他页面不会中断，回来可直接看结果）。'}
             {!loading && result && elapsed !== null && `用时 ${(elapsed / 1000).toFixed(1)} 秒 · 数据时间 ${result.dataTime}`}
           </span>
         </div>
       </section>
+
+      <TaskStatusBanner tasks={[scanTask, aiCompareTask]} showSuccess={!replayedState} showError={false} />
 
       {rateLimited && (
         <section className="stockpick-throttled">
@@ -1965,7 +2032,7 @@ export default function StockPick() {
                       <button
                         type="button"
                         className="stockpick-filter-chip"
-                        onClick={() => setAiCompareData(null)}
+                        onClick={() => dismissBackgroundTask(STOCK_PICK_AI_COMPARE_TASK)}
                       >
                         收起
                       </button>

@@ -29,9 +29,55 @@ import {
   type ValidateStrategyResult,
 } from '../../api/strategyBacktest'
 import EChart, { type ChartColors } from '../../components/EChart'
+import TaskStatusBanner from '../../components/TaskStatusBanner'
 import { useTheme } from '../../context/ThemeContext'
+import {
+  getPageStateCache,
+  runBackgroundTask,
+  setPageStateCache,
+  useBackgroundTask,
+} from '../../utils/backgroundTasks'
 import { EquityDrawdownChart, SymbolTradeChart, YearlyReturnChart } from './BacktestCharts'
 import './StrategyLab.css'
+
+const STRATEGY_BACKTEST_TASK = 'strategy-lab:backtest'
+const STRATEGY_AI_GEN_TASK = 'strategy-lab:ai-generate'
+const STRATEGY_PAPER_RUN_TASK = 'strategy-lab:paper-run'
+const STRATEGY_LAB_DRAFT_CACHE = 'strategy-lab:draft'
+
+interface StrategyLabDraft {
+  activeTemplateKey: string
+  currentStrategyId: number | null
+  strategyName: string
+  strategyDesc: string
+  code: string
+  symbols: string[]
+  benchmark: string
+  startDate: string
+  endDate: string
+  activeRangeTag: '1y' | '3y' | '5y' | '10y' | 'custom'
+  initialCapital: number
+  executionMode: 'NEXT_OPEN' | 'SAME_CLOSE'
+  feeConfig: FeeConfig
+  paramsObj: Record<string, unknown>
+  paperCandidate: boolean
+  currentRun: BacktestRunDetail | null
+  aiExplanation: string
+}
+
+interface AiGenPayload {
+  code: string
+  explanation?: string | null
+  valid: boolean
+  validationWarning?: string | null
+  meta?: {
+    name?: string
+    description?: string
+    symbols?: string[]
+    benchmark?: string
+    params?: Record<string, unknown>
+  }
+}
 
 function todayIso(): string {
   const d = new Date()
@@ -82,6 +128,11 @@ const AI_IDEA_PRESETS = [
 
 export default function StrategyLabPage() {
   const { theme } = useTheme()
+  const backtestTask = useBackgroundTask<BacktestRunDetail>(STRATEGY_BACKTEST_TASK)
+  const aiGenTask = useBackgroundTask<AiGenPayload>(STRATEGY_AI_GEN_TASK)
+  const paperRunTask = useBackgroundTask<{ id: number; name: string; state: PaperTradingStateView }>(STRATEGY_PAPER_RUN_TASK)
+  const cachedDraft = useMemo(() => getPageStateCache<StrategyLabDraft>(STRATEGY_LAB_DRAFT_CACHE), [])
+
   const [loadingInit, setLoadingInit] = useState(true)
   const [templates, setTemplates] = useState<StrategyTemplateItem[]>([])
   const [aiPromptSpec, setAiPromptSpec] = useState('')
@@ -90,33 +141,39 @@ export default function StrategyLabPage() {
   const [demoReadOnly, setDemoReadOnly] = useState(false)
   const [aiAvailable, setAiAvailable] = useState(false)
 
-  // 当前编辑中的策略状态
-  const [activeTemplateKey, setActiveTemplateKey] = useState<string>('')
-  const [currentStrategyId, setCurrentStrategyId] = useState<number | null>(null)
-  const [strategyName, setStrategyName] = useState('多 ETF 动量强弱轮动 + 均线避险')
-  const [strategyDesc, setStrategyDesc] = useState('')
-  const [code, setCode] = useState('')
-  const [symbols, setSymbols] = useState<string[]>(['510300', '159915', '513100', '518880'])
-  const [benchmark, setBenchmark] = useState('510300')
-  const [startDate, setStartDate] = useState(() => yearsAgoIso(3))
-  const [endDate, setEndDate] = useState(() => todayIso())
-  const [activeRangeTag, setActiveRangeTag] = useState<'1y' | '3y' | '5y' | '10y' | 'custom'>('3y')
-  const [initialCapital, setInitialCapital] = useState<number>(100000)
-  const [executionMode, setExecutionMode] = useState<'NEXT_OPEN' | 'SAME_CLOSE'>('NEXT_OPEN')
-  const [feeConfig, setFeeConfig] = useState<FeeConfig>(DEFAULT_FEE)
-  const [paramsObj, setParamsObj] = useState<Record<string, unknown>>({})
+  // 当前编辑中的策略状态（优先恢复用户本会话的跨页草稿与运行结果）
+  const [activeTemplateKey, setActiveTemplateKey] = useState<string>(() => cachedDraft?.activeTemplateKey ?? '')
+  const [currentStrategyId, setCurrentStrategyId] = useState<number | null>(() => cachedDraft?.currentStrategyId ?? null)
+  const [strategyName, setStrategyName] = useState(() => cachedDraft?.strategyName ?? '多 ETF 动量强弱轮动 + 均线避险')
+  const [strategyDesc, setStrategyDesc] = useState(() => cachedDraft?.strategyDesc ?? '')
+  const [code, setCode] = useState(() => cachedDraft?.code ?? '')
+  const [symbols, setSymbols] = useState<string[]>(() => cachedDraft?.symbols ?? ['510300', '159915', '513100', '518880'])
+  const [benchmark, setBenchmark] = useState(() => cachedDraft?.benchmark ?? '510300')
+  const [startDate, setStartDate] = useState(() => cachedDraft?.startDate ?? yearsAgoIso(3))
+  const [endDate, setEndDate] = useState(() => cachedDraft?.endDate ?? todayIso())
+  const [activeRangeTag, setActiveRangeTag] = useState<'1y' | '3y' | '5y' | '10y' | 'custom'>(
+    () => cachedDraft?.activeRangeTag ?? '3y',
+  )
+  const [initialCapital, setInitialCapital] = useState<number>(() => cachedDraft?.initialCapital ?? 100000)
+  const [executionMode, setExecutionMode] = useState<'NEXT_OPEN' | 'SAME_CLOSE'>(
+    () => cachedDraft?.executionMode ?? 'NEXT_OPEN',
+  )
+  const [feeConfig, setFeeConfig] = useState<FeeConfig>(() => cachedDraft?.feeConfig ?? DEFAULT_FEE)
+  const [paramsObj, setParamsObj] = useState<Record<string, unknown>>(() => cachedDraft?.paramsObj ?? {})
   const [jsonParamMode, setJsonParamMode] = useState(false)
-  const [paramsJsonText, setParamsJsonText] = useState('{}')
-  const [paperCandidate, setPaperCandidate] = useState(false)
+  const [paramsJsonText, setParamsJsonText] = useState(() => JSON.stringify(cachedDraft?.paramsObj ?? {}, null, 2))
+  const [paperCandidate, setPaperCandidate] = useState(() => cachedDraft?.paperCandidate ?? false)
 
   // 校验、运行与列表状态
   const [validation, setValidation] = useState<ValidateStrategyResult | null>(null)
   const [validating, setValidating] = useState(false)
-  const [running, setRunning] = useState(false)
   const [saving, setSaving] = useState(false)
   const [savedStrategies, setSavedStrategies] = useState<SavedStrategySummary[]>([])
   const [runHistory, setRunHistory] = useState<BacktestRunSummary[]>([])
-  const [currentRun, setCurrentRun] = useState<BacktestRunDetail | null>(null)
+  const [currentRun, setCurrentRun] = useState<BacktestRunDetail | null>(() => {
+    if (backtestTask?.status === 'success' && backtestTask.data) return backtestTask.data
+    return cachedDraft?.currentRun ?? null
+  })
 
   // UI 交互状态
   const [banner, setBanner] = useState<{ kind: 'info' | 'warn' | 'error' | 'ok'; text: string } | null>(null)
@@ -124,8 +181,13 @@ export default function StrategyLabPage() {
   const [showPromptModal, setShowPromptModal] = useState(false)
   const [showAiDrawer, setShowAiDrawer] = useState(false)
   const [aiPromptInput, setAiPromptInput] = useState('')
-  const [aiGenerating, setAiGenerating] = useState(false)
-  const [aiExplanation, setAiExplanation] = useState('')
+  const [aiExplanation, setAiExplanation] = useState(() => cachedDraft?.aiExplanation ?? '')
+
+  const running = backtestTask?.status === 'running'
+  const aiGenerating = aiGenTask?.status === 'running'
+  const lastBacktestRunId = useRef<number>(backtestTask?.status === 'success' ? backtestTask.runId : 0)
+  const lastAiGenRunId = useRef<number>(aiGenTask?.status === 'success' ? aiGenTask.runId : 0)
+  const lastPaperRunId = useRef<number>(paperRunTask?.status === 'success' ? paperRunTask.runId : 0)
 
   // ETF 搜索与实盘持仓导入
   const [etfQuery, setEtfQuery] = useState('')
@@ -222,13 +284,14 @@ export default function StrategyLabPage() {
         setCanExecute(Boolean(data.canExecute))
         setDemoReadOnly(Boolean(data.demoReadOnly))
         setAiAvailable(Boolean(data.aiAvailable))
-        if (data.defaultFeeConfig) {
+        const existingDraft = getPageStateCache<StrategyLabDraft>(STRATEGY_LAB_DRAFT_CACHE)
+        if (data.defaultFeeConfig && !existingDraft?.code) {
           setFeeConfig(data.defaultFeeConfig)
         }
-        if (data.templates && data.templates.length > 0) {
+        if (data.templates && data.templates.length > 0 && !existingDraft?.code) {
           applyTemplate(data.templates[0])
         }
-        if (data.demoSampleRun) {
+        if (data.demoSampleRun && !existingDraft?.currentRun) {
           setCurrentRun(data.demoSampleRun)
           const firstSym = data.demoSampleRun.symbols?.[0] || '510300'
           setSelectedChartSymbol(firstSym)
@@ -293,6 +356,81 @@ export default function StrategyLabPage() {
       setSelectedChartSymbol(syms[0])
     }
   }, [currentRun, selectedChartSymbol])
+
+  // 实时保存编辑草稿与当前回测结果到用户会话缓存，切页后原样恢复
+  useEffect(() => {
+    if (loadingInit || !code) return
+    setPageStateCache<StrategyLabDraft>(STRATEGY_LAB_DRAFT_CACHE, {
+      activeTemplateKey,
+      currentStrategyId,
+      strategyName,
+      strategyDesc,
+      code,
+      symbols,
+      benchmark,
+      startDate,
+      endDate,
+      activeRangeTag,
+      initialCapital,
+      executionMode,
+      feeConfig,
+      paramsObj,
+      paperCandidate,
+      currentRun,
+      aiExplanation,
+    })
+  }, [
+    loadingInit,
+    activeTemplateKey,
+    currentStrategyId,
+    strategyName,
+    strategyDesc,
+    code,
+    symbols,
+    benchmark,
+    startDate,
+    endDate,
+    activeRangeTag,
+    initialCapital,
+    executionMode,
+    feeConfig,
+    paramsObj,
+    paperCandidate,
+    currentRun,
+    aiExplanation,
+  ])
+
+  // 后台沙箱回测 / AI 生成代码 / 模拟盘核算完成后自动同步到页面
+  useEffect(() => {
+    if (backtestTask?.status === 'success' && backtestTask.data && backtestTask.runId !== lastBacktestRunId.current) {
+      lastBacktestRunId.current = backtestTask.runId
+      setCurrentRun(backtestTask.data)
+      void refreshSavedLists()
+    }
+  }, [backtestTask?.status, backtestTask?.runId, backtestTask?.data, refreshSavedLists])
+
+  useEffect(() => {
+    if (aiGenTask?.status === 'success' && aiGenTask.data && aiGenTask.runId !== lastAiGenRunId.current) {
+      lastAiGenRunId.current = aiGenTask.runId
+      const d = aiGenTask.data
+      setCode(d.code)
+      setAiExplanation(d.explanation || '')
+      const meta = d.meta || {}
+      if (meta.name) setStrategyName(meta.name)
+      if (meta.description) setStrategyDesc(meta.description)
+      if (Array.isArray(meta.symbols) && meta.symbols.length > 0) setSymbols(meta.symbols)
+      if (meta.benchmark) setBenchmark(meta.benchmark)
+      if (meta.params && typeof meta.params === 'object') syncParamsState(meta.params)
+    }
+  }, [aiGenTask?.status, aiGenTask?.runId, aiGenTask?.data, syncParamsState])
+
+  useEffect(() => {
+    if (paperRunTask?.status === 'success' && paperRunTask.data && paperRunTask.runId !== lastPaperRunId.current) {
+      lastPaperRunId.current = paperRunTask.runId
+      setPaperResultOverride(prev => ({ ...prev, [paperRunTask.data!.id]: paperRunTask.data!.state }))
+      void refreshSavedLists()
+    }
+  }, [paperRunTask?.status, paperRunTask?.runId, paperRunTask?.data, refreshSavedLists])
 
   const handleValidateAndExtract = useCallback(
     async (sourceCode: string, applyExtractedMeta: boolean, fileTitleHint?: string) => {
@@ -448,36 +586,52 @@ export default function StrategyLabPage() {
     const effectiveParams = parseEffectiveParams()
     if (!effectiveParams) return
 
-    setRunning(true)
     setBanner(null)
+    const runTitle = strategyName.trim() || '未命名 ETF 策略'
     try {
-      const res = await runStrategyBacktest({
-        strategyId: currentStrategyId,
-        strategyName: strategyName.trim() || '未命名 ETF 策略',
-        code,
-        symbols,
-        benchmark: benchmark.trim() || symbols[0],
-        startDate,
-        endDate,
-        initialCapital,
-        executionMode,
-        params: effectiveParams,
-        feeConfig,
+      const data = await runBackgroundTask<BacktestRunDetail>({
+        key: STRATEGY_BACKTEST_TASK,
+        title: `策略回测 · ${runTitle}`,
+        route: '/strategy-lab',
+        detail: `${symbols.length} 只 ETF · ${startDate} ~ ${endDate}`,
+        executor: async () => {
+          const res = await runStrategyBacktest({
+            strategyId: currentStrategyId,
+            strategyName: runTitle,
+            code,
+            symbols,
+            benchmark: benchmark.trim() || symbols[0],
+            startDate,
+            endDate,
+            initialCapital,
+            executionMode,
+            params: effectiveParams,
+            feeConfig,
+          })
+          if (res.code !== 200 || !res.data) {
+            throw new Error(res.message || '回测请求未成功')
+          }
+          return res.data
+        },
+        summarize: d =>
+          d.status === 'FAILED'
+            ? `运行失败：${d.errorMessage || '请检查沙箱日志'}`
+            : `回测完成（${d.startDate} ~ ${d.endDate}，耗时 ${d.durationMs} ms）`,
+        onSuccess: d => {
+          const prev = getPageStateCache<StrategyLabDraft>(STRATEGY_LAB_DRAFT_CACHE)
+          if (prev) setPageStateCache(STRATEGY_LAB_DRAFT_CACHE, { ...prev, currentRun: d })
+        },
       })
-      if (res.code !== 200 || !res.data) {
-        setBanner({ kind: 'error', text: res.message || '回测请求未成功' })
-        return
-      }
-      setCurrentRun(res.data)
-      if (res.data.status === 'FAILED') {
+      setCurrentRun(data)
+      if (data.status === 'FAILED') {
         setBanner({
           kind: 'error',
-          text: res.data.errorMessage || '策略运行出错，请检查沙箱日志或代码行号提示',
+          text: data.errorMessage || '策略运行出错，请检查沙箱日志或代码行号提示',
         })
       } else {
         setBanner({
           kind: 'ok',
-          text: `沙箱回测完成（耗时 ${res.data.durationMs} ms，区间 ${res.data.startDate} ~ ${res.data.endDate}）`,
+          text: `沙箱回测完成（耗时 ${data.durationMs} ms，区间 ${data.startDate} ~ ${data.endDate}）`,
         })
         setTimeout(() => {
           resultAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -488,8 +642,6 @@ export default function StrategyLabPage() {
       const anyErr = err as { response?: { data?: { message?: string } }; message?: string }
       const msg = anyErr?.response?.data?.message || anyErr?.message || '回测运行失败'
       setBanner({ kind: 'error', text: msg })
-    } finally {
-      setRunning(false)
     }
   }
 
@@ -598,39 +750,62 @@ export default function StrategyLabPage() {
   }
 
   const handleAiGenerate = async () => {
-    if (!aiPromptInput.trim()) {
+    const promptText = aiPromptInput.trim()
+    if (!promptText) {
       setBanner({ kind: 'warn', text: '请先输入你想研究的策略思路或改码需求' })
       return
     }
-    setAiGenerating(true)
     setAiExplanation('')
     try {
-      const res = await generateStrategyWithAi(aiPromptInput.trim(), code, symbols)
-      if (res.code === 200 && res.data) {
-        setCode(res.data.code)
-        setAiExplanation(res.data.explanation || '')
-        const meta = res.data.meta || {}
-        if (meta.name) setStrategyName(meta.name)
-        if (meta.description) setStrategyDesc(meta.description)
-        if (Array.isArray(meta.symbols) && meta.symbols.length > 0) setSymbols(meta.symbols)
-        if (meta.benchmark) setBenchmark(meta.benchmark)
-        if (meta.params && typeof meta.params === 'object') syncParamsState(meta.params)
-        if (res.data.valid) {
-          setBanner({ kind: 'ok', text: 'AI 已生成策略代码并通过 AST 安全沙箱检查，可直接点击「运行沙箱回测」！' })
-        } else {
-          setBanner({
-            kind: 'warn',
-            text: `AI 代码已生成，但存在校验提示：${res.data.validationWarning || '请核对代码'}`,
-          })
-        }
+      const gen = await runBackgroundTask<AiGenPayload>({
+        key: STRATEGY_AI_GEN_TASK,
+        title: '策略回测 · AI 生成/改写代码',
+        route: '/strategy-lab',
+        detail: promptText.length > 36 ? `${promptText.slice(0, 36)}…` : promptText,
+        executor: async () => {
+          const res = await generateStrategyWithAi(promptText, code, symbols)
+          if (res.code === 200 && res.data) {
+            return res.data
+          }
+          throw new Error(res.message || 'AI 生成策略代码失败')
+        },
+        summarize: d => (d.valid ? 'AI 策略代码已生成并通过安全沙箱校验' : 'AI 代码已生成（含校验提示）'),
+        onSuccess: d => {
+          const prev = getPageStateCache<StrategyLabDraft>(STRATEGY_LAB_DRAFT_CACHE)
+          if (prev) {
+            const meta = d.meta || {}
+            setPageStateCache<StrategyLabDraft>(STRATEGY_LAB_DRAFT_CACHE, {
+              ...prev,
+              code: d.code,
+              aiExplanation: d.explanation || '',
+              strategyName: meta.name || prev.strategyName,
+              strategyDesc: meta.description || prev.strategyDesc,
+              symbols: Array.isArray(meta.symbols) && meta.symbols.length > 0 ? meta.symbols : prev.symbols,
+              benchmark: meta.benchmark || prev.benchmark,
+              paramsObj: meta.params && typeof meta.params === 'object' ? meta.params : prev.paramsObj,
+            })
+          }
+        },
+      })
+      setCode(gen.code)
+      setAiExplanation(gen.explanation || '')
+      const meta = gen.meta || {}
+      if (meta.name) setStrategyName(meta.name)
+      if (meta.description) setStrategyDesc(meta.description)
+      if (Array.isArray(meta.symbols) && meta.symbols.length > 0) setSymbols(meta.symbols)
+      if (meta.benchmark) setBenchmark(meta.benchmark)
+      if (meta.params && typeof meta.params === 'object') syncParamsState(meta.params)
+      if (gen.valid) {
+        setBanner({ kind: 'ok', text: 'AI 已生成策略代码并通过 AST 安全沙箱检查，可直接点击「运行沙箱回测」！' })
       } else {
-        setBanner({ kind: 'error', text: res.message || 'AI 生成策略代码失败' })
+        setBanner({
+          kind: 'warn',
+          text: `AI 代码已生成，但存在校验提示：${gen.validationWarning || '请核对代码'}`,
+        })
       }
     } catch (err: unknown) {
       const anyErr = err as { response?: { data?: { message?: string } }; message?: string }
       setBanner({ kind: 'error', text: anyErr?.response?.data?.message || anyErr?.message || 'AI 生成请求超时或失败' })
-    } finally {
-      setAiGenerating(false)
     }
   }
 
@@ -741,20 +916,33 @@ export default function StrategyLabPage() {
   const handleRunPaperNow = async (id: number, name: string, push: boolean) => {
     setPaperBusyId(id)
     try {
-      const res = await runPaperTradingNowApi(id, push)
-      if (res.code === 200 && res.data) {
-        const st = res.data
-        setPaperResultOverride(prev => ({ ...prev, [id]: st }))
-        setBanner({
-          kind: st.errorMessage ? 'error' : 'ok',
-          text: st.errorMessage
-            ? `「${name}」模拟盘运算失败：${st.errorMessage}`
-            : `「${name}」模拟盘信号已核算（${st.lastSignalDate || '最新交易日'}）：${st.signalHeadline}${st.pushed ? ` · 已推送至 ${st.pushedChannels} 个渠道` : ''}`,
-        })
-        await refreshSavedLists()
-      } else {
-        setBanner({ kind: 'error', text: res.message || '执行模拟盘核算失败' })
-      }
+      const packed = await runBackgroundTask<{ id: number; name: string; state: PaperTradingStateView }>({
+        key: STRATEGY_PAPER_RUN_TASK,
+        title: `策略回测 · 模拟盘核算 (${name})`,
+        route: '/strategy-lab',
+        detail: push ? '核算最新交易日信号并同步推送通知' : '核算最新交易日模拟盘信号与样本外净值',
+        meta: { strategyId: id },
+        executor: async () => {
+          const res = await runPaperTradingNowApi(id, push)
+          if (res.code === 200 && res.data) {
+            return { id, name, state: res.data }
+          }
+          throw new Error(res.message || '执行模拟盘核算失败')
+        },
+        summarize: ({ state: st }) =>
+          st.errorMessage
+            ? `运算失败：${st.errorMessage}`
+            : `信号已核算（${st.lastSignalDate || '最新交易日'}）：${st.signalHeadline}`,
+      })
+      const st = packed.state
+      setPaperResultOverride(prev => ({ ...prev, [id]: st }))
+      setBanner({
+        kind: st.errorMessage ? 'error' : 'ok',
+        text: st.errorMessage
+          ? `「${name}」模拟盘运算失败：${st.errorMessage}`
+          : `「${name}」模拟盘信号已核算（${st.lastSignalDate || '最新交易日'}）：${st.signalHeadline}${st.pushed ? ` · 已推送至 ${st.pushedChannels} 个渠道` : ''}`,
+      })
+      await refreshSavedLists()
     } catch (err: unknown) {
       const anyErr = err as { response?: { data?: { message?: string } }; message?: string }
       setBanner({ kind: 'error', text: anyErr?.response?.data?.message || anyErr?.message || '模拟盘核算超时或失败' })
@@ -910,6 +1098,8 @@ export default function StrategyLabPage() {
         </div>
       </section>
 
+      <TaskStatusBanner tasks={[backtestTask, aiGenTask, paperRunTask]} showSuccess={true} showError={false} />
+
       {demoReadOnly && (
         <div className="sl-banner sl-banner-warn">
           <span>
@@ -1058,7 +1248,9 @@ export default function StrategyLabPage() {
           <div className="sl-paper-grid">
             {savedStrategies.map(s => {
               const pState = paperResultOverride[s.id] || s.paperState || null
-              const busy = paperBusyId === s.id
+              const busy =
+                paperBusyId === s.id ||
+                (paperRunTask?.status === 'running' && paperRunTask.meta?.strategyId === s.id)
               return (
                 <div
                   key={s.id}

@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
+import TaskStatusBanner from '../components/TaskStatusBanner'
 import { useAuth } from '../context/AuthContext'
+import {
+  getPageStateCache,
+  runBackgroundTask,
+  setPageStateCache,
+  useBackgroundTask,
+} from '../utils/backgroundTasks'
 import {
   archiveDailyMarketPulse,
   fetchMarketPulse,
@@ -332,11 +339,17 @@ interface SelectedNewsModalState {
   etfContext?: EtfPulseCard
 }
 
+const MARKET_WATCH_REFRESH_TASK = 'market-watch:refresh'
+const MARKET_WATCH_ARCHIVE_TASK = 'market-watch:archive'
+const MARKET_WATCH_SNAPSHOT_CACHE = 'market-watch:snapshot'
+
 export default function MarketWatch() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'ADMIN'
   const isDemo = user?.accountType === 'DEMO'
   const canSeePublicDigest = isDemo || isAdmin
+  const refreshTask = useBackgroundTask<PulseSnapshot>(MARKET_WATCH_REFRESH_TASK)
+  const archiveTask = useBackgroundTask<boolean>(MARKET_WATCH_ARCHIVE_TASK)
 
   const storageKey = `briefmind_pulse_custom_etfs_${user?.id ?? 'guest'}`
   const portfolioStorageKey = `briefmind_etf_portfolio_v1_${user?.id ?? 0}`
@@ -387,14 +400,38 @@ export default function MarketWatch() {
     return Array.from(merged).slice(0, 15)
   }, [customCodes, portfolio])
 
-  const [snapshot, setSnapshot] = useState<PulseSnapshot | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
-  const [archiving, setArchiving] = useState(false)
+  const [snapshot, setSnapshot] = useState<PulseSnapshot | null>(
+    () => getPageStateCache<PulseSnapshot>(MARKET_WATCH_SNAPSHOT_CACHE) ?? null,
+  )
+  const [loading, setLoading] = useState(() => !getPageStateCache<PulseSnapshot>(MARKET_WATCH_SNAPSHOT_CACHE))
   const [archiveTick, setArchiveTick] = useState(0)
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [errorMsg, setErrorMsg] = useState('')
   const [toastMsg, setToastMsg] = useState('')
+  const refreshing = refreshTask?.status === 'running'
+  const archiving = archiveTask?.status === 'running'
+  const lastRefreshRunId = useRef<number>(refreshTask?.status === 'success' ? refreshTask.runId : 0)
+  const lastArchiveRunId = useRef<number>(archiveTask?.status === 'success' ? archiveTask.runId : 0)
+
+  // 后台实时抓取或归档任务完成时，自动同步最新快照与日报归档
+  useEffect(() => {
+    if (refreshTask?.status === 'success' && refreshTask.data && refreshTask.runId !== lastRefreshRunId.current) {
+      lastRefreshRunId.current = refreshTask.runId
+      setSnapshot(refreshTask.data)
+      setSpotlightIndex(0)
+      setLoading(false)
+    } else if (refreshTask?.status === 'success' && refreshTask.data && !snapshot) {
+      setSnapshot(refreshTask.data)
+      setLoading(false)
+    }
+  }, [refreshTask?.status, refreshTask?.runId, refreshTask?.data, snapshot])
+
+  useEffect(() => {
+    if (archiveTask?.status === 'success' && archiveTask.runId !== lastArchiveRunId.current) {
+      lastArchiveRunId.current = archiveTask.runId
+      setArchiveTick(v => v + 1)
+    }
+  }, [archiveTask?.status, archiveTask?.runId])
 
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL')
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('ALL')
@@ -422,23 +459,53 @@ export default function MarketWatch() {
 
   const loadPulse = useCallback(
     async (codes: string[], force: boolean) => {
-      const seq = ++reqSeqRef.current
-      if (force) {
-        setRefreshing(true)
-      } else if (!snapshot) {
-        setLoading(true)
-      }
       setErrorMsg('')
+      if (force) {
+        try {
+          const data = await runBackgroundTask<PulseSnapshot>({
+            key: MARKET_WATCH_REFRESH_TASK,
+            title: '市场观察 · 实时抓取研判',
+            route: '/market-watch',
+            detail: '穿透缓存抓取大盘行情、全球风向与 7×24 快讯',
+            executor: async () => {
+              const res = isAdmin ? await refreshMarketPulse(codes) : await fetchMarketPulse(codes)
+              if (res.code === 200 && res.data) {
+                return res.data
+              }
+              if (res.code === 429) {
+                throw Object.assign(new Error(res.message || '行情源限流，请稍后再试'), { code: 'rate_limited' })
+              }
+              throw new Error(res.message || '获取市场消息面失败')
+            },
+            summarize: snap => `已更新 ${snap.etfs.length} 只 ETF 消息面与大盘研判`,
+            onSuccess: snap => {
+              setPageStateCache(MARKET_WATCH_SNAPSHOT_CACHE, snap)
+            },
+          })
+          setSnapshot(data)
+          setSpotlightIndex(0)
+          setToastMsg('已实时抓取最新大盘行情、全球风向与 7×24 消息面并完成研判')
+        } catch (err: unknown) {
+          const e = err as { code?: string; response?: { status?: number; data?: { message?: string } }; message?: string }
+          if (e?.code === 'rate_limited' || e?.response?.status === 429) {
+            setAutoRefresh(false)
+          }
+          setErrorMsg(`拉取消息面数据失败：${e?.response?.data?.message || e?.message || '网络请求异常'}`)
+        } finally {
+          setLoading(false)
+        }
+        return
+      }
 
+      const seq = ++reqSeqRef.current
+      if (!snapshot) setLoading(true)
       try {
-        const res = force && isAdmin ? await refreshMarketPulse(codes) : await fetchMarketPulse(codes)
+        const res = await fetchMarketPulse(codes)
         if (seq !== reqSeqRef.current) return
         if (res.code === 200 && res.data) {
+          setPageStateCache(MARKET_WATCH_SNAPSHOT_CACHE, res.data)
           setSnapshot(res.data)
           setSpotlightIndex(0)
-          if (force) {
-            setToastMsg('已实时抓取最新大盘行情、全球风向与 7×24 消息面并完成研判')
-          }
         } else {
           if (res.code === 429) {
             setAutoRefresh(false)
@@ -456,7 +523,6 @@ export default function MarketWatch() {
       } finally {
         if (seq === reqSeqRef.current) {
           setLoading(false)
-          setRefreshing(false)
         }
       }
     },
@@ -554,21 +620,25 @@ export default function MarketWatch() {
 
   const handleArchiveReport = async () => {
     if (!isAdmin || archiving) return
-    setArchiving(true)
     setErrorMsg('')
     try {
-      const res = await archiveDailyMarketPulse()
-      if (res.code === 200) {
-        setToastMsg('今日大盘与 ETF 消息面日报已生成并归档，同时已写入历史回测账本')
-        setArchiveTick(v => v + 1)
-        setActiveBottomTab('DAILY_REPORTS')
-      } else {
-        setErrorMsg(res.message || '归档失败')
-      }
+      await runBackgroundTask<boolean>({
+        key: MARKET_WATCH_ARCHIVE_TASK,
+        title: '市场观察 · 归档今日日报',
+        route: '/market-watch',
+        detail: '正在固化大盘与 ETF 消息面日报并写入历史回测账本',
+        executor: async () => {
+          const res = await archiveDailyMarketPulse()
+          if (res.code === 200) return true
+          throw new Error(res.message || '归档失败')
+        },
+        summarize: () => '今日大盘与 ETF 消息面日报已归档',
+      })
+      setToastMsg('今日大盘与 ETF 消息面日报已生成并归档，同时已写入历史回测账本')
+      setArchiveTick(v => v + 1)
+      setActiveBottomTab('DAILY_REPORTS')
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.message || err?.message || '归档请求失败')
-    } finally {
-      setArchiving(false)
     }
   }
 
@@ -694,6 +764,8 @@ export default function MarketWatch() {
           )}
         </div>
       </header>
+
+      <TaskStatusBanner tasks={[refreshTask, archiveTask]} showSuccess={true} showError={false} />
 
       {toastMsg && (
         <div className="mp-banner mp-banner-ok" role="status">
