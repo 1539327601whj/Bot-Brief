@@ -65,6 +65,7 @@ python -m pytest automation/tests/test_warehouse_eastmoney.py -q
 6. Java 与 Python 的限流冷却 key 尚未完全统一：交互是 `eastmoney:interactive`，批量是 `eastmoney:batch`，域名族另有 key。改限流前先读 `SharedRateLimitStore` 与 `automation/warehouse/rate_limit.py`。
 7. 前端主题颜色只能用 `frontend/src/index.css` 的语义 token，不要在组件里写死颜色。
 8. 后端 `CodeLookupV2DTO` 与前端 `frontend/src/pages/codeLookup/types.ts` 是手工镜像，改一处必须同步另一处，并更新 JSON 契约测试。
+9. **严禁在 `frontend/vite.config.ts` 手拆 `vendor-antd` / `vendor-react` / `vendor-markdown` 等 React 生态 `manualChunks`**（Rollup 会把 CommonJS helper 打入 `vendor-antd` 与 `vendor-react` 形成双向循环依赖导致整站白屏；只允许拆零 React 依赖的 `echarts/zrender`，且 `npm run build` 已内置 `frontend/scripts/check-chunk-cycles.mjs` 强拦截）。
 
 ## 6. 用户投资画像（产品前提）
 
