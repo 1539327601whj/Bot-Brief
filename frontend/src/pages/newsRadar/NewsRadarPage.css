@@ -2239,3 +2239,149 @@
   padding-top: 4px;
   border-top: 1px solid var(--border);
 }
+
+/* 已发生重大事件弹窗多维筛选栏补充样式（日期 + ETF + 关键词） */
+.nr-occ-filter-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.nr-occ-filter-split {
+  justify-content: space-between;
+}
+
+.nr-occ-inline-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.nr-occ-kw-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 210px;
+  max-width: 310px;
+}
+
+.nr-occ-etf-filter-box {
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nr-occ-etf-filter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nr-occ-etf-search {
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: rgba(var(--input-bg-rgb), 0.85);
+  color: var(--text);
+  font-size: 12px;
+  width: 225px;
+  max-width: 100%;
+  outline: none;
+}
+
+.nr-occ-etf-search:focus {
+  border-color: rgba(var(--teal-rgb), 0.65);
+}
+
+.nr-occ-etf-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.nr-occ-etf-cnt {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(var(--surface-2-rgb), 0.92);
+  color: var(--text-muted);
+}
+
+.nr-etf-chip.active .nr-occ-etf-cnt {
+  background: rgba(var(--teal-rgb), 0.22);
+  color: var(--teal);
+}
+
+.nr-occ-etf-more {
+  padding: 2px 6px;
+}
+
+.nr-occ-active-bar {
+  padding: 7px 11px;
+}
+
+.nr-occ-time-btn {
+  border: none;
+  background: transparent;
+  padding: 1px 4px;
+  border-radius: 5px;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.nr-occ-time-btn:hover {
+  background: rgba(var(--surface-2-rgb), 0.85);
+  color: var(--teal);
+}
+
+.nr-occ-etf-row.is-pinned {
+  border-color: rgba(var(--teal-rgb), 0.55);
+  background: rgba(var(--teal-rgb), 0.08);
+}
+
+.nr-impact-jump-btn {
+  border: none;
+  border-left: 1px solid rgba(var(--tint-rgb), 0.1);
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.nr-zone-switches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.nr-switch-pill.is-checked {
+  border-color: rgba(var(--teal-rgb), 0.48);
+  background: rgba(var(--teal-rgb), 0.1);
+  color: var(--teal);
+}
+
+.nr-switch-count {
+  margin-left: 5px;
+  font-style: normal;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(var(--surface-2-rgb), 0.85);
+  color: var(--text-muted);
+}
+
+.nr-switch-pill.is-checked .nr-switch-count {
+  background: rgba(var(--teal-rgb), 0.16);
+  color: var(--teal);
+}

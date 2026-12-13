@@ -4,6 +4,7 @@ import com.ai.daily.newsradar.MacroCalendarRepository.StoredCalendarRow;
 import com.ai.daily.newsradar.NewsRadarDTO.ImpactTarget;
 import com.ai.daily.newsradar.NewsRadarDTO.OccurredCalendarEvent;
 import com.ai.daily.newsradar.NewsRadarDTO.RelatedEventNews;
+import com.ai.daily.newsradar.NewsRadarDTO.TargetHeatItem;
 import com.ai.daily.newsradar.NewsRadarRepository.StoredNewsRow;
 import com.ai.daily.newsradar.NewsRadarRuleEngine.AnalyzedNews;
 import com.ai.daily.newsradar.NewsRadarRuleEngine.TargetSpec;
@@ -891,6 +892,17 @@ public final class MacroCalendarRuleEngine {
             else if ("BEARISH".equals(it.direction())) bearish.add(it);
             else neutral.add(it);
         }
+        // 待出结果事件若暂无事后 ETF 拆解，则用事前预估受影响 ETF 补全关联观察清单，确保按 ETF 筛选时可命中
+        if (bullish.isEmpty() && bearish.isEmpty() && neutral.isEmpty() && row.affectedCodes() != null) {
+            for (String code : row.affectedCodes()) {
+                TargetSpec spec = NewsRadarRuleEngine.findTarget(code);
+                if (spec != null) {
+                    neutral.add(new ImpactTarget(
+                            spec.code(), spec.name(), spec.groupLabel(), "NEUTRAL", "相关",
+                            "事前预估受影响标的，待结果公布后自动更新利好/利空方向", 70));
+                }
+            }
+        }
 
         Set<String> heldCanonical = new LinkedHashSet<>();
         Map<String, String> canonToHoldingName = new LinkedHashMap<>();
@@ -955,6 +967,144 @@ public final class MacroCalendarRuleEngine {
                 !matchedNames.isEmpty(),
                 matchedNames,
                 row.monitoredAt() == null ? null : row.monitoredAt().format(DT_FMT));
+    }
+
+    /** 将前端传入的 ETF 代码（含用户姐妹 ETF 持仓代码）解析为标准主题 ETF 代码集合。 */
+    public static Set<String> resolveSelectedCanonicalCodes(
+            List<String> targetCodes,
+            Map<String, String> userHoldings) {
+        Set<String> codes = new LinkedHashSet<>();
+        if (targetCodes == null || targetCodes.isEmpty()) return codes;
+        for (String raw : targetCodes) {
+            if (raw == null || raw.isBlank()) continue;
+            String t = raw.trim();
+            String holdingName = userHoldings == null ? null : userHoldings.get(t);
+            String canon = NewsRadarRuleEngine.canonicalTargetCode(t, holdingName);
+            codes.add(canon != null && !canon.isBlank() ? canon : t);
+        }
+        return codes;
+    }
+
+    /** 判断某条已发生事件是否命中指定 ETF 集合（检查利好 ETF、利空 ETF 与关联观察 ETF）。 */
+    public static boolean matchesTargets(OccurredCalendarEvent ev, Set<String> selectedCanonicalCodes) {
+        if (selectedCanonicalCodes == null || selectedCanonicalCodes.isEmpty()) return true;
+        for (ImpactTarget it : ev.bullishEtfs()) {
+            if (selectedCanonicalCodes.contains(it.code())) return true;
+        }
+        for (ImpactTarget it : ev.bearishEtfs()) {
+            if (selectedCanonicalCodes.contains(it.code())) return true;
+        }
+        for (ImpactTarget it : ev.neutralEtfs()) {
+            if (selectedCanonicalCodes.contains(it.code())) return true;
+        }
+        return false;
+    }
+
+    /** 判断事件针对当前所选 ETF 的有效方向（选定特定 ETF 时优先按该 ETF 自身的利好/利空判定，更符合交易直觉）。 */
+    public static String effectivePolarityForTargets(OccurredCalendarEvent ev, Set<String> selectedCanonicalCodes) {
+        if (!MacroCalendarRepository.STATUS_SETTLED.equals(ev.monitorStatus())) {
+            return "PENDING";
+        }
+        if (selectedCanonicalCodes == null || selectedCanonicalCodes.isEmpty()) {
+            return ev.stockPolarity() == null ? NewsRadarDTO.POLARITY_NEUTRAL : ev.stockPolarity();
+        }
+        boolean hasBull = ev.bullishEtfs().stream().anyMatch(i -> selectedCanonicalCodes.contains(i.code()));
+        boolean hasBear = ev.bearishEtfs().stream().anyMatch(i -> selectedCanonicalCodes.contains(i.code()));
+        if (hasBull && hasBear) return NewsRadarDTO.POLARITY_MIXED;
+        if (hasBull) return NewsRadarDTO.POLARITY_BULLISH;
+        if (hasBear) return NewsRadarDTO.POLARITY_BEARISH;
+        return NewsRadarDTO.POLARITY_NEUTRAL;
+    }
+
+    /** 按关键词匹配已发生事件（覆盖标题、结果摘要、国家地区、关联 ETF 名称与代码）。 */
+    public static boolean matchesKeyword(OccurredCalendarEvent ev, String keyword) {
+        if (keyword == null || keyword.isBlank()) return true;
+        String kw = keyword.trim().toLowerCase(Locale.ROOT);
+        if (ev.title() != null && ev.title().toLowerCase(Locale.ROOT).contains(kw)) return true;
+        if (ev.resultSummary() != null && ev.resultSummary().toLowerCase(Locale.ROOT).contains(kw)) return true;
+        if (ev.country() != null && ev.country().toLowerCase(Locale.ROOT).contains(kw)) return true;
+        if (ev.stockImpactReason() != null && ev.stockImpactReason().toLowerCase(Locale.ROOT).contains(kw)) return true;
+        for (ImpactTarget it : ev.bullishEtfs()) {
+            if (matchesImpactKeyword(it, kw)) return true;
+        }
+        for (ImpactTarget it : ev.bearishEtfs()) {
+            if (matchesImpactKeyword(it, kw)) return true;
+        }
+        for (ImpactTarget it : ev.neutralEtfs()) {
+            if (matchesImpactKeyword(it, kw)) return true;
+        }
+        return false;
+    }
+
+    private static boolean matchesImpactKeyword(ImpactTarget it, String kwLower) {
+        return (it.code() != null && it.code().contains(kwLower))
+                || (it.name() != null && it.name().toLowerCase(Locale.ROOT).contains(kwLower))
+                || (it.reason() != null && it.reason().toLowerCase(Locale.ROOT).contains(kwLower));
+    }
+
+    /** 汇总当前时间/条件下所有被命中的 ETF 选项及多空次数（供已发生事件弹窗快捷筛选胶囊展示）。 */
+    public static List<TargetHeatItem> computeEtfOptions(
+            List<OccurredCalendarEvent> events,
+            Map<String, String> userHoldings) {
+        Set<String> heldCanonical = new LinkedHashSet<>();
+        if (userHoldings != null) {
+            for (Map.Entry<String, String> e : userHoldings.entrySet()) {
+                heldCanonical.add(e.getKey());
+                String canon = NewsRadarRuleEngine.canonicalTargetCode(e.getKey(), e.getValue());
+                if (canon != null) heldCanonical.add(canon);
+            }
+        }
+
+        class Acc {
+            final String code;
+            final String name;
+            final String sector;
+            int total;
+            int bull;
+            int bear;
+            int neu;
+
+            Acc(String code, String name, String sector) {
+                this.code = code;
+                this.name = name;
+                this.sector = sector;
+            }
+        }
+
+        Map<String, Acc> map = new LinkedHashMap<>();
+        for (OccurredCalendarEvent ev : events) {
+            Set<String> countedInEvent = new LinkedHashSet<>();
+            for (ImpactTarget it : ev.bullishEtfs()) {
+                if (countedInEvent.add(it.code())) {
+                    Acc a = map.computeIfAbsent(it.code(), k -> new Acc(it.code(), it.name(), it.sector()));
+                    a.total++;
+                    a.bull++;
+                }
+            }
+            for (ImpactTarget it : ev.bearishEtfs()) {
+                if (countedInEvent.add(it.code())) {
+                    Acc a = map.computeIfAbsent(it.code(), k -> new Acc(it.code(), it.name(), it.sector()));
+                    a.total++;
+                    a.bear++;
+                }
+            }
+            for (ImpactTarget it : ev.neutralEtfs()) {
+                if (countedInEvent.add(it.code())) {
+                    Acc a = map.computeIfAbsent(it.code(), k -> new Acc(it.code(), it.name(), it.sector()));
+                    a.total++;
+                    a.neu++;
+                }
+            }
+        }
+
+        return map.values().stream()
+                .map(a -> new TargetHeatItem(
+                        a.code, a.name, a.sector, a.total, a.bull, a.bear, a.neu,
+                        heldCanonical.contains(a.code)))
+                .sorted(Comparator.comparing(TargetHeatItem::inUserPortfolio).reversed()
+                        .thenComparing(Comparator.comparingInt(TargetHeatItem::totalCount).reversed())
+                        .thenComparing(TargetHeatItem::code))
+                .toList();
     }
 
     public static String stockPolarityLabel(String polarity) {

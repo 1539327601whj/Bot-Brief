@@ -4,14 +4,20 @@
 
 ## 当前阶段
 
-已完成「事前预警」财经日历闭环监督与已发生重大事件复盘功能（ADR-032），以及全站 12 项精修加固与体验跃迁升级（ADR-030 / ADR-031）。
+已完成实时资讯高信噪比提纯与五源智能节流升级（ADR-033）、「事前预警」财经日历闭环监督与已发生重大事件复盘功能（ADR-032），以及全站 12 项精修加固与体验跃迁升级（ADR-030 / ADR-031）。
 
 ## 已完成
+
+- 2026-12-13：完成实时资讯高信噪比提纯、五源矩阵升级与分时段智能节流（ADR-033）：
+  - **五源权威快讯矩阵与源头瘦身**：`NewsRadarCrawlerClient` 移除新浪噪音最大的综合流 `tag_id=0`（保留 A股/宏观/行业/国际），新增「证券时报·人民财讯 7×24」（`stcn-7x24`，自带 `isRed`/`isTop` 标红）与「东方财富 7×24 要闻」（`em-7x24`，独立资讯 CDN `np-weblist.eastmoney.com`，仅抓 101 焦点 + 103 股市，自带 `titleColor` 标红与 `stockList` 个股代码，与 `push2` 行情完全隔离）。
+  - **双层降噪门禁、防误贴规则与存量噪音清扫**：`NewsRadarRuleEngine` 新增 `isHardNoise`、`shouldKeepOnIngest`、`isHighValue`、纯海外非中资事件隔离、海缆/手稿/消费投诉专项场景排除、ASCII 英文词边界校验（杜绝 `AIRBUS`/`DETAIL`/`RAIL` 误中 `AI`）、标题优先与正文频次门槛及高相关（`>=76`）持仓命中判定，同时修复跨源合并丢失 `stockCodes` 的缺陷；`NewsRadarService.purgeStoredNoise` 与 `NewsRadarRepository.deleteNoiseByIds` 自动清扫历史库残留噪音。
+  - **分时段节流与前端默认高价值视图**：复用 `ChinaTradingCalendar` 按交易日盘中 3 分钟 / 晚间 8 分钟 / 凌晨与周末及法定节假日 15 分钟自动节流；`GET /api/news-radar/feed` 与 `AiSummaryRequest` 新增 `highValueOnly`（默认 `true`）及 `filteredNoiseCount` 统计，前端 `NewsRadarPage.tsx` 默认开启「精简高价值（已滤杂讯 N 条）」并支持一键展开全部原始流。
+  - **验证**：扩展 `NewsRadarCrawlerClientTest`（人民财讯 + 东财 7×24 解析）与 `NewsRadarRuleEngineTest`（真实截图噪音拦截、纯海外隔离、英文词边界、分时段/节假日节流全覆盖），后端测试、前端构建、CSS 硬编码色值与合规禁止词扫描全绿。
 
 - 2026-12-13：完成「事前预警」重磅财经日历事后监督与已发生重大事件复盘功能（ADR-032）：
   - **监督归档表与启动幂等补建**：新增 `V23__macro_calendar_monitor.sql`（同步 `init.sql`）并扩展 `NewsRadarSchemaRepair` / `NewsRadarSchemaRepairRunner`，自动补建 `macro_calendar_event` 表记录日程从 `UPCOMING` → `PENDING_RESULT` → `SETTLED` 的完整监督状态。
   - **事前预警严格仅展示未来大事件 + 后端自动监督引擎**：升级 `MacroCalendarService` 使「未来 7 天重磅财经日历」严格剔除已到期或已公布日程并透出已发生监督计数；新增 `MacroCalendarRepository`、`MacroCalendarRuleEngine` 与 `MacroCalendarMonitorService`，每 15 分钟自动巡检并开放 `GET /api/news-radar/calendar/occurred` 与 `POST /api/news-radar/calendar/monitor`（Demo 只读拦截），融合官方实际值 vs 预期/前值、本地三源 7×24 快讯匹配、华尔街见闻时间窗报道核验及 DeepSeek 精标（带违规词拦截与纯规则兜底），客观产出事件结果、对股市整体利好/利空方向及拆分的利好/利空 ETF 列表。
-  - **前端红框入口与已发生重大事件复盘弹窗**：更新 `frontend/src/api/newsRadar.ts`、`NewsRadarPage.tsx`、`NewsRadarPage.css` 并新增 `OccurredCalendarModal.tsx`（0 硬编码色值、0 违规禁止词），在事前预警头部「收起日历」左侧新增带数量角标的「已发生重大事件」按钮与「事后监督中」状态指示；弹窗支持时间范围、股市多空方向与持仓筛选、一键监督核查，清晰展示事件公布结果、对股市利好/利空判定以及双栏「利好 ETF / 利空 ETF」具体标的与传导理由。
+  - **前端红框入口与已发生重大事件复盘弹窗**：更新 `frontend/src/api/newsRadar.ts`、`NewsRadarPage.tsx`、`NewsRadarPage.css` 并新增 `OccurredCalendarModal.tsx`（0 硬编码色值、0 违规禁止词），在事前预警头部「收起日历」左侧新增带数量角标的「已发生重大事件」按钮与「事后监督中」状态指示；弹窗支持按「指定某天 / 快捷日期 / 近 7·14·30 天」+「单选/多选 ETF（含名称/代码搜索、姐妹 ETF 别名映射与按所选 ETF 独立利好/利空筛选）」+「股市多空方向 / 仅看命中持仓 / 事件关键词」多维精准回查与一键监督核查，清晰展示事件公布结果、对股市利好/利空判定以及双栏「利好 ETF / 利空 ETF」具体标的与传导理由。
   - **验证**：新增 `MacroCalendarMonitorTest` 并扩展 `NewsRadarSchemaRepairTest`，CSS 硬编码色值与投研合规禁止词扫描全绿。
 
 - 2026-12-13：完成全站 12 项精修加固与体验跃迁升级（ADR-030 / ADR-031）：

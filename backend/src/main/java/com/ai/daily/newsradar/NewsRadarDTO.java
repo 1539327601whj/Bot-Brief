@@ -17,6 +17,8 @@ public final class NewsRadarDTO {
     public static final String TIER_L2 = "L2";
     public static final String TIER_L3 = "L3";
 
+    public static final String SOURCE_STCN = "人民财讯 7x24";
+    public static final String SOURCE_EM_7X24 = "东财快讯 7x24";
     public static final String SOURCE_SINA = "新浪财经 7x24";
     public static final String SOURCE_THS = "同花顺快讯";
     public static final String SOURCE_WSCN = "华尔街见闻 7x24";
@@ -115,8 +117,22 @@ public final class NewsRadarDTO {
             int bearishCount,
             int mixedCount,
             int neutralCount,
-            long totalStoredInDb
-    ) {}
+            long totalStoredInDb,
+            int filteredNoiseCount
+    ) {
+        public FeedStats(
+                int totalMatched,
+                int importantEffectiveCount,
+                int effectiveCount,
+                int bullishCount,
+                int bearishCount,
+                int mixedCount,
+                int neutralCount,
+                long totalStoredInDb) {
+            this(totalMatched, importantEffectiveCount, effectiveCount,
+                    bullishCount, bearishCount, mixedCount, neutralCount, totalStoredInDb, 0);
+        }
+    }
 
     /** 顶部目录与初始化响应。 */
     public record CatalogResponse(
@@ -164,8 +180,24 @@ public final class NewsRadarDTO {
             boolean onlyHoldings,
             String polarity,
             String tier,
-            String keyword
-    ) {}
+            String keyword,
+            Boolean highValueOnly
+    ) {
+        public AiSummaryRequest(
+                String date,
+                String range,
+                List<String> targets,
+                boolean onlyHoldings,
+                String polarity,
+                String tier,
+                String keyword) {
+            this(date, range, targets, onlyHoldings, polarity, tier, keyword, Boolean.TRUE);
+        }
+
+        public boolean effectiveHighValueOnly() {
+            return highValueOnly == null || highValueOnly;
+        }
+    }
 
     public record AiSummaryResponse(
             String scopeLabel,
@@ -286,8 +318,31 @@ public final class NewsRadarDTO {
             int neutralCount,
             int holdingHitCount,
             List<OccurredCalendarEvent> events,
+            List<String> availableDates,
+            List<TargetHeatItem> etfOptions,
             String disclaimer
-    ) {}
+    ) {
+        public OccurredCalendarResponse(
+                String generatedAt,
+                int days,
+                String lastMonitoredAt,
+                boolean readOnlyDemo,
+                int totalCount,
+                int settledCount,
+                int pendingCount,
+                int bullishCount,
+                int bearishCount,
+                int mixedCount,
+                int neutralCount,
+                int holdingHitCount,
+                List<OccurredCalendarEvent> events,
+                String disclaimer) {
+            this(generatedAt, days, lastMonitoredAt, readOnlyDemo,
+                    totalCount, settledCount, pendingCount,
+                    bullishCount, bearishCount, mixedCount, neutralCount, holdingHitCount,
+                    events, List.of(), List.of(), disclaimer);
+        }
+    }
 
     /** 手动触发事前预警日程监督核查响应（ADR-032）。 */
     public record CalendarMonitorResultResponse(

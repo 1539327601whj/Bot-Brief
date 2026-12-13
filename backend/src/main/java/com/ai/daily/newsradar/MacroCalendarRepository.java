@@ -211,13 +211,39 @@ public class MacroCalendarRepository {
 
     /** 查询已经到达时间或已公布实际值的历史重大事件（按发生时间倒序）。 */
     public List<StoredCalendarRow> findOccurredSince(LocalDateTime since, LocalDateTime now, int limit) {
-        int lim = Math.max(1, Math.min(200, limit));
+        int lim = Math.max(1, Math.min(250, limit));
         return jdbcTemplate.query(
                 "SELECT " + SELECT_COLS + "FROM macro_calendar_event "
                         + "WHERE event_time >= ? AND (event_time <= ? OR (actual IS NOT NULL AND actual <> '')) "
                         + "ORDER BY event_time DESC, importance DESC LIMIT ?",
                 (rs, i) -> mapRow(rs),
                 Timestamp.valueOf(since),
+                Timestamp.valueOf(now),
+                lim);
+    }
+
+    /** 精确按某一天查询已发生的重大事件（按发生时间倒序）。 */
+    public List<StoredCalendarRow> findOccurredByDate(LocalDate exactDate, LocalDateTime now, int limit) {
+        int lim = Math.max(1, Math.min(120, limit));
+        return jdbcTemplate.query(
+                "SELECT " + SELECT_COLS + "FROM macro_calendar_event "
+                        + "WHERE event_date = ? AND (event_time <= ? OR (actual IS NOT NULL AND actual <> '')) "
+                        + "ORDER BY event_time DESC, importance DESC LIMIT ?",
+                (rs, i) -> mapRow(rs),
+                Date.valueOf(exactDate),
+                Timestamp.valueOf(now),
+                lim);
+    }
+
+    /** 列出库内存在已发生重大事件的日期列表（倒序，供前端快捷日期胶囊选择）。 */
+    public List<String> listOccurredDates(LocalDateTime now, int limit) {
+        int lim = Math.max(1, Math.min(45, limit));
+        return jdbcTemplate.queryForList(
+                "SELECT DISTINCT DATE_FORMAT(event_date, '%Y-%m-%d') AS d "
+                        + "FROM macro_calendar_event "
+                        + "WHERE event_time <= ? OR (actual IS NOT NULL AND actual <> '') "
+                        + "ORDER BY event_date DESC LIMIT ?",
+                String.class,
                 Timestamp.valueOf(now),
                 lim);
     }

@@ -64,4 +64,45 @@ class NewsRadarCrawlerClientTest {
         assertEquals("https://wallstreetcn.com/livenews/3214393", wscn.get(0).url());
         assertFalse(wscn.get(0).tags().isEmpty());
     }
+
+    @Test
+    void parsesEastMoney7x24AndStcnJsonPayloads() {
+        String emJson = """
+                {"code":"1","message":"success","data":{"fastNewsList":[
+                  {"title":"周末要闻汇总：国常会重磅部署 靠前发力保持经济平稳运行",
+                   "summary":"【周末要闻汇总】国常会重磅部署，央行支持中央汇金发挥类平准基金功能。",
+                   "code":"202612133954304639",
+                   "titleColor":3,
+                   "showTime":"2026-12-13 14:00:12",
+                   "stockList":["90.BK0481","1.600519","0.000858","116.00100"]}
+                ]}}
+                """;
+        List<RawCrawledNews> em = NewsRadarCrawlerClient.parseEastMoney7x24Json(emJson, 101);
+        assertEquals(1, em.size());
+        assertEquals(NewsRadarDTO.SOURCE_EM_7X24, em.get(0).source());
+        assertTrue(em.get(0).sourceImportant());
+        assertEquals("https://finance.eastmoney.com/a/202612133954304639.html", em.get(0).url());
+        assertTrue(em.get(0).stockCodeHints().contains("600519"));
+        assertTrue(em.get(0).stockCodeHints().contains("000858"));
+        assertEquals(2, em.get(0).stockCodeHints().size());
+        assertNotNull(em.get(0).publishedAt());
+
+        String stcnJson = """
+                {"state":1,"msg":"操作成功","data":[
+                  {"id":4378910,
+                   "title":"央行：坚定维护资本市场平稳运行",
+                   "content":"人民财讯12月13日电，央行强调支持汇金公司发挥类平准基金作用。",
+                   "web_url":"/article/detail/4378910.html",
+                   "show_time":1797145970,
+                   "isRed":1,
+                   "isTop":0}
+                ]}
+                """;
+        List<RawCrawledNews> stcn = NewsRadarCrawlerClient.parseStcnJson(stcnJson, 20);
+        assertEquals(1, stcn.size());
+        assertEquals(NewsRadarDTO.SOURCE_STCN, stcn.get(0).source());
+        assertTrue(stcn.get(0).sourceImportant());
+        assertEquals("https://www.stcn.com/article/detail/4378910.html", stcn.get(0).url());
+        assertNotNull(stcn.get(0).publishedAt());
+    }
 }

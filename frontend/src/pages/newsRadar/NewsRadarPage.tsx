@@ -122,6 +122,7 @@ export default function NewsRadarPage() {
   const [tier, setTier] = useState<string>('ALL')
   const [source, setSource] = useState<string>('ALL')
   const [effectiveOnly, setEffectiveOnly] = useState<boolean>(false)
+  const [highValueOnly, setHighValueOnly] = useState<boolean>(true)
   const [keywordInput, setKeywordInput] = useState<string>('')
   const [appliedKeyword, setAppliedKeyword] = useState<string>('')
   const [targetSearch, setTargetSearch] = useState<string>('')
@@ -174,6 +175,7 @@ export default function NewsRadarPage() {
           tier,
           source,
           effectiveOnly,
+          highValueOnly,
           keyword: appliedKeyword || undefined,
           limit: pageSize,
           offset: opts?.appendOffset ?? 0,
@@ -202,7 +204,7 @@ export default function NewsRadarPage() {
         }
       }
     },
-    [exactDate, range, selectedTargets, onlyHoldings, polarity, tier, source, effectiveOnly, appliedKeyword],
+    [exactDate, range, selectedTargets, onlyHoldings, polarity, tier, source, effectiveOnly, highValueOnly, appliedKeyword],
   )
 
   const loadCalendar = useCallback(async () => {
@@ -324,6 +326,7 @@ export default function NewsRadarPage() {
     setTier('ALL')
     setSource('ALL')
     setEffectiveOnly(false)
+    setHighValueOnly(true)
     setKeywordInput('')
     setAppliedKeyword('')
     setTargetSearch('')
@@ -405,6 +408,7 @@ export default function NewsRadarPage() {
         polarity,
         tier,
         keyword: appliedKeyword || null,
+        highValueOnly,
       })
       setAiSummary(res)
     } catch (err) {
@@ -446,7 +450,7 @@ export default function NewsRadarPage() {
           </div>
           <h1 className="nr-hero-title">实时财经资讯雷达 · 利好利空一目了然</h1>
           <p className="nr-hero-desc">
-            自动抓取新浪 7×24、同花顺快讯、华尔街见闻实时电报，智能标注每条消息「对什么 ETF 利好/利空」与有效时效；上区聚焦最重要且目前生效要闻，下区按时间由近及远完整呈现。
+            聚合人民财讯、东财 7×24 要闻、同花顺快讯、华尔街见闻与新浪财经五大权威快讯源（交易日盘中 3 分钟、夜盘 8 分钟、休市 15 分钟智能节流），入库自动滤除非投资杂讯并防海外误贴；上区聚焦最重要且目前生效要闻，下区按时间由近及远呈现。
           </p>
           <div className="nr-source-strip">
             {(feed?.sourceStatuses ?? catalog?.sourceStatuses ?? []).map((st) => (
@@ -934,7 +938,12 @@ export default function NewsRadarPage() {
             <div className="nr-stat-tile">
               <span className="nr-stat-label">当前命中资讯</span>
               <strong className="nr-stat-val tabular-nums">{stats.totalMatched}</strong>
-              <span className="nr-stat-sub">目前生效中 {stats.effectiveCount} 条</span>
+              <span className="nr-stat-sub">
+                目前生效中 {stats.effectiveCount} 条
+                {highValueOnly && (stats.filteredNoiseCount ?? 0) > 0 && (
+                  <> · 已滤杂讯 {stats.filteredNoiseCount} 条</>
+                )}
+              </span>
             </div>
             <div className="nr-stat-tile is-teal">
               <span className="nr-stat-label">重要且有效（上区）</span>
@@ -1260,23 +1269,45 @@ export default function NewsRadarPage() {
               <div>
                 <h2 className="nr-section-title">
                   <span className="nr-zone-tag is-time">时间线</span>
-                  <span>全部匹配资讯（由近及远）</span>
+                  <span>{highValueOnly ? '高价值匹配资讯（由近及远）' : '全部原始资讯（由近及远）'}</span>
                   <span className="nr-count-badge tabular-nums">
                     共 {feed?.timelineTotal ?? 0} 条
                   </span>
                 </h2>
                 <p className="nr-section-sub">
-                  严格按发布时间从新到旧排列，完整保留同条件下的所有快讯与历史参考，点击任意一条可查看完整正文与逐标的利好/利空传导理由。
+                  {highValueOnly
+                    ? '已开启「精简高价值模式」：自动滤除与 A 股/ETF/宏观无实质关联的杂讯，点击任意一条可查看完整正文与逐标的传导理由。'
+                    : '当前已展开全部已入库原始快讯，按发布时间从新到旧排列，点击任意一条可查看完整正文与逐标的传导理由。'}
                 </p>
               </div>
-              <label className="nr-switch-pill">
-                <input
-                  type="checkbox"
-                  checked={effectiveOnly}
-                  onChange={(e) => setEffectiveOnly(e.target.checked)}
-                />
-                <span>时间线仅看生效中</span>
-              </label>
+              <div className="nr-zone-switches">
+                <label
+                  className={`nr-switch-pill ${highValueOnly ? 'is-checked' : ''}`}
+                  title="默认仅展示 L1/L2、官方标红、AI 精标、命中持仓或有明确 ETF/个股关联的高信噪比资讯，取消勾选可查看全部原始流"
+                >
+                  <input
+                    type="checkbox"
+                    checked={highValueOnly}
+                    onChange={(e) => setHighValueOnly(e.target.checked)}
+                  />
+                  <span>
+                    精简高价值
+                    {(stats?.filteredNoiseCount ?? 0) > 0 && (
+                      <em className="nr-switch-count tabular-nums">
+                        {highValueOnly ? `已滤${stats?.filteredNoiseCount}条` : `含${stats?.filteredNoiseCount}条杂讯`}
+                      </em>
+                    )}
+                  </span>
+                </label>
+                <label className="nr-switch-pill">
+                  <input
+                    type="checkbox"
+                    checked={effectiveOnly}
+                    onChange={(e) => setEffectiveOnly(e.target.checked)}
+                  />
+                  <span>仅看生效中</span>
+                </label>
+              </div>
             </div>
 
             {timelineItems.length > 0 ? (
@@ -1433,6 +1464,7 @@ export default function NewsRadarPage() {
       {/* 事前预警事后监督：已发生重大事件结果与利好/利空 ETF 复盘弹窗 */}
       <OccurredCalendarModal
         open={occurredModalOpen}
+        catalog={catalog}
         onClose={() => setOccurredModalOpen(false)}
         onFocusTarget={focusSingleTarget}
         onSupervisionUpdated={loadCalendar}

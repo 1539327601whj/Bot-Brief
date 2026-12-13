@@ -20,9 +20,11 @@ import com.ai.daily.newsradar.NewsRadarDTO.TargetHeatItem;
 import com.ai.daily.newsradar.NewsRadarRepository.StoredNewsRow;
 import com.ai.daily.newsradar.NewsRadarRepository.UpsertSummary;
 import com.ai.daily.newsradar.NewsRadarRuleEngine.AnalyzedNews;
+import com.ai.daily.newsradar.NewsRadarRuleEngine.BatchAnalyzeResult;
 import com.ai.daily.newsradar.NewsRadarRuleEngine.TargetSpec;
 import com.ai.daily.portfolio.PortfolioRepository;
 import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
+import com.ai.daily.screener.ChinaTradingCalendar;
 import com.ai.daily.service.AiClientService;
 import com.ai.daily.service.AiClientService.AiMessage;
 import com.ai.daily.warehouse.WarehouseRepository;
@@ -35,8 +37,10 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -49,6 +53,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 「实时资讯雷达」核心编排服务（ADR-026）。
@@ -90,6 +95,7 @@ public class NewsRadarService {
 
     private final Object crawlLock = new Object();
     private volatile LocalDateTime lastCrawlTime;
+    private final AtomicBoolean noisePurgedOnce = new AtomicBoolean(false);
     private final Map<String, CrawlSourceStatus> sourceStatusMap = new ConcurrentHashMap<>();
     private final ExecutorService asyncPostWorker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "news-radar-post-worker");
@@ -162,15 +168,54 @@ public class NewsRadarService {
     // 1. 定时自动爬取与历史清理
     // ------------------------------------------------------------------
 
-    /** 白天与夜盘活跃时段（07:00–23:59）每 3 分钟自动增量抓一次最新实时快讯。 */
+    /**
+     * 按交易日历与时段动态计算最小外网抓取间隔（分钟），兼顾盘中实时性与抗风控节流（ADR-033）：
+     * <ul>
+     *   <li>A 股交易日活跃时段（08:00–17:29）：3 分钟；</li>
+     *   <li>A 股交易日早间/夜盘时段（07:00–07:59、17:30–23:59）：8 分钟；</li>
+     *   <li>凌晨低峰（00:00–06:59）及周末/法定节假日全天：15 分钟。</li>
+     * </ul>
+     */
+    static int resolveMinCrawlIntervalMinutes(LocalDateTime now) {
+        if (now == null) return 15;
+        if (!ChinaTradingCalendar.isTradingDay(now.toLocalDate())) {
+            return 15;
+        }
+        LocalTime t = now.toLocalTime();
+        if (t.isBefore(LocalTime.of(7, 0))) {
+            return 15;
+        }
+        if (!t.isBefore(LocalTime.of(8, 0)) && t.isBefore(LocalTime.of(17, 30))) {
+            return 3;
+        }
+        return 8;
+    }
+
+    /** 判断本轮定时触发是否应节流跳过（留 15 秒 cron 调度抖动容忍）。 */
+    static boolean shouldSkipScheduledCrawl(LocalDateTime now, LocalDateTime lastCrawledAt) {
+        if (now == null || lastCrawledAt == null) return false;
+        int minMinutes = resolveMinCrawlIntervalMinutes(now);
+        long elapsedSeconds = Duration.between(lastCrawledAt, now).getSeconds();
+        return elapsedSeconds >= 0 && elapsedSeconds < (minMinutes * 60L - 15L);
+    }
+
+    /** 白天与夜盘时段巡检（基础每 3 分钟检查一次，非活跃/周末/节假日按 {@link #resolveMinCrawlIntervalMinutes} 自动节流）。 */
     @Scheduled(cron = "${news.radar.day-cron:15 */3 7-23 * * *}", zone = "Asia/Shanghai")
     public void scheduledDayCrawl() {
         if (!schedulerEnabled) return;
         try {
+            LocalDateTime now = LocalDateTime.now(clock);
+            if (shouldSkipScheduledCrawl(now, resolveLastCrawledAt())) {
+                return;
+            }
             boolean deep = repository.countTotal() < 30;
             CrawlResultResponse res = crawlNow(null, deep, false);
             if (res.insertedCount() > 0) {
-                log.info("实时资讯定时抓取完成：新增 {} 条、合并印证 {} 条", res.insertedCount(), res.updatedCount());
+                log.info("实时资讯定时抓取完成：新增 {} 条、合并印证 {} 条（当前节流周期 {} 分钟）",
+                        res.insertedCount(), res.updatedCount(), resolveMinCrawlIntervalMinutes(now));
+            }
+            if (noisePurgedOnce.compareAndSet(false, true)) {
+                purgeStoredNoise(7);
             }
         } catch (Exception e) {
             log.debug("实时资讯定时抓取跳过：{}", e.getMessage());
@@ -182,23 +227,59 @@ public class NewsRadarService {
     public void scheduledNightCrawl() {
         if (!schedulerEnabled) return;
         try {
+            LocalDateTime now = LocalDateTime.now(clock);
+            if (shouldSkipScheduledCrawl(now, resolveLastCrawledAt())) {
+                return;
+            }
             crawlNow(null, false, false);
         } catch (Exception e) {
             log.debug("实时资讯夜间抓取跳过：{}", e.getMessage());
         }
     }
 
-    /** 每日凌晨 03:15 清理超过 30 天的历史快讯。 */
+    /** 每日凌晨 03:15 清理超过 30 天的历史快讯，并同步清扫近 7 天低价值硬噪音残留。 */
     @Scheduled(cron = "${news.radar.cleanup-cron:0 15 3 * * *}", zone = "Asia/Shanghai")
     public void scheduledCleanup() {
         if (!schedulerEnabled) return;
         try {
             int removed = repository.deleteOlderThan(LocalDate.now(clock).minusDays(RETENTION_DAYS));
-            if (removed > 0) {
-                log.info("清理 {} 天前历史实时资讯 {} 条", RETENTION_DAYS, removed);
+            int purgedNoise = purgeStoredNoise(7);
+            if (removed > 0 || purgedNoise > 0) {
+                log.info("清理 {} 天前历史实时资讯 {} 条，清扫低价值噪音 {} 条", RETENTION_DAYS, removed, purgedNoise);
             }
         } catch (Exception e) {
             log.debug("历史实时资讯清理跳过：{}", e.getMessage());
+        }
+    }
+
+    /** 温和清扫历史存量中的硬噪音与三无纯水快讯（跳过已 AI 精标或已有 T+N 复盘的数据）。 */
+    public int purgeStoredNoise(int lookbackDays) {
+        try {
+            LocalDate from = LocalDate.now(clock).minusDays(Math.max(1, lookbackDays));
+            List<StoredNewsRow> rows = repository.queryByDateWindow(null, from, 1500);
+            List<Long> noiseIds = new ArrayList<>();
+            for (StoredNewsRow row : rows) {
+                AnalyzedNews n = row.news();
+                if (n == null || n.aiRefined() || n.t1ReturnPct() != null || n.t3ReturnPct() != null) {
+                    continue;
+                }
+                AnalyzedNews reAnalyzed = NewsRadarRuleEngine.analyzeSingle(
+                        n.fingerprint(), n.title(), n.content(), n.source(), n.url(),
+                        n.publishedAt(), n.rawTags(), n.sourceImportant(), n.stockCodes());
+                if (NewsRadarRuleEngine.isHardNoise(n.title(), n.content())
+                        || !NewsRadarRuleEngine.shouldKeepOnIngest(reAnalyzed)) {
+                    noiseIds.add(row.id());
+                }
+            }
+            if (noiseIds.isEmpty()) return 0;
+            int deleted = repository.deleteNoiseByIds(noiseIds);
+            if (deleted > 0) {
+                log.info("实时资讯存量噪音清扫完成：移除 {} 条低价值/非投资噪音记录", deleted);
+            }
+            return deleted;
+        } catch (Exception e) {
+            log.debug("实时资讯存量噪音清扫跳过：{}", e.getMessage());
+            return 0;
         }
     }
 
@@ -244,9 +325,15 @@ public class NewsRadarService {
                 allRaw.addAll(b.items());
             }
 
-            List<AnalyzedNews> analyzed = NewsRadarRuleEngine.analyzeBatch(allRaw, now);
+            BatchAnalyzeResult batchRes = NewsRadarRuleEngine.analyzeBatchWithStats(allRaw, now);
+            List<AnalyzedNews> analyzed = batchRes.accepted();
+            int filteredNoise = batchRes.filteredNoiseCount();
             UpsertSummary summary = repository.upsertAll(analyzed);
             lastCrawlTime = now;
+
+            if (deepPages) {
+                purgeStoredNoise(7);
+            }
 
             // 异步非阻塞后处理：L1/标红重磅 DeepSeek 语义精标 + 持仓 L1 重磅突发直推（不阻塞主爬虫返回）
             if (summary.inserted() > 0 || summary.updated() > 0) {
@@ -267,10 +354,10 @@ public class NewsRadarService {
             }
 
             String msg = focusLabel != null
-                    ? String.format("已完成全源抓取与「%s」定向深挖：共采集 %d 条，新入库 %d 条，多源印证合并 %d 条",
-                            focusLabel, analyzed.size(), summary.inserted(), summary.updated())
-                    : String.format("实时抓取完成：本次解析 %d 条去重快讯，新入库 %d 条，多源印证合并 %d 条",
-                            analyzed.size(), summary.inserted(), summary.updated());
+                    ? String.format("已完成五源抓取与「%s」定向深挖：采集 %d 条，已过滤非投资噪音 %d 条，有效解析 %d 条（新入库 %d 条，多源印证合并 %d 条）",
+                            focusLabel, allRaw.size(), filteredNoise, analyzed.size(), summary.inserted(), summary.updated())
+                    : String.format("实时抓取完成：五源采集 %d 条，已自动滤除杂讯 %d 条，有效解析 %d 条（新入库 %d 条，多源印证合并 %d 条）",
+                            allRaw.size(), filteredNoise, analyzed.size(), summary.inserted(), summary.updated());
 
             return new CrawlResultResponse(
                     nowStr,
@@ -294,14 +381,22 @@ public class NewsRadarService {
 
     /** 查询事前预警中已经发生的重大事件结果、股市利好/利空与逐只 ETF 利好/利空拆解（ADR-032）。 */
     public OccurredCalendarResponse occurredCalendar(
-            Long userId, boolean demoReadOnly, int days, String polarity, boolean onlyHoldings) {
+            Long userId,
+            boolean demoReadOnly,
+            int days,
+            String date,
+            List<String> targets,
+            String polarity,
+            boolean onlyHoldings,
+            String keyword) {
         Map<String, String> userHoldings = loadUserHoldingsMap(userId, demoReadOnly);
         if (macroCalendarMonitorService == null) {
             return new OccurredCalendarResponse(
                     LocalDateTime.now(clock).format(DT_SEC_FMT), days, null, demoReadOnly,
                     0, 0, 0, 0, 0, 0, 0, 0, List.of(), NewsRadarDTO.DISCLAIMER);
         }
-        return macroCalendarMonitorService.queryOccurredEvents(days, polarity, onlyHoldings, demoReadOnly, userHoldings);
+        return macroCalendarMonitorService.queryOccurredEvents(
+                days, date, targets, polarity, onlyHoldings, keyword, demoReadOnly, userHoldings);
     }
 
     /** 手动触发一轮事前预警日程的落地监督核查与 DeepSeek 精标（ADR-032）。 */
@@ -367,8 +462,8 @@ public class NewsRadarService {
                 catalogItems,
                 holdingItems,
                 dates,
-                List.of(NewsRadarDTO.SOURCE_SINA, NewsRadarDTO.SOURCE_THS,
-                        NewsRadarDTO.SOURCE_WSCN, NewsRadarDTO.SOURCE_EASTMONEY),
+                List.of(NewsRadarDTO.SOURCE_STCN, NewsRadarDTO.SOURCE_EM_7X24, NewsRadarDTO.SOURCE_THS,
+                        NewsRadarDTO.SOURCE_WSCN, NewsRadarDTO.SOURCE_SINA, NewsRadarDTO.SOURCE_EASTMONEY),
                 latest == null ? null : latest.format(DT_SEC_FMT),
                 total,
                 currentSourceStatuses());
@@ -388,14 +483,34 @@ public class NewsRadarService {
             String keyword,
             int limit,
             int offset) {
+        return queryFeed(userId, demoReadOnly, dateStr, range, targetCodes, onlyHoldings,
+                polarity, tier, source, effectiveOnly, true, keyword, limit, offset);
+    }
+
+    public NewsRadarFeedResponse queryFeed(
+            Long userId,
+            boolean demoReadOnly,
+            String dateStr,
+            String range,
+            List<String> targetCodes,
+            boolean onlyHoldings,
+            String polarity,
+            String tier,
+            String source,
+            boolean effectiveOnly,
+            boolean highValueOnly,
+            String keyword,
+            int limit,
+            int offset) {
 
         LocalDateTime now = LocalDateTime.now(clock);
         boolean autoBootstrapped = false;
 
-        // 首次部署或库中尚无任何数据/距离上次爬取超 10 分钟时，自动异步/同步预热一次，确保开箱即有最新鲜数据
+        // 首次部署或库中尚无任何数据/距离上次爬取超过当前时段节流窗口时，自动预热一次
         long totalStored = repository.countTotal();
         LocalDateTime latestCrawled = resolveLastCrawledAt();
-        if (totalStored == 0 || (latestCrawled == null) || latestCrawled.plusMinutes(10).isBefore(now)) {
+        int autoBootstrapGapMin = Math.max(10, resolveMinCrawlIntervalMinutes(now));
+        if (totalStored == 0 || (latestCrawled == null) || latestCrawled.plusMinutes(autoBootstrapGapMin).isBefore(now)) {
             try {
                 crawlNow(null, totalStored == 0, false);
                 autoBootstrapped = totalStored == 0;
@@ -411,11 +526,18 @@ public class NewsRadarService {
         LocalDate fromDate = exactDate == null ? resolveFromDate(range, now.toLocalDate()) : null;
 
         List<StoredNewsRow> rows = repository.queryByDateWindow(exactDate, fromDate, 1000);
-        List<NewsItemView> filtered = applyFilters(
+        List<NewsItemView> baseFiltered = applyFilters(
                 rows, now, userHoldings, targetCodes, onlyHoldings, polarity, tier, source, keyword);
 
-        // 上区：最重要且目前有效（严格遵循当前全部筛选条件！）
-        List<NewsItemView> importantEffective = NewsRadarRuleEngine.selectImportantEffective(filtered, 10);
+        // 计算并按需应用「精简高价值模式」（自动屏蔽历史残留硬噪音及无明确金融关联的水新闻）
+        List<NewsItemView> highValueList = baseFiltered.stream()
+                .filter(NewsRadarRuleEngine::isHighValue)
+                .toList();
+        int filteredNoiseCount = Math.max(0, baseFiltered.size() - highValueList.size());
+        List<NewsItemView> filtered = highValueOnly ? highValueList : baseFiltered;
+
+        // 上区：最重要且目前有效（严格遵循当前全部筛选条件，且始终排除硬噪音）
+        List<NewsItemView> importantEffective = NewsRadarRuleEngine.selectImportantEffective(highValueList, 10);
 
         // 下区：由近及远时间线（严格按 publishedAt DESC 排列）
         List<NewsItemView> timelinePool = effectiveOnly
@@ -430,7 +552,7 @@ public class NewsRadarService {
                 : List.of();
         boolean hasMore = end < timelinePool.size();
 
-        FeedStats stats = NewsRadarRuleEngine.computeStats(filtered, importantEffective.size(), totalStored);
+        FeedStats stats = NewsRadarRuleEngine.computeStats(filtered, importantEffective.size(), totalStored, filteredNoiseCount);
         List<TargetHeatItem> hotTargets = NewsRadarRuleEngine.computeHotTargets(filtered, userHoldings, 10);
 
         return new NewsRadarFeedResponse(
@@ -462,8 +584,11 @@ public class NewsRadarService {
         LocalDate fromDate = exactDate == null ? resolveFromDate(r.range(), now.toLocalDate()) : null;
 
         List<StoredNewsRow> rows = repository.queryByDateWindow(exactDate, fromDate, 600);
-        List<NewsItemView> filtered = applyFilters(
+        List<NewsItemView> baseFiltered = applyFilters(
                 rows, now, userHoldings, r.targets(), r.onlyHoldings(), r.polarity(), r.tier(), "ALL", r.keyword());
+        List<NewsItemView> filtered = r.effectiveHighValueOnly()
+                ? baseFiltered.stream().filter(NewsRadarRuleEngine::isHighValue).toList()
+                : baseFiltered;
         List<NewsItemView> importantEffective = NewsRadarRuleEngine.selectImportantEffective(filtered, 10);
         List<TargetHeatItem> hotTargets = NewsRadarRuleEngine.computeHotTargets(filtered, userHoldings, 8);
         String scopeLabel = buildScopeLabel(exactDate, r);
@@ -666,7 +791,12 @@ public class NewsRadarService {
 
     private List<CrawlSourceStatus> currentSourceStatuses() {
         List<CrawlSourceStatus> out = new ArrayList<>();
-        for (String name : List.of(NewsRadarDTO.SOURCE_SINA, NewsRadarDTO.SOURCE_THS, NewsRadarDTO.SOURCE_WSCN)) {
+        for (String name : List.of(
+                NewsRadarDTO.SOURCE_STCN,
+                NewsRadarDTO.SOURCE_EM_7X24,
+                NewsRadarDTO.SOURCE_THS,
+                NewsRadarDTO.SOURCE_WSCN,
+                NewsRadarDTO.SOURCE_SINA)) {
             CrawlSourceStatus st = sourceStatusMap.get(name);
             if (st != null) {
                 out.add(st);

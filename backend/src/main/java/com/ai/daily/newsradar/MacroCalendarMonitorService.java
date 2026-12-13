@@ -8,6 +8,7 @@ import com.ai.daily.newsradar.NewsRadarDTO.CalendarMonitorResultResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.ImpactTarget;
 import com.ai.daily.newsradar.NewsRadarDTO.OccurredCalendarEvent;
 import com.ai.daily.newsradar.NewsRadarDTO.OccurredCalendarResponse;
+import com.ai.daily.newsradar.NewsRadarDTO.TargetHeatItem;
 import com.ai.daily.newsradar.NewsRadarRepository.StoredNewsRow;
 import com.ai.daily.newsradar.NewsRadarRuleEngine.TargetSpec;
 import com.ai.daily.service.AiClientService;
@@ -31,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -132,20 +134,39 @@ public class MacroCalendarMonitorService {
         }
     }
 
-    /** 查询近 N 天已经发生的重大事件及事后监督结果（按发生时间由近及远排列）。 */
+    /** 查询近 N 天已经发生的重大事件及事后监督结果（兼容旧 5 参数签名）。 */
     public OccurredCalendarResponse queryOccurredEvents(
             int days,
             String polarityFilter,
             boolean onlyHoldings,
             boolean demoReadOnly,
             Map<String, String> userHoldings) {
+        return queryOccurredEvents(days, null, List.of(), polarityFilter, onlyHoldings, null, demoReadOnly, userHoldings);
+    }
+
+    /**
+     * 查询已经发生的重大事件及事后监督结果，支持按「指定某天 / 时间范围 + 单选或多选 ETF + 仅看持仓 + 方向 + 关键词」精准筛选。
+     */
+    public OccurredCalendarResponse queryOccurredEvents(
+            int days,
+            String dateStr,
+            List<String> targetCodes,
+            String polarityFilter,
+            boolean onlyHoldings,
+            String keyword,
+            boolean demoReadOnly,
+            Map<String, String> userHoldings) {
         int safeDays = Math.max(3, Math.min(30, days));
         LocalDateTime now = LocalDateTime.now(clock);
+        LocalDate exactDate = parseDateQuietly(dateStr);
         LocalDateTime since = now.minusDays(safeDays);
 
-        List<StoredCalendarRow> rows = calendarRepository.findOccurredSince(since, now, 120);
+        List<StoredCalendarRow> rows = exactDate != null
+                ? calendarRepository.findOccurredByDate(exactDate, now, 120)
+                : calendarRepository.findOccurredSince(since, now, 200);
+
         // 首次打开或距离上次监督超过 20 分钟且存在待核查项时，自动补跑一轮监督，确保开箱即有结果
-        boolean needBootstrap = rows.isEmpty();
+        boolean needBootstrap = exactDate == null && rows.isEmpty();
         boolean staleCheck = lastMonitorTime == null || lastMonitorTime.plusMinutes(20).isBefore(now);
         if (needBootstrap || staleCheck) {
             try {
@@ -153,7 +174,9 @@ public class MacroCalendarMonitorService {
                         || rows.stream().anyMatch(r -> !MacroCalendarRepository.STATUS_SETTLED.equals(r.monitorStatus()));
                 if (hasPending) {
                     runSupervisionCycle(safeDays, !demoReadOnly, false, false);
-                    rows = calendarRepository.findOccurredSince(since, now, 120);
+                    rows = exactDate != null
+                            ? calendarRepository.findOccurredByDate(exactDate, now, 120)
+                            : calendarRepository.findOccurredSince(since, now, 200);
                 }
             } catch (Exception e) {
                 log.debug("打开已发生事件列表时自动监督跳过：{}", e.getMessage());
@@ -164,42 +187,67 @@ public class MacroCalendarMonitorService {
                 .map(r -> MacroCalendarRuleEngine.toOccurredView(r, now, userHoldings))
                 .toList();
 
+        // 1. 先应用关键词筛选
+        List<OccurredCalendarEvent> kwScoped = allViews.stream()
+                .filter(ev -> MacroCalendarRuleEngine.matchesKeyword(ev, keyword))
+                .toList();
+
+        // 2. 基于当前时间/关键词（与仅持仓开关）统计本范围涉及的所有 ETF 选项，切换 ETF 时列表保持完整便于多选
+        List<OccurredCalendarEvent> etfFacetPool = onlyHoldings
+                ? kwScoped.stream().filter(OccurredCalendarEvent::hitsUserHolding).toList()
+                : kwScoped;
+        List<TargetHeatItem> etfOptions = MacroCalendarRuleEngine.computeEtfOptions(etfFacetPool, userHoldings);
+
+        // 3. 应用 ETF 标的精准筛选（支持姐妹 ETF 别名映射）
+        Set<String> selectedCanonical = MacroCalendarRuleEngine.resolveSelectedCanonicalCodes(targetCodes, userHoldings);
+        List<OccurredCalendarEvent> targetScoped = kwScoped.stream()
+                .filter(ev -> MacroCalendarRuleEngine.matchesTargets(ev, selectedCanonical))
+                .toList();
+
+        // 4. 在当前日期 + ETF + 关键词范围内统计命中持仓数与各方向条数（当选定 ETF 时按该 ETF 自身利好/利空统计）
+        int holdingHitCount = (int) targetScoped.stream().filter(OccurredCalendarEvent::hitsUserHolding).count();
+        List<OccurredCalendarEvent> holdingScoped = onlyHoldings
+                ? targetScoped.stream().filter(OccurredCalendarEvent::hitsUserHolding).toList()
+                : targetScoped;
+
         int settledCount = 0;
         int pendingCount = 0;
         int bullishCount = 0;
         int bearishCount = 0;
         int mixedCount = 0;
         int neutralCount = 0;
-        int holdingHitCount = 0;
 
-        for (OccurredCalendarEvent ev : allViews) {
-            if (MacroCalendarRepository.STATUS_SETTLED.equals(ev.monitorStatus())) {
+        for (OccurredCalendarEvent ev : holdingScoped) {
+            String effPol = MacroCalendarRuleEngine.effectivePolarityForTargets(ev, selectedCanonical);
+            if ("PENDING".equals(effPol)) {
+                pendingCount++;
+            } else {
                 settledCount++;
-                switch (ev.stockPolarity()) {
+                switch (effPol) {
                     case NewsRadarDTO.POLARITY_BULLISH -> bullishCount++;
                     case NewsRadarDTO.POLARITY_BEARISH -> bearishCount++;
                     case NewsRadarDTO.POLARITY_MIXED -> mixedCount++;
                     default -> neutralCount++;
                 }
-            } else {
-                pendingCount++;
             }
-            if (ev.hitsUserHolding()) holdingHitCount++;
         }
 
+        // 5. 应用多空/状态筛选
         String normPol = polarityFilter == null ? "ALL" : polarityFilter.trim().toUpperCase(Locale.ROOT);
         List<OccurredCalendarEvent> filtered = new ArrayList<>();
-        for (OccurredCalendarEvent ev : allViews) {
-            if (onlyHoldings && !ev.hitsUserHolding()) continue;
+        for (OccurredCalendarEvent ev : holdingScoped) {
             if (!"ALL".equals(normPol) && !normPol.isEmpty()) {
-                if ("PENDING".equals(normPol)) {
-                    if (MacroCalendarRepository.STATUS_SETTLED.equals(ev.monitorStatus())) continue;
-                } else {
-                    if (!MacroCalendarRepository.STATUS_SETTLED.equals(ev.monitorStatus())) continue;
-                    if (!normPol.equals(ev.stockPolarity())) continue;
-                }
+                String effPol = MacroCalendarRuleEngine.effectivePolarityForTargets(ev, selectedCanonical);
+                if (!normPol.equals(effPol)) continue;
             }
             filtered.add(ev);
+        }
+
+        List<String> availableDates = List.of();
+        try {
+            availableDates = calendarRepository.listOccurredDates(now, 30);
+        } catch (Exception e) {
+            log.debug("读取已发生事件可选日期列表跳过：{}", e.getMessage());
         }
 
         String lastMonStr = lastMonitorTime != null
@@ -215,7 +263,7 @@ public class MacroCalendarMonitorService {
                 safeDays,
                 lastMonStr,
                 demoReadOnly,
-                allViews.size(),
+                holdingScoped.size(),
                 settledCount,
                 pendingCount,
                 bullishCount,
@@ -224,7 +272,18 @@ public class MacroCalendarMonitorService {
                 neutralCount,
                 holdingHitCount,
                 filtered,
+                availableDates,
+                etfOptions,
                 NewsRadarDTO.DISCLAIMER);
+    }
+
+    private static LocalDate parseDateQuietly(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return LocalDate.parse(raw.trim());
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** 手动触发一轮完整的「事前预警 → 已发生事件」监督核查与 DeepSeek 精标。 */

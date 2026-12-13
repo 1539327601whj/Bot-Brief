@@ -362,6 +362,20 @@ public class NewsRadarRepository {
         return jdbcTemplate.update("DELETE FROM market_news_item WHERE publish_date < ?", Date.valueOf(cutoffDate));
     }
 
+    /** 批量清理经新规则判定为纯噪音的历史存量记录（跳过已 AI 精标或已有 T+N 复盘数据的条目）。 */
+    public int deleteNoiseByIds(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        int deleted = 0;
+        for (int i = 0; i < ids.size(); i += 100) {
+            List<Long> chunk = ids.subList(i, Math.min(i + 100, ids.size()));
+            String placeholders = String.join(",", java.util.Collections.nCopies(chunk.size(), "?"));
+            String sql = "DELETE FROM market_news_item WHERE id IN (" + placeholders + ") "
+                    + "AND ai_refined = 0 AND t1_return_pct IS NULL AND t3_return_pct IS NULL";
+            deleted += jdbcTemplate.update(sql, chunk.toArray());
+        }
+        return deleted;
+    }
+
     private StoredNewsRow mapRow(ResultSet rs) throws SQLException {
         Timestamp pubTs = rs.getTimestamp("published_at");
         Timestamp validTs = rs.getTimestamp("valid_until");

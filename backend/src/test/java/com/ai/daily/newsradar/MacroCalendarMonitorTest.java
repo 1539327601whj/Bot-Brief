@@ -176,6 +176,66 @@ class MacroCalendarMonitorTest {
         assertEquals(1, verdict.impacts().stream().filter(i -> "BEARISH".equals(i.direction())).count());
     }
 
+    @Test
+    void filtersOccurredEventsByEtfAliasPolarityKeywordAndComputesEtfOptions() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 13, 14, 0);
+
+        // 事件 1：中国 LPR 下调（利好 510300 沪深300ETF、利空 159253 中证银行ETF）
+        StoredCalendarRow lprRow = baseRow(
+                "wscn:3001", "FD", LocalDateTime.of(2026, 12, 10, 9, 15), "中国", "CH",
+                "1年期贷款市场报价利率(LPR)", 4, "3.00", "3.00", "3.10", "%", "");
+        EvaluatedOutcome lprOut = MacroCalendarRuleEngine.evaluateOccurredEvent(lprRow, List.of(), now);
+        OccurredCalendarEvent lprView = MacroCalendarRuleEngine.toOccurredView(
+                settledFrom(lprRow, lprOut, List.of("510300", "159253"), now),
+                now, Map.of("510300", "沪深300ETF"));
+
+        // 事件 2：待出结果事件（事前关联 518880 黄金ETF）
+        StoredCalendarRow pendingGold = new StoredCalendarRow(
+                2L, "wscn:3002", "3002", "FD", LocalDateTime.of(2026, 12, 11, 12, 2),
+                LocalDate.of(2026, 12, 11), "中国", "CH", "11月黄金储备", 3,
+                "", "", "", "", "", MacroCalendarRepository.STATUS_PENDING_RESULT,
+                "持续监督中", "持续监督中", null, List.of(),
+                NewsRadarDTO.POLARITY_NEUTRAL, "待出结果", "", List.of(),
+                List.of("518880"), false, now, null);
+        OccurredCalendarEvent pendingView = MacroCalendarRuleEngine.toOccurredView(
+                pendingGold, now, Map.of("518800", "黄金ETF基金"));
+
+        // 验证待出结果事件自动带出事前关联 ETF，按姐妹代码 518800（规范化为 518880）可精准命中
+        var goldCodes = MacroCalendarRuleEngine.resolveSelectedCanonicalCodes(
+                List.of("518800"), Map.of("518800", "黄金ETF基金"));
+        assertTrue(goldCodes.contains("518880"));
+        assertTrue(MacroCalendarRuleEngine.matchesTargets(pendingView, goldCodes));
+        assertFalse(MacroCalendarRuleEngine.matchesTargets(lprView, goldCodes));
+
+        // 验证同事件对不同 ETF 的独立方向判定：LPR 下调对 510300 为利好，对 159253 为利空
+        assertEquals(NewsRadarDTO.POLARITY_BULLISH,
+                MacroCalendarRuleEngine.effectivePolarityForTargets(lprView, java.util.Set.of("510300")));
+        assertEquals(NewsRadarDTO.POLARITY_BEARISH,
+                MacroCalendarRuleEngine.effectivePolarityForTargets(lprView, java.util.Set.of("159253")));
+
+        // 验证关键词与 ETF 选项聚合（持仓优先）
+        assertTrue(MacroCalendarRuleEngine.matchesKeyword(lprView, "LPR"));
+        assertTrue(MacroCalendarRuleEngine.matchesKeyword(lprView, "沪深300"));
+        assertFalse(MacroCalendarRuleEngine.matchesKeyword(lprView, "博通"));
+
+        var options = MacroCalendarRuleEngine.computeEtfOptions(
+                List.of(lprView, pendingView), Map.of("518800", "黄金ETF基金"));
+        assertTrue(options.stream().anyMatch(o -> "518880".equals(o.code()) && o.inUserPortfolio() && o.totalCount() == 1));
+        assertTrue(options.stream().anyMatch(o -> "510300".equals(o.code()) && o.bullishCount() == 1));
+        assertTrue(options.stream().anyMatch(o -> "159253".equals(o.code()) && o.bearishCount() == 1));
+    }
+
+    private static StoredCalendarRow settledFrom(
+            StoredCalendarRow base, EvaluatedOutcome out, List<String> affected, LocalDateTime now) {
+        return new StoredCalendarRow(
+                base.id(), base.eventKey(), base.wscnId(), base.calendarType(), base.eventTime(), base.eventDate(),
+                base.country(), base.countryCode(), base.title(), base.importance(),
+                base.actual(), base.forecast(), base.previous(), base.unit(), base.foresight(),
+                out.monitorStatus(), out.resultSummary(), out.resultSource(), out.resultUrl(), out.relatedNews(),
+                out.stockPolarity(), out.stockPolarityLabel(), out.stockImpactReason(), out.etfImpacts(),
+                affected, false, now, now);
+    }
+
     private static StoredCalendarRow baseRow(
             String key, String type, LocalDateTime time, String country, String countryCode,
             String title, int imp, String actual, String forecast, String previous, String unit, String foresight) {

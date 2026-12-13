@@ -101,6 +101,7 @@ export interface FeedStats {
   mixedCount: number
   neutralCount: number
   totalStoredInDb: number
+  filteredNoiseCount?: number
 }
 
 export interface CatalogResponse {
@@ -146,6 +147,7 @@ export interface AiSummaryRequest {
   polarity?: string
   tier?: string
   keyword?: string | null
+  highValueOnly?: boolean
 }
 
 export interface AiSummaryResponse {
@@ -253,6 +255,8 @@ export interface OccurredCalendarResponse {
   neutralCount: number
   holdingHitCount: number
   events: OccurredCalendarEvent[]
+  availableDates: string[]
+  etfOptions: TargetHeatItem[]
   disclaimer: string
 }
 
@@ -306,6 +310,7 @@ export interface FeedQueryParams {
   tier?: string
   source?: string
   effectiveOnly?: boolean
+  highValueOnly?: boolean
   keyword?: string
   limit?: number
   offset?: number
@@ -326,6 +331,7 @@ export async function fetchNewsRadarFeed(params: FeedQueryParams): Promise<NewsR
   if (params.tier && params.tier !== 'ALL') qs.set('tier', params.tier)
   if (params.source && params.source !== 'ALL') qs.set('source', params.source)
   if (params.effectiveOnly) qs.set('effectiveOnly', 'true')
+  if (params.highValueOnly !== undefined) qs.set('highValueOnly', String(params.highValueOnly))
   if (params.keyword && params.keyword.trim()) qs.set('keyword', params.keyword.trim())
   if (params.limit != null) qs.set('limit', String(params.limit))
   if (params.offset != null) qs.set('offset', String(params.offset))
@@ -354,13 +360,19 @@ export async function fetchMacroCalendar(days = 7): Promise<MacroCalendarRespons
 
 export async function fetchOccurredMacroCalendar(params?: {
   days?: number
+  date?: string
+  targets?: string[]
   polarity?: string
   onlyHoldings?: boolean
+  keyword?: string
 }): Promise<OccurredCalendarResponse> {
   const qs = new URLSearchParams()
   qs.set('days', String(params?.days ?? 14))
+  if (params?.date) qs.set('date', params.date)
+  if (params?.targets && params.targets.length > 0) qs.set('targets', params.targets.join(','))
   if (params?.polarity && params.polarity !== 'ALL') qs.set('polarity', params.polarity)
   if (params?.onlyHoldings) qs.set('onlyHoldings', 'true')
+  if (params?.keyword && params.keyword.trim()) qs.set('keyword', params.keyword.trim())
   const resp = await api.get<ApiEnvelope<OccurredCalendarResponse>>(`/news-radar/calendar/occurred?${qs.toString()}`, {
     timeout: 45_000,
   })

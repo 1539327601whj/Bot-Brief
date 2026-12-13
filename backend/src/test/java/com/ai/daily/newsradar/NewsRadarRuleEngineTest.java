@@ -172,4 +172,116 @@ class NewsRadarRuleEngineTest {
                 NewsRadarRuleEngine.computeHotTargets(List.of(v), Map.of("588170", "科创半导体"), 5));
         assertFalse(NewsRadarRuleEngine.containsBannedAdviceWord(summary));
     }
+
+    @Test
+    void noiseGateFiltersScreenshotNoiseAndPreventsFalseHoldingMatches() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 13, 15, 0);
+        Map<String, String> userHoldings = Map.of(
+                "159928", "消费ETF",
+                "513050", "中概互联",
+                "159206", "卫星ETF"
+        );
+
+        List<RawCrawledNews> noisyBatch = List.of(
+                new RawCrawledNews(
+                        "韩国零售业正遭遇网络攻击潮 乐天旗下电商平台约714万名会员信息遭外泄",
+                        "韩国零售业正遭遇网络攻击潮，乐天旗下电商平台约714万名会员信息遭外泄，消费者信息安全受关注。",
+                        now.minusMinutes(10), NewsRadarDTO.SOURCE_SINA, null, List.of(), false, List.of()),
+                new RawCrawledNews(
+                        "日本全日空遭网络攻击 暂停网上会员服务",
+                        "日本全日空航空公司表示遭到网络攻击，暂时停止网上会员相关服务。",
+                        now.minusMinutes(12), NewsRadarDTO.SOURCE_SINA, null, List.of(), false, List.of()),
+                new RawCrawledNews(
+                        "全长33641.0米 合武高铁沪安特大桥主体结构贯通",
+                        "12月13日，新建合武高铁关键控制性工程沪安特大桥主体结构顺利贯通。",
+                        now.minusMinutes(14), NewsRadarDTO.SOURCE_SINA, null, List.of(), false, List.of()),
+                new RawCrawledNews(
+                        "OpenAI连发12篇手稿，涉及黎曼猜想新证法、abc猜想等",
+                        "OpenAI一口气公开12篇数学手稿，涉及黎曼猜想新证法与abc猜想等纯数学领域。",
+                        now.minusMinutes(16), NewsRadarDTO.SOURCE_THS, null, List.of(), false, List.of()),
+                new RawCrawledNews(
+                        "阿玛尼接近向欧莱雅和依视路陆逊梯卡出售股份",
+                        "知情人士称阿玛尼正接近向欧莱雅等企业出售部分股权。",
+                        now.minusMinutes(18), NewsRadarDTO.SOURCE_WSCN, null, List.of(), false, List.of()),
+                new RawCrawledNews(
+                        "国际电信联盟通过通信海缆新决议",
+                        "近日国际电信联盟全会通过海缆与通信基础设施新决议，报告顺带提及卫星与海底光缆协同。",
+                        now.minusMinutes(20), NewsRadarDTO.SOURCE_SINA, null, List.of(), false, List.of()),
+                new RawCrawledNews(
+                        "财政部：加大力度实施扩内需促消费与以旧换新政策",
+                        "财政部表示将靠前发力实施更加积极的财政政策，支持家电以旧换新与居民消费复苏。",
+                        now.minusMinutes(5), NewsRadarDTO.SOURCE_STCN, "https://www.stcn.com/1", List.of("焦点"), true, List.of())
+        );
+
+        NewsRadarRuleEngine.BatchAnalyzeResult res = NewsRadarRuleEngine.analyzeBatchWithStats(noisyBatch, now);
+        // 仅最后一条真实政策消息通过门禁，其余 6 条噪音/无实质关联消息全部被拦截
+        assertEquals(1, res.accepted().size());
+        assertEquals(6, res.filteredNoiseCount());
+        assertTrue(res.accepted().get(0).title().contains("财政部"));
+
+        // 单测直接分析国际电信联盟通信海缆，确认不会误贴 5G通信ETF 或 卫星ETF，更不会误报命中持仓
+        AnalyzedNews itu = NewsRadarRuleEngine.analyzeSingle(
+                "fp-itu",
+                "国际电信联盟通过通信海缆新决议",
+                "近日国际电信联盟全会通过海缆与通信基础设施新决议，报告顺带提及卫星与海底光缆协同。",
+                NewsRadarDTO.SOURCE_SINA, null, now.minusMinutes(20), List.of(), false, List.of());
+        assertTrue(itu.impacts().isEmpty());
+        NewsItemView ituView = NewsRadarRuleEngine.toView(99L, itu, now, userHoldings);
+        assertFalse(ituView.hitsUserHolding());
+        assertFalse(NewsRadarRuleEngine.isHighValue(ituView));
+    }
+
+    @Test
+    void foreignDomesticIsolationAndAsciiWordBoundaryWorkAccurately() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 13, 15, 0);
+
+        // 1. 纯海外非中资零售/医药事件不误贴中国消费/医药ETF
+        AnalyzedNews japanRetail = NewsRadarRuleEngine.analyzeSingle(
+                "fp-jp",
+                "日本百货零售商上季促销活动带动门店客流回升",
+                "日本多家百货公司发布冬季门店客流报告，百货消费温和回升。",
+                NewsRadarDTO.SOURCE_WSCN, null, now, List.of(), false, List.of());
+        assertTrue(japanRetail.impacts().stream().noneMatch(i -> "159672".equals(i.code())));
+
+        // 2. 但含“对华”锚点的海外半导体管制依然精准命中半导体ETF
+        AnalyzedNews dutchChip = NewsRadarRuleEngine.analyzeSingle(
+                "fp-nl",
+                "荷兰收紧光刻机对华出口管制，国内半导体国产替代进程加速",
+                "荷兰方面更新高端光刻机对华出口限制清单，推动中国半导体产业链自主可控与国产替代。",
+                NewsRadarDTO.SOURCE_WSCN, null, now, List.of("国际"), true, List.of());
+        assertTrue(dutchChip.impacts().stream().anyMatch(i -> "512480".equals(i.code())));
+
+        // 3. 英文单词内部包含 AI（如 AIRBUS / DETAIL / RAIL）不会误命中人工智能ETF
+        AnalyzedNews airbus = NewsRadarRuleEngine.analyzeSingle(
+                "fp-air",
+                "AIRBUS公布最新航空货运RAIL联运DETAIL方案",
+                "AIRBUS与欧洲RAIL货运公司披露联运DETAIL计划。",
+                NewsRadarDTO.SOURCE_WSCN, null, now, List.of(), false, List.of());
+        assertTrue(airbus.impacts().stream().noneMatch(i -> "515070".equals(i.code())));
+    }
+
+    @Test
+    void adaptiveCrawlIntervalThrottlesOffHoursWeekendsAndHolidays() {
+        // 交易日盘中（2026-12-14 周一 10:30）：3 分钟
+        LocalDateTime tradingIntraday = LocalDateTime.of(2026, 12, 14, 10, 30);
+        assertEquals(3, NewsRadarService.resolveMinCrawlIntervalMinutes(tradingIntraday));
+        assertTrue(NewsRadarService.shouldSkipScheduledCrawl(tradingIntraday, tradingIntraday.minusMinutes(2)));
+        assertFalse(NewsRadarService.shouldSkipScheduledCrawl(tradingIntraday, tradingIntraday.minusMinutes(3)));
+
+        // 交易日晚间（2026-12-14 周一 20:30）：8 分钟
+        LocalDateTime tradingEvening = LocalDateTime.of(2026, 12, 14, 20, 30);
+        assertEquals(8, NewsRadarService.resolveMinCrawlIntervalMinutes(tradingEvening));
+        assertTrue(NewsRadarService.shouldSkipScheduledCrawl(tradingEvening, tradingEvening.minusMinutes(5)));
+        assertFalse(NewsRadarService.shouldSkipScheduledCrawl(tradingEvening, tradingEvening.minusMinutes(8)));
+
+        // 周末休市（2026-12-13 周日 14:45）：15 分钟
+        LocalDateTime sundayAfternoon = LocalDateTime.of(2026, 12, 13, 14, 45);
+        assertEquals(15, NewsRadarService.resolveMinCrawlIntervalMinutes(sundayAfternoon));
+        assertTrue(NewsRadarService.shouldSkipScheduledCrawl(sundayAfternoon, sundayAfternoon.minusMinutes(10)));
+        assertFalse(NewsRadarService.shouldSkipScheduledCrawl(sundayAfternoon, sundayAfternoon.minusMinutes(15)));
+
+        // 国庆法定节假日（2026-10-01 周四 10:30）：15 分钟
+        LocalDateTime nationalDay = LocalDateTime.of(2026, 10, 1, 10, 30);
+        assertEquals(15, NewsRadarService.resolveMinCrawlIntervalMinutes(nationalDay));
+    }
 }

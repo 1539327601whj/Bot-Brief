@@ -60,6 +60,7 @@ public class NewsRadarController {
             @RequestParam(name = "tier", defaultValue = "ALL") String tier,
             @RequestParam(name = "source", defaultValue = "ALL") String source,
             @RequestParam(name = "effectiveOnly", defaultValue = "false") boolean effectiveOnly,
+            @RequestParam(name = "highValueOnly", defaultValue = "true") boolean highValueOnly,
             @RequestParam(name = "keyword", required = false) String keyword,
             @RequestParam(name = "limit", defaultValue = "50") int limit,
             @RequestParam(name = "offset", defaultValue = "0") int offset) {
@@ -69,7 +70,7 @@ public class NewsRadarController {
             List<String> targetList = parseTargets(targets);
             return Result.ok(newsRadarService.queryFeed(
                     userId, demo, date, range, targetList, onlyHoldings,
-                    polarity, tier, source, effectiveOnly, keyword, limit, offset));
+                    polarity, tier, source, effectiveOnly, highValueOnly, keyword, limit, offset));
         } catch (RuntimeException e) {
             log.error("查询实时资讯列表失败", e);
             return Result.error(500, "查询实时资讯失败：" + e.getMessage());
@@ -107,12 +108,17 @@ public class NewsRadarController {
     @GetMapping("/calendar/occurred")
     public Result<OccurredCalendarResponse> occurredCalendar(
             @RequestParam(name = "days", defaultValue = "14") int days,
+            @RequestParam(name = "date", required = false) String date,
+            @RequestParam(name = "targets", required = false) String targets,
             @RequestParam(name = "polarity", defaultValue = "ALL") String polarity,
-            @RequestParam(name = "onlyHoldings", defaultValue = "false") boolean onlyHoldings) {
+            @RequestParam(name = "onlyHoldings", defaultValue = "false") boolean onlyHoldings,
+            @RequestParam(name = "keyword", required = false) String keyword) {
         try {
             boolean demo = SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
             Long userId = demo ? null : SecurityUtils.requireUserId();
-            return Result.ok(newsRadarService.occurredCalendar(userId, demo, days, polarity, onlyHoldings));
+            List<String> targetList = parseTargets(targets);
+            return Result.ok(newsRadarService.occurredCalendar(
+                    userId, demo, days, date, targetList, polarity, onlyHoldings, keyword));
         } catch (RuntimeException e) {
             log.error("加载已发生重大财经事件复盘失败", e);
             return Result.error(500, "加载已发生重大事件失败：" + e.getMessage());
