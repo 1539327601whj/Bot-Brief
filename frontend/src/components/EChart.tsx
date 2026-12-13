@@ -132,16 +132,28 @@ export default function EChart({ buildOption, theme, height = 280, ariaLabel, cl
     <div
       ref={holder}
       className={className ? `cl-chart ${className}` : 'cl-chart'}
-      style={{ height }}
+      style={{
+        position: 'relative',
+        width: '100%',
+        maxWidth: '100%',
+        minWidth: 0,
+        overflow: 'hidden',
+        height,
+      }}
       role="img"
       aria-label={ariaLabel || '图表'}
     >
       {/*
         ECharts 会给 init 的节点写死一个像素宽度。如果那个节点在普通文档流里，
         它会把整页的 min-content 撑大；于是窄屏下页面不肯缩，ResizeObserver
-        永远量到旧宽度。放进绝对定位的绘图层后，宽度不再参与布局计算。
+        永远量到旧宽度。放进绝对定位的绘图层后，宽度不再参与布局计算；
+        结构样式内联在此，避免直接刷新非代码查询页时因未加载 CodeLookupV2.css 导致画布高度为 0。
       */}
-      <div ref={plot} className="cl-chart-plot" />
+      <div
+        ref={plot}
+        className="cl-chart-plot"
+        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
+      />
     </div>
   )
 }

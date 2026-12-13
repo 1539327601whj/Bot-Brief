@@ -138,7 +138,8 @@ function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
           text: activeSlices.length > 0 ? `${activeSlices.length} 类` : '暂无',
           subtext: '资产分布',
           left: 'center',
-          top: '39%',
+          top: 'middle',
+          padding: 0,
           itemGap: 4,
           textStyle: {
             color: colors.text,
