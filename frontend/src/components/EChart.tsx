@@ -12,6 +12,7 @@ import {
   TooltipComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import { LabelLayout } from 'echarts/features'
 import type { EChartsOption } from 'echarts'
 
 echarts.use([
@@ -29,6 +30,7 @@ echarts.use([
   MarkLineComponent,
   MarkPointComponent,
   TitleComponent,
+  LabelLayout,
   CanvasRenderer,
 ])
 

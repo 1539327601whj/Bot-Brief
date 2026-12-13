@@ -563,12 +563,12 @@
 /* 资产分布与再平衡 */
 .pf-alloc-grid {
   display: grid;
-  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+  grid-template-columns: minmax(420px, 490px) minmax(0, 1fr);
   gap: 20px;
   align-items: center;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1120px) {
   .pf-alloc-grid {
     grid-template-columns: 1fr;
   }
@@ -578,54 +578,12 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 12px;
   min-width: 0;
 }
 
 .pf-chart-box {
   width: 100%;
-  height: 196px;
-}
-
-.pf-alloc-legend {
-  list-style: none;
-  margin: 0;
-  padding: 0 4px;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 12px;
-}
-
-.pf-alloc-legend-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 11.5px;
-  line-height: 1.35;
-  color: var(--text-muted);
-}
-
-.pf-alloc-legend-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 3px;
-  flex-shrink: 0;
-}
-
-.pf-alloc-legend-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-gh-secondary);
-}
-
-.pf-alloc-legend-pct {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--text-subtle);
+  height: 300px;
 }
 
 /* 弹窗 */

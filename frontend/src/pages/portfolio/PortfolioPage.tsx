@@ -95,24 +95,27 @@ function isChinaTradingHoursNow(): boolean {
 }
 
 const ALLOC_PALETTE_TOKENS = [
-  { cssVar: 'var(--accent)', token: '--accent', fallbackKey: 'accent' as const },
-  { cssVar: 'var(--teal)', token: '--teal', fallbackKey: 'teal' as const },
-  { cssVar: 'var(--warning)', token: '--warning', fallbackKey: 'warning' as const },
-  { cssVar: 'var(--purple)', token: '--purple', fallbackKey: 'accentStrong' as const },
-  { cssVar: 'var(--blue-sky)', token: '--blue-sky', fallbackKey: 'accent' as const },
-  { cssVar: 'var(--success)', token: '--success', fallbackKey: 'success' as const },
-  { cssVar: 'var(--danger)', token: '--danger', fallbackKey: 'danger' as const },
-  { cssVar: 'var(--amber-warm)', token: '--amber-warm', fallbackKey: 'warning' as const },
-  { cssVar: 'var(--violet)', token: '--violet', fallbackKey: 'accentStrong' as const },
-  { cssVar: 'var(--teal-alt)', token: '--teal-alt', fallbackKey: 'teal' as const },
-  { cssVar: 'var(--blue-info)', token: '--blue-info', fallbackKey: 'accent' as const },
-  { cssVar: 'var(--text-subtle)', token: '--text-subtle', fallbackKey: 'muted' as const },
+  { token: '--accent-strong', fallbackKey: 'accentStrong' as const },
+  { token: '--teal', fallbackKey: 'teal' as const },
+  { token: '--warning', fallbackKey: 'warning' as const },
+  { token: '--purple', fallbackKey: 'accentStrong' as const },
+  { token: '--danger', fallbackKey: 'danger' as const },
+  { token: '--blue-sky', fallbackKey: 'accent' as const },
+  { token: '--success', fallbackKey: 'success' as const },
+  { token: '--text-subtle', fallbackKey: 'muted' as const },
+  { token: '--violet', fallbackKey: 'accentStrong' as const },
+  { token: '--blue-info', fallbackKey: 'accent' as const },
+  { token: '--accent', fallbackKey: 'accent' as const },
+  { token: '--danger-strong', fallbackKey: 'danger' as const },
 ]
 
 function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
   const { theme } = useTheme()
   const activeSlices = useMemo(
-    () => overview.allocations.filter(a => a.marketValue > 0),
+    () =>
+      [...overview.allocations]
+        .filter(a => a.marketValue > 0)
+        .sort((a, b) => b.marketValue - a.marketValue),
     [overview.allocations],
   )
 
@@ -143,7 +146,7 @@ function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
           itemGap: 4,
           textStyle: {
             color: colors.text,
-            fontSize: 18,
+            fontSize: 17,
             fontWeight: 700,
           },
           subtextStyle: {
@@ -155,15 +158,53 @@ function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
           {
             name: '资产分布',
             type: 'pie',
-            radius: ['54%', '82%'],
+            radius: ['35%', '56%'],
             center: ['50%', '50%'],
+            minAngle: 8,
             avoidLabelOverlap: true,
             itemStyle: {
               borderRadius: 6,
               borderColor: tok('--bg-panel-solid', colors.surface),
               borderWidth: 2,
             },
-            label: { show: false },
+            label: {
+              show: activeSlices.length > 0,
+              position: 'outside',
+              alignTo: 'edge',
+              edgeDistance: 6,
+              distanceToLabelLine: 4,
+              formatter: '{name|{b}}\n{pct|{d}%}',
+              rich: {
+                name: {
+                  color: colors.text,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  lineHeight: 15,
+                },
+                pct: {
+                  color: colors.muted,
+                  fontSize: 11,
+                  fontWeight: 500,
+                  lineHeight: 14,
+                },
+              },
+            },
+            labelLine: {
+              show: activeSlices.length > 0,
+              length: 10,
+              length2: 14,
+              smooth: 0.15,
+              lineStyle: {
+                width: 1.2,
+              },
+            },
+            labelLayout: {
+              moveOverlap: 'shiftY',
+            },
+            emphasis: {
+              scale: true,
+              scaleSize: 5,
+            },
             data: data.length > 0 ? data : [{ name: '暂无资产', value: 1 }],
           },
         ],
@@ -174,22 +215,7 @@ function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
 
   return (
     <div className="pf-alloc-chart-col">
-      <EChart buildOption={buildOption} theme={theme} height={196} ariaLabel="实盘资产分布图" className="pf-chart-box" />
-      {activeSlices.length > 0 && (
-        <ul className="pf-alloc-legend" aria-label="资产分布图例">
-          {activeSlices.map((slice, idx) => (
-            <li key={slice.groupKey} className="pf-alloc-legend-item" title={`${slice.groupLabel} · ${slice.actualPct.toFixed(2)}%`}>
-              <span
-                className="pf-alloc-legend-dot"
-                style={{ background: ALLOC_PALETTE_TOKENS[idx % ALLOC_PALETTE_TOKENS.length].cssVar }}
-                aria-hidden="true"
-              />
-              <span className="pf-alloc-legend-name">{slice.groupLabel}</span>
-              <span className="pf-alloc-legend-pct tabular-nums">{slice.actualPct.toFixed(1)}%</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <EChart buildOption={buildOption} theme={theme} height={300} ariaLabel="实盘资产分布图" className="pf-chart-box" />
     </div>
   )
 }
