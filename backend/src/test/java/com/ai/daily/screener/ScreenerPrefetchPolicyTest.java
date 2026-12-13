@@ -2,6 +2,7 @@ package com.ai.daily.screener;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -96,5 +97,18 @@ class ScreenerPrefetchPolicyTest {
         assertThat(ScreenerPrefetchPolicy.shouldReadFromDb(true, LocalTime.of(15, 0), () -> true)).isFalse();
         assertThat(ScreenerPrefetchPolicy.shouldReadFromDb(true, LocalTime.of(15, 1), () -> true)).isTrue();
         assertThat(ScreenerPrefetchPolicy.shouldReadFromDb(true, LocalTime.of(9, 29), () -> true)).isTrue();
+    }
+
+    @Test
+    void nonTradingDaysAllowReadingPrefetchEvenDuringDaytimeHours() {
+        LocalDate sunday = LocalDate.of(2026, 12, 13);
+        LocalDate holiday = LocalDate.of(2026, 10, 1);
+        LocalDate tradingDay = LocalDate.of(2026, 12, 14);
+
+        assertThat(ScreenerPrefetchPolicy.canReadFromDb(true, sunday, IN_SESSION)).isTrue();
+        assertThat(ScreenerPrefetchPolicy.canReadFromDb(true, holiday, IN_SESSION)).isTrue();
+        assertThat(ScreenerPrefetchPolicy.canReadFromDb(true, tradingDay, IN_SESSION)).isFalse();
+        assertThat(ScreenerPrefetchPolicy.canReadFromDb(true, tradingDay, AFTER_CLOSE)).isTrue();
+        assertThat(ScreenerPrefetchPolicy.canReadFromDb(false, sunday, IN_SESSION)).isFalse();
     }
 }

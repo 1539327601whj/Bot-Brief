@@ -38,6 +38,8 @@ import java.util.stream.Collectors;
 public class EtfResearch {
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
     private static final long BACKFILL_SKIP_TTL_MS = 6 * 60 * 60_000L;
+    /** 低估精选同步按需补齐入选个股财报/PE 历史的最大耗时预算，防串行外呼拖垮整次筛选超时。 */
+    private static final long BACKFILL_TIME_BUDGET_MS = 15_000L;
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
     private static final BigDecimal SUPPORT_SHARE = BigDecimal.valueOf(60);
     private static final BigDecimal MIN_INDEX_WEIGHT = BigDecimal.TEN;
@@ -319,6 +321,7 @@ public class EtfResearch {
         }
 
         long nowMs = System.currentTimeMillis();
+        long deadlineMs = nowMs + BACKFILL_TIME_BUDGET_MS;
         LocalDateTime fetchedAt = LocalDateTime.now(SHANGHAI);
         Set<String> seen = new LinkedHashSet<>();
         int attempted = 0;
@@ -328,7 +331,7 @@ public class EtfResearch {
             if (row == null || row.getCode() == null || !seen.add(row.getCode())) {
                 continue;
             }
-            if (attempted >= maxLiveFetches || inDatacenterCooldown()) {
+            if (attempted >= maxLiveFetches || inDatacenterCooldown() || System.currentTimeMillis() >= deadlineMs) {
                 break;
             }
             String code = row.getCode().trim();

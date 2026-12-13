@@ -31,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -106,6 +107,12 @@ public class StockScreenerService {
     @Value("${screener.stock-kline-max-live-fetches:60}")
     private int stockKlineMaxLiveFetches = 60;
 
+    /** 单次筛选中东财日线批量外呼的最大墙钟耗时预算（毫秒），防止推爆前端/网关超时。 */
+    private static final long EASTMONEY_KLINE_BUDGET_MS = 20_000L;
+    /** 东财日线批量并发中连续非限流失败达到该次数即判定子域异常并熔断早停。 */
+    private static final int EASTMONEY_CONSECUTIVE_FAIL_ABORT = 4;
+    /** 单次筛选中腾讯个股日线兜底的最大墙钟耗时预算（毫秒）。 */
+    private static final long TENCENT_STOCK_KLINE_BUDGET_MS = 25_000L;
     /** 最终入选但尚未入仓的个股，单次筛选最多按需补齐多少只的多期财报与同源估值历史（置 0 可关闭）。 */
     @Value("${screener.stock-fundamentals-max-live-fetches:10}")
     private int stockFundamentalsMaxLiveFetches = 10;
@@ -171,7 +178,7 @@ public class StockScreenerService {
      */
     public ScreenerResultDTO scan(ScreenerParams rawParams, Set<String> excludedCodes) {
         ScreenerParams p = rawParams == null ? ScreenerParams.defaults() : rawParams.normalized();
-        LocalDate today = LocalDate.now(SHANGHAI);
+        LocalDate today = localDateNow();
         List<String> degradations = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         Set<String> exclusions = excludedCodes == null ? Set.of() : excludedCodes;
@@ -179,10 +186,10 @@ public class StockScreenerService {
         List<StockRow> universe = new ArrayList<>();
         MarketDataClient.UniverseSnapshot snapshot = null;
         if (p.wantsStocks()) {
-            // 该不该读预取库，在取数**之前**定下来。判据本身是纯函数，时间与「库里有没有」
-            // 都由这里给（后者做成懒查询，见 ScreenerPrefetchPolicy）。
+            // 该不该读预取库，在取数**之前**定下来。判据本身是纯函数，日期/钟点与「库里有没有」
+            // 都由这里给（周末与法定节假日全天休市，也可安全复用最近收盘快照，避免休市日误打实时源）。
             Optional<MarketDataClient.UniverseSnapshot> fromPrefetch = Optional.empty();
-            if (ScreenerPrefetchPolicy.canReadFromDb(prefetchReadEnabled, localTimeNow())) {
+            if (ScreenerPrefetchPolicy.canReadFromDb(prefetchReadEnabled, today, localTimeNow())) {
                 boolean hasToday = prefetchService.hasSnapshotFor(today);
                 fromPrefetch = hasToday
                         ? loadUniverseFromPrefetch(notes, today)
@@ -513,6 +520,11 @@ public class StockScreenerService {
         return LocalTime.now(SHANGHAI);
     }
 
+    /** 「今天几号」：抽成包级可覆写方法，方便单测显式区分交易日盘中与周末休市日。 */
+    LocalDate localDateNow() {
+        return LocalDate.now(SHANGHAI);
+    }
+
     /**
      * 取全市场快照，并把「被限流」翻译成一句用户能照做的话。
      *
@@ -616,9 +628,39 @@ public class StockScreenerService {
                 out.put(e.getKey(), cooling);
             }
         } else {
+            // 并发抓东财日线增加「首次限流立即熔断早停 + 连续失败/超时预算保护」：
+            // 避免 50~60 只短名单个股全部排队超时，既防拖垮请求超时，也避免加深东财按 IP 封禁。
+            AtomicBoolean eastmoneyThrottled = new AtomicBoolean(false);
+            AtomicBoolean eastmoneyBudgetAborted = new AtomicBoolean(false);
+            AtomicInteger consecutiveFailures = new AtomicInteger(0);
+            java.util.concurrent.atomic.AtomicReference<String> throttledProviderRef =
+                    new java.util.concurrent.atomic.AtomicReference<>(MarketDataClient.PROVIDER_EASTMONEY_KLINE);
+            long deadlineMs = System.currentTimeMillis() + EASTMONEY_KLINE_BUDGET_MS;
+
             List<Callable<Map.Entry<String, MarketDataClient.KlineOutcome>>> tasks = new ArrayList<>();
             for (Map.Entry<String, String> e : pending) {
-                tasks.add(() -> Map.entry(e.getValue(), marketDataClient.fetchKline(e.getValue())));
+                tasks.add(() -> {
+                    if (eastmoneyThrottled.get()) {
+                        return Map.entry(e.getValue(), MarketDataClient.KlineOutcome.throttled(
+                                "东财行情触发限流，已熔断跳过剩余日线", throttledProviderRef.get()));
+                    }
+                    if (eastmoneyBudgetAborted.get() || System.currentTimeMillis() >= deadlineMs) {
+                        eastmoneyBudgetAborted.set(true);
+                        return Map.entry(e.getValue(), MarketDataClient.KlineOutcome.failed(
+                                "东财日线响应超时已转兜底源，价格位置未确认",
+                                MarketDataClient.PROVIDER_EASTMONEY_KLINE));
+                    }
+                    MarketDataClient.KlineOutcome outcome = marketDataClient.fetchKline(e.getValue());
+                    if (outcome != null && outcome.throttled()) {
+                        throttledProviderRef.set(providerOf(outcome));
+                        eastmoneyThrottled.set(true);
+                    } else if (outcome != null && outcome.ok()) {
+                        consecutiveFailures.set(0);
+                    } else if (consecutiveFailures.incrementAndGet() >= EASTMONEY_CONSECUTIVE_FAIL_ABORT) {
+                        eastmoneyBudgetAborted.set(true);
+                    }
+                    return Map.entry(e.getValue(), outcome);
+                });
             }
             try {
                 List<Future<Map.Entry<String, MarketDataClient.KlineOutcome>>> futures = fetchPool.invokeAll(tasks);
@@ -999,10 +1041,20 @@ public class StockScreenerService {
 
         int allowed = Math.min(stockKlineMaxLiveFetches, candidates.size());
         int targetBars = Math.max(250, marketDataClient.klineLimit());
+        AtomicBoolean tencentThrottled = new AtomicBoolean(false);
+        long deadlineMs = System.currentTimeMillis() + TENCENT_STOCK_KLINE_BUDGET_MS;
         List<Callable<Map.Entry<String, MarketDataClient.KlineOutcome>>> tasks = new ArrayList<>(allowed);
         for (Map.Entry<String, String> item : candidates.subList(0, allowed)) {
-            tasks.add(() -> new java.util.AbstractMap.SimpleImmutableEntry<>(
-                    item.getKey(), fetchPagedTencentStockKline(item.getValue(), targetBars)));
+            tasks.add(() -> {
+                if (tencentThrottled.get() || System.currentTimeMillis() >= deadlineMs) {
+                    return new java.util.AbstractMap.SimpleImmutableEntry<>(item.getKey(), null);
+                }
+                MarketDataClient.KlineOutcome outcome = fetchPagedTencentStockKline(item.getValue(), targetBars);
+                if (outcome != null && outcome.throttled()) {
+                    tencentThrottled.set(true);
+                }
+                return new java.util.AbstractMap.SimpleImmutableEntry<>(item.getKey(), outcome);
+            });
         }
 
         Map<String, MarketDataClient.KlineOutcome> fetched = new LinkedHashMap<>();

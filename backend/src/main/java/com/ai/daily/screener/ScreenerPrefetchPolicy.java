@@ -1,5 +1,6 @@
 package com.ai.daily.screener;
 
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.function.BooleanSupplier;
 
@@ -50,5 +51,17 @@ final class ScreenerPrefetchPolicy {
     static boolean canReadFromDb(boolean readEnabled, LocalTime now) {
         if (!readEnabled) return false;
         return now != null && !ScreenerCache.isTradingHours(now);
+    }
+
+    /**
+     * 日期感知版读库判据：周末与 A 股法定节假日全天休市，即便钟点落在 09:30–15:00 也应直接复用本地收盘预取库，
+     * 避免休市日误走实时全市场外呼引发东财限流或超时；正常交易日严格遵守盘中不读库纪律。
+     */
+    static boolean canReadFromDb(boolean readEnabled, LocalDate today, LocalTime now) {
+        if (!readEnabled || now == null) return false;
+        if (today != null && !ChinaTradingCalendar.isTradingDay(today)) {
+            return true;
+        }
+        return !ScreenerCache.isTradingHours(now);
     }
 }

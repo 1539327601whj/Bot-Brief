@@ -40,6 +40,8 @@ import static org.mockito.Mockito.when;
 class StockScreenerServicePrefetchReadTest {
 
     private static final LocalDate TRADE_DATE = LocalDate.of(2026, 9, 30);
+    private static final LocalDate TRADING_MONDAY = LocalDate.of(2026, 12, 14);
+    private static final LocalDate NON_TRADING_SUNDAY = LocalDate.of(2026, 12, 13);
     private static final LocalTime AFTER_CLOSE = LocalTime.of(16, 0);
     private static final LocalTime IN_SESSION = LocalTime.of(10, 30);
 
@@ -80,11 +82,20 @@ class StockScreenerServicePrefetchReadTest {
     }
 
     private StockScreenerService service(LocalTime at, boolean readEnabled, ScreenerCache cache) {
+        return service(TRADING_MONDAY, at, readEnabled, cache);
+    }
+
+    private StockScreenerService service(LocalDate date, LocalTime at, boolean readEnabled, ScreenerCache cache) {
         return new StockScreenerService(client, cache, valuationService, priceService, indexPool, alt,
                 prefetchService, readEnabled, 3, 10, mock(EtfResearch.class)) {
             @Override
             LocalTime localTimeNow() {
                 return at;
+            }
+
+            @Override
+            LocalDate localDateNow() {
+                return date;
             }
         };
     }
@@ -156,6 +167,19 @@ class StockScreenerServicePrefetchReadTest {
         verify(prefetchService, never()).snapshotFor(any());
         // 陈旧兜底同理：盘中拿昨天的收盘价冒充今天的现价位置，比空白更糟
         verify(prefetchService, never()).latestSnapshotUpTo(any(), anyInt());
+    }
+
+    @Test
+    void weekendDaytimeUsesLatestPrefetchSnapshotInsteadOfLiveEastmoney() {
+        when(prefetchService.hasSnapshotFor(any(LocalDate.class))).thenReturn(false);
+        when(prefetchService.latestSnapshotUpTo(any(LocalDate.class), anyInt()))
+                .thenReturn(Optional.of(snapshot(List.of(row("600519", "贵州茅台")))));
+
+        var result = service(NON_TRADING_SUNDAY, IN_SESSION, true, new ScreenerCache(15, 20, 60, 10))
+                .scan(ScreenerParams.defaults());
+
+        verify(client, never()).fetchUniverse();
+        assertThat(result.summary().scanned()).isEqualTo(1);
     }
 
     /**

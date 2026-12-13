@@ -1086,4 +1086,26 @@ class StockScreenerServiceTest {
                 .anyMatch(n -> n.contains("命中了本地仓库新鲜长日线"))
                 .anyMatch(n -> n.contains("排除长期走弱/夕阳标的"));
     }
+
+    @Test
+    void eastmoneyKlineBatchAbortsEarlyOnThrottleWithoutHammeringAllShortlistStocks() {
+        when(client.fetchUniverse()).thenReturn(snapshot(qualifiedUniverse(30)));
+        when(client.fetchKline(anyString())).thenAnswer(inv -> {
+            Thread.sleep(15);
+            return MarketDataClient.KlineOutcome.throttled("行情源限流，价格位置未能更新");
+        });
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+
+        ScreenerParams p = new ScreenerParams();
+        p.setMode("stock_only");
+        p.setBucket("both");
+        p.setPerBucket(5);
+
+        ScreenerResultDTO result = service(2, cache).scan(p);
+
+        assertThat(result.steadyStocks()).isNotEmpty();
+        assertThat(cache.inCooldown()).isTrue();
+        // 短名单共 30 只，但 2 线程首次命中限流即触发熔断早停，绝不把全部 30 次外呼都打给东财
+        verify(client, org.mockito.Mockito.atMost(6)).fetchKline(anyString());
+    }
 }
