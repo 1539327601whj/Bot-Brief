@@ -94,26 +94,37 @@ function isChinaTradingHoursNow(): boolean {
   return (mins >= 9 * 60 + 25 && mins <= 11 * 60 + 35) || (mins >= 12 * 60 + 55 && mins <= 15 * 60 + 5)
 }
 
+const ALLOC_PALETTE_TOKENS = [
+  { cssVar: 'var(--accent)', token: '--accent', fallbackKey: 'accent' as const },
+  { cssVar: 'var(--teal)', token: '--teal', fallbackKey: 'teal' as const },
+  { cssVar: 'var(--warning)', token: '--warning', fallbackKey: 'warning' as const },
+  { cssVar: 'var(--purple)', token: '--purple', fallbackKey: 'accentStrong' as const },
+  { cssVar: 'var(--blue-sky)', token: '--blue-sky', fallbackKey: 'accent' as const },
+  { cssVar: 'var(--success)', token: '--success', fallbackKey: 'success' as const },
+  { cssVar: 'var(--danger)', token: '--danger', fallbackKey: 'danger' as const },
+  { cssVar: 'var(--amber-warm)', token: '--amber-warm', fallbackKey: 'warning' as const },
+  { cssVar: 'var(--violet)', token: '--violet', fallbackKey: 'accentStrong' as const },
+  { cssVar: 'var(--teal-alt)', token: '--teal-alt', fallbackKey: 'teal' as const },
+  { cssVar: 'var(--blue-info)', token: '--blue-info', fallbackKey: 'accent' as const },
+  { cssVar: 'var(--text-subtle)', token: '--text-subtle', fallbackKey: 'muted' as const },
+]
+
 function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
   const { theme } = useTheme()
+  const activeSlices = useMemo(
+    () => overview.allocations.filter(a => a.marketValue > 0),
+    [overview.allocations],
+  )
+
   const buildOption = useCallback(
     (colors: ChartColors): EChartsOption => {
       const styles = getComputedStyle(document.documentElement)
       const tok = (name: string, fb: string) => styles.getPropertyValue(name).trim() || fb
-      const palette = [
-        colors.accent,
-        colors.teal,
-        colors.warning,
-        tok('--purple', colors.accentStrong),
-        tok('--blue-sky', colors.accent),
-        colors.success,
-        colors.danger,
-        tok('--amber-warm', colors.warning),
-        colors.muted,
-      ]
-      const data = overview.allocations
-        .filter(a => a.marketValue > 0)
-        .map(a => ({ name: a.groupLabel, value: Number(a.marketValue.toFixed(2)) }))
+      const palette = ALLOC_PALETTE_TOKENS.map(item => tok(item.token, colors[item.fallbackKey]))
+      const data = activeSlices.map(a => ({
+        name: a.groupLabel,
+        value: Number(a.marketValue.toFixed(2)),
+      }))
 
       return {
         backgroundColor: 'transparent',
@@ -122,18 +133,29 @@ function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
           trigger: 'item',
           formatter: '{b}<br/>市值：{c} 元（{d}%）',
         },
-        legend: {
-          bottom: 0,
-          textStyle: { color: colors.muted, fontSize: 11 },
-          itemWidth: 10,
-          itemHeight: 10,
+        legend: { show: false },
+        title: {
+          text: activeSlices.length > 0 ? `${activeSlices.length} 类` : '暂无',
+          subtext: '资产分布',
+          left: 'center',
+          top: '39%',
+          itemGap: 4,
+          textStyle: {
+            color: colors.text,
+            fontSize: 18,
+            fontWeight: 700,
+          },
+          subtextStyle: {
+            color: colors.muted,
+            fontSize: 11,
+          },
         },
         series: [
           {
             name: '资产分布',
             type: 'pie',
-            radius: ['46%', '72%'],
-            center: ['50%', '43%'],
+            radius: ['54%', '82%'],
+            center: ['50%', '50%'],
             avoidLabelOverlap: true,
             itemStyle: {
               borderRadius: 6,
@@ -146,10 +168,29 @@ function AllocationDonut({ overview }: { overview: PortfolioOverviewView }) {
         ],
       }
     },
-    [overview],
+    [activeSlices],
   )
 
-  return <EChart buildOption={buildOption} theme={theme} height={240} ariaLabel="实盘资产分布图" className="pf-chart-box" />
+  return (
+    <div className="pf-alloc-chart-col">
+      <EChart buildOption={buildOption} theme={theme} height={196} ariaLabel="实盘资产分布图" className="pf-chart-box" />
+      {activeSlices.length > 0 && (
+        <ul className="pf-alloc-legend" aria-label="资产分布图例">
+          {activeSlices.map((slice, idx) => (
+            <li key={slice.groupKey} className="pf-alloc-legend-item" title={`${slice.groupLabel} · ${slice.actualPct.toFixed(2)}%`}>
+              <span
+                className="pf-alloc-legend-dot"
+                style={{ background: ALLOC_PALETTE_TOKENS[idx % ALLOC_PALETTE_TOKENS.length].cssVar }}
+                aria-hidden="true"
+              />
+              <span className="pf-alloc-legend-name">{slice.groupLabel}</span>
+              <span className="pf-alloc-legend-pct tabular-nums">{slice.actualPct.toFixed(1)}%</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
 }
 
 export default function PortfolioPage() {
