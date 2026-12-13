@@ -49,6 +49,8 @@ class FundProfileClientTest {
 
         assertThat(result.failed()).isFalse();
         assertThat(result.note()).isNull();
+        assertThat(result.units()).isEqualByComparingTo("9465110000");
+        assertThat(result.unitsAsOf()).isEqualTo(java.time.LocalDate.of(2026,6,30));
         FactsSnapshot.FundProfile p = result.profile();
         assertThat(p).isNotNull();
         assertThat(p.name()).isEqualTo("纳指ETF国泰");

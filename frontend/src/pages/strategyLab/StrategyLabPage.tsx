@@ -38,6 +38,7 @@ import {
   useBackgroundTask,
 } from '../../utils/backgroundTasks'
 import { EquityDrawdownChart, SymbolTradeChart, YearlyReturnChart } from './BacktestCharts'
+import Robustness from '../etf/Robustness'
 import './StrategyLab.css'
 
 const STRATEGY_BACKTEST_TASK = 'strategy-lab:backtest'
@@ -1992,6 +1993,7 @@ export default function StrategyLabPage() {
             </span>
           </div>
 
+          {canExecute && currentRun.id > 0 && <Robustness key={currentRun.id} run={currentRun} locked={running}/>}
           {/* 数据覆盖透明提示 */}
           {currentRun.dataNotes && currentRun.dataNotes.length > 0 && (
             <div className="sl-banner sl-banner-info">

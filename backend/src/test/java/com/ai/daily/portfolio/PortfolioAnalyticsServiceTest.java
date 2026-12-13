@@ -89,7 +89,7 @@ class PortfolioAnalyticsServiceTest {
                         new BigDecimal("80800"), new BigDecimal("80800"), BigDecimal.ZERO,
                         new BigDecimal("80000"), new BigDecimal("800"), new BigDecimal("1.00"), new BigDecimal("800"),
                         new BigDecimal("4.040"), 4, 88),
-                new DailySnapshotRow(3L, 1L, LocalDate.of(2026, 12, 12),
+                new DailySnapshotRow(3L, 1L, LocalDate.of(2026, 12, 14),
                         new BigDecimal("60192"), new BigDecimal("60192"), BigDecimal.ZERO,
                         new BigDecimal("60000"), new BigDecimal("192"), new BigDecimal("0.32"), new BigDecimal("-608"),
                         new BigDecimal("4.000"), 4, 86)
@@ -100,5 +100,41 @@ class PortfolioAnalyticsServiceTest {
         assertEquals(new BigDecimal("1.00"), curve.get(1).portfolioCumReturnPct(), "大额银证转入后收益率应仅反映真实 +1.00% 市场盈利");
         // (1 + 0.01) * (1 - 0.01) - 1 = -0.01%
         assertEquals(new BigDecimal("-0.01"), curve.get(2).portfolioCumReturnPct(), "大额提现后收益率应准确反映复利净值");
+    }
+
+    @Test
+    void weekendsNeverCompoundAndMissingBenchmarkNeverMeansZero() {
+        var rows = java.util.stream.IntStream.rangeClosed(10,13).mapToObj(d ->
+                new DailySnapshotRow((long)d,1L,LocalDate.of(2026,12,d), BigDecimal.valueOf(d==10?10000:10100),
+                        null,null,null,null,null,BigDecimal.valueOf(d==10?0:100),
+                        d==10?BigDecimal.ONE:null,1,90)).toList();
+        var curve = PortfolioAnalyticsService.buildNavCurve(rows);
+        assertEquals(2,curve.size());
+        assertEquals(new BigDecimal("1.00"),curve.get(1).portfolioCumReturnPct());
+        assertEquals(null,curve.get(1).csi300CumReturnPct());
+        assertEquals(null,curve.get(1).excessReturnPct());
+    }
+
+    @Test
+    void changedHoldingsWithoutFillsStartNewBaseline() {
+        var rows = java.util.stream.IntStream.rangeClosed(9,11).mapToObj(d ->
+                new DailySnapshotRow((long)d,1L,LocalDate.of(2026,12,d), BigDecimal.valueOf(10100),
+                        null,null,null,null,null,d==10?null:BigDecimal.valueOf(100),BigDecimal.ONE,1,90)).toList();
+        var curve = PortfolioAnalyticsService.buildNavCurve(rows);
+        assertEquals("2026-12-10",curve.get(0).tradeDate());
+        assertEquals(new BigDecimal("1.00"),curve.get(1).portfolioCumReturnPct());
+    }
+
+    @Test
+    void benchmarkUsesRawCodeAndRejectsStaleQuotes() {
+        var source = org.mockito.Mockito.mock(com.ai.daily.screener.AltQuoteSource.class);
+        var service = new PortfolioAnalyticsService(null,null,null,source,null,null,null,null,java.time.Clock.systemUTC());
+        var date = LocalDate.of(2026,12,11);
+        var quote = new com.ai.daily.screener.MarketDataClient.EtfQuote("510300","benchmark",BigDecimal.TEN,
+                null,null,null,null,null,null,null,null,"tencent",date.atTime(15,0));
+        org.mockito.Mockito.when(source.fetchTencentQuotesBySymbols(List.of("sh510300")))
+                .thenReturn(java.util.Map.of("510300",quote));
+        assertEquals(new BigDecimal("10.0000"),service.fetchCsi300Price(date));
+        assertEquals(null,service.fetchCsi300Price(date.plusDays(3)));
     }
 }

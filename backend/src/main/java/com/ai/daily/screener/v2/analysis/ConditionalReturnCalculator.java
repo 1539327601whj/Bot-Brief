@@ -120,7 +120,7 @@ public final class ConditionalReturnCalculator {
 
         returns.sort(Comparator.naturalOrder());
         int n = returns.size();
-        double median = returns.get(n / 2);
+        double median = (returns.get((n - 1) / 2) + returns.get(n / 2)) / 2.0;
         double p25 = returns.get((int) Math.floor((n - 1) * 0.25));
         double p75 = returns.get((int) Math.floor((n - 1) * 0.75));
         long wins = returns.stream().filter(v -> v > 0).count();

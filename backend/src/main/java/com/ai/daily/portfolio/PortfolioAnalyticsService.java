@@ -24,6 +24,7 @@ import com.ai.daily.portfolio.PortfolioDTO.StyleExposureView;
 import com.ai.daily.portfolio.PortfolioRepository.AccountRow;
 import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
 import com.ai.daily.screener.AltQuoteSource;
+import com.ai.daily.screener.ChinaTradingCalendar;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
 import com.ai.daily.screener.MarketDataClient;
 import com.ai.daily.screener.PricePositionCalculator;
@@ -222,9 +223,16 @@ public class PortfolioAnalyticsService {
     // 2. 每日净值快照记录 & 实盘复盘分析总览
     // ------------------------------------------------------------------
 
-    public void recordDailySnapshot(Long userId, PortfolioOverviewView overview) {
-        if (overview == null || overview.totalCount() == 0 || overview.totalAssets() == null) return;
+    public boolean recordDailySnapshot(Long userId, PortfolioOverviewView overview) {
+        if (overview == null || overview.totalCount() == 0 || overview.totalAssets() == null) return false;
         LocalDate today = LocalDate.now(clock);
+        if (!ChinaTradingCalendar.isTradingDay(today) || overview.pricedCount() != overview.totalCount()
+                || overview.quoteAsOf() == null) return false;
+        LocalDateTime stamp = LocalDateTime.parse(overview.quoteAsOf(), TIME_FMT);
+        if (!stamp.toLocalDate().equals(today) || stamp.getHour() < 15) return false;
+        // 当日调仓缺少逐笔成交价，不能把全天涨幅归到收盘持仓。留空并从该日重建基线。
+        boolean incomplete = analyticsRepository.hasTradesOn(userId, today)
+                || overview.holdings().stream().anyMatch(h -> h.todayPnl() == null);
         BigDecimal csi300 = fetchCsi300Price(today);
         DailySnapshotRow row = new DailySnapshotRow(
                 null,
@@ -236,11 +244,12 @@ public class PortfolioAnalyticsService {
                 overview.totalCost(),
                 overview.totalPnl(),
                 overview.totalPnlPct(),
-                overview.todayPnl(),
+                incomplete ? null : overview.todayPnl(),
                 csi300,
                 overview.totalCount(),
                 overview.health() == null ? 0 : overview.health().score());
         analyticsRepository.upsertDailySnapshot(row);
+        return true;
     }
 
     public int recordAllUsersDailySnapshots() {
@@ -249,10 +258,7 @@ public class PortfolioAnalyticsService {
         for (Long uid : userIds) {
             try {
                 PortfolioOverviewView ov = portfolioService.overview(uid);
-                if (ov.totalCount() > 0) {
-                    recordDailySnapshot(uid, ov);
-                    count++;
-                }
+                if (recordDailySnapshot(uid, ov)) count++;
             } catch (Exception e) {
                 log.debug("每日净值快照记录跳过 userId={}: {}", uid, e.getMessage());
             }
@@ -265,17 +271,11 @@ public class PortfolioAnalyticsService {
             return buildDemoAnalytics();
         }
         PortfolioOverviewView overview = portfolioService.overview(userId);
-        // 若今天尚未记录快照且有持仓，顺手刷新今日实时快照点
-        if (overview.totalCount() > 0) {
-            try {
-                recordDailySnapshot(userId, overview);
-            } catch (Exception ignored) {}
-        }
-
+        // 页面读取不写入收盘快照。
         List<DailySnapshotRow> rawSnaps = analyticsRepository.listSnapshots(userId, days);
         List<DailySnapshotPoint> navCurve = buildNavCurve(rawSnaps);
-        BigDecimal latestPortRet = navCurve.isEmpty() ? overview.totalPnlPct() : navCurve.get(navCurve.size() - 1).portfolioCumReturnPct();
-        BigDecimal latestCsiRet = navCurve.isEmpty() ? BigDecimal.ZERO : navCurve.get(navCurve.size() - 1).csi300CumReturnPct();
+        BigDecimal latestPortRet = navCurve.isEmpty() ? null : navCurve.get(navCurve.size() - 1).portfolioCumReturnPct();
+        BigDecimal latestCsiRet = navCurve.isEmpty() ? null : navCurve.get(navCurve.size() - 1).csi300CumReturnPct();
         BigDecimal latestExcess = (latestPortRet != null && latestCsiRet != null)
                 ? latestPortRet.subtract(latestCsiRet).setScale(2, RoundingMode.HALF_UP) : null;
         BigDecimal maxDd = computeMaxDrawdownPct(navCurve);
@@ -638,38 +638,43 @@ public class PortfolioAnalyticsService {
     // 辅助工具方法
     // ------------------------------------------------------------------
 
-    /**
-     * 时间加权净值曲线（TWR / 份额法，ADR-030）：
-     * <ul>
-     *   <li>逐日剔除银证转账/新入资金干扰：以 {@code effectiveCapital = totalAssets - dayPnl} 为当日实际风险敞口本金，
-     *       核算当日真实市场收益率 {@code r_t = dayPnl / effectiveCapital} 并复利累乘单位净值；</li>
-     *   <li>即使中途转入大额资金或提现，收益率曲线、超额收益（对比沪深 300）与最大回撤均保持真实不失真。</li>
-     * </ul>
-     */
+    /** 按可核算日的估算盈亏复利累计，调仓日或数据断点后重新建基线。 */
     static List<DailySnapshotPoint> buildNavCurve(List<DailySnapshotRow> rows) {
         if (rows == null || rows.isEmpty()) return List.of();
-        BigDecimal baseCsi = rows.get(0).benchmarkCsi300Close();
-        if (baseCsi == null || baseCsi.signum() <= 0) {
-            for (DailySnapshotRow r : rows) {
-                if (r.benchmarkCsi300Close() != null && r.benchmarkCsi300Close().signum() > 0) {
-                    baseCsi = r.benchmarkCsi300Close();
-                    break;
-                }
+        // 排除旧版本周末误写。缺失收益、交易日断档后，仅展示最近连续可核算区间。
+        List<DailySnapshotRow> trading = rows.stream()
+                .filter(r -> ChinaTradingCalendar.isTradingDay(r.tradeDate()))
+                .sorted(Comparator.comparing(DailySnapshotRow::tradeDate)).toList();
+        if (trading.isEmpty()) return List.of();
+        int start = 0;
+        for (int i = 1; i < trading.size(); i++) {
+            DailySnapshotRow row = trading.get(i);
+            if (row.dayPnl() == null || !trading.get(i-1).tradeDate().equals(
+                    ChinaTradingCalendar.previousTradingDay(row.tradeDate()))) start = i;
+        }
+        rows = trading.subList(start, trading.size());
+        // 首日无基准时从首个共同有效日重新对齐。若全段无基准，仍展示组合曲线。
+        for (int i = 0; i < rows.size(); i++) {
+            BigDecimal price = rows.get(i).benchmarkCsi300Close();
+            if (price != null && price.signum() > 0) {
+                rows = rows.subList(i, rows.size());
+                break;
             }
         }
+        BigDecimal baseCsi = rows.get(0).benchmarkCsi300Close();
         List<DailySnapshotPoint> out = new ArrayList<>(rows.size());
         double nav = 1.0;
         for (int i = 0; i < rows.size(); i++) {
             DailySnapshotRow r = rows.get(i);
             if (i > 0) {
-                double dailyRet = computeTimeWeightedDailyReturn(rows.get(i - 1), r);
+                double dailyRet = computeTimeWeightedDailyReturn(r);
                 nav = nav * (1.0 + dailyRet);
             }
             BigDecimal portRet = BigDecimal.valueOf((nav - 1.0) * 100.0).setScale(2, RoundingMode.HALF_UP);
-            BigDecimal csiRet = (baseCsi != null && baseCsi.signum() > 0 && r.benchmarkCsi300Close() != null)
+            BigDecimal csiRet = (baseCsi != null && baseCsi.signum() > 0 && r.benchmarkCsi300Close() != null && r.benchmarkCsi300Close().signum() > 0)
                     ? r.benchmarkCsi300Close().subtract(baseCsi).multiply(HUNDRED).divide(baseCsi, 2, RoundingMode.HALF_UP)
-                    : BigDecimal.ZERO;
-            BigDecimal excess = portRet.subtract(csiRet).setScale(2, RoundingMode.HALF_UP);
+                    : null;
+            BigDecimal excess = csiRet == null ? null : portRet.subtract(csiRet).setScale(2, RoundingMode.HALF_UP);
             out.add(new DailySnapshotPoint(
                     r.tradeDate().toString(), r.totalAssets(), r.marketValue(), r.cashBalance(),
                     r.totalCost(), r.totalPnl(), r.totalPnlPct(), r.dayPnl(),
@@ -678,7 +683,7 @@ public class PortfolioAnalyticsService {
         return out;
     }
 
-    private static double computeTimeWeightedDailyReturn(DailySnapshotRow prev, DailySnapshotRow curr) {
+    private static double computeTimeWeightedDailyReturn(DailySnapshotRow curr) {
         BigDecimal currAssets = curr.totalAssets();
         BigDecimal dayPnl = curr.dayPnl();
         if (currAssets != null && currAssets.signum() > 0 && dayPnl != null) {
@@ -688,13 +693,6 @@ public class PortfolioAnalyticsService {
                 // 防止异常数据造成单日极端畸变（A 股 ETF/个股单日组合波动极难超过 ±25%）
                 return Math.max(-0.25, Math.min(0.25, r));
             }
-        }
-        // 兜底（历史缺失 dayPnl 字段时）：用累计浮盈增量除以期初总资产，同样不受无盈亏资金转入影响
-        if (prev != null && prev.totalAssets() != null && prev.totalAssets().signum() > 0
-                && curr.totalPnl() != null && prev.totalPnl() != null) {
-            double deltaPnl = curr.totalPnl().subtract(prev.totalPnl()).doubleValue();
-            double r = deltaPnl / prev.totalAssets().doubleValue();
-            return Math.max(-0.25, Math.min(0.25, r));
         }
         return 0.0;
     }
@@ -851,18 +849,20 @@ public class PortfolioAnalyticsService {
         return out;
     }
 
-    private BigDecimal fetchCsi300Price(LocalDate today) {
+    BigDecimal fetchCsi300Price(LocalDate today) {
         try {
             Map<String, MarketDataClient.EtfQuote> q = altQuoteSource.fetchTencentQuotesBySymbols(List.of("sh510300"));
-            MarketDataClient.EtfQuote csi = q.get("sh510300");
-            if (csi != null && csi.price() != null && csi.price().signum() > 0) {
+            MarketDataClient.EtfQuote csi = q.get("510300");
+            if (csi != null && csi.quoteTime() != null && csi.quoteTime().toLocalDate().equals(today)
+                    && csi.quoteTime().getHour() >= 15 && csi.price() != null && csi.price().signum() > 0) {
                 return csi.price().setScale(4, RoundingMode.HALF_UP);
             }
         } catch (Exception ignored) {}
         try {
             List<EtfPriceHistory> hist = etfPriceHistoryService.latestBatch(List.of("510300"), today.minusDays(20), EtfPriceHistoryService.QFQ);
             if (hist != null && !hist.isEmpty()) {
-                return hist.get(hist.size() - 1).getClose();
+                return hist.stream().filter(h -> today.equals(h.getTradeDate()) && h.getClose() != null
+                        && h.getClose().signum() > 0).map(EtfPriceHistory::getClose).findFirst().orElse(null);
             }
         } catch (Exception ignored) {}
         return null;

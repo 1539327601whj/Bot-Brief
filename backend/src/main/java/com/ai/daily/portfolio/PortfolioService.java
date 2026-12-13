@@ -213,7 +213,10 @@ public class PortfolioService {
         Map<String, PortfolioRules.HoldingLocalContext> contexts = buildLocalContexts(holdings, quotes, now.toLocalDate());
 
         String quoteSource = quotes.isEmpty() ? "本地参考" : "腾讯实时行情（含 ETF IOPV）";
-        String quoteAsOf = quotes.isEmpty() ? null : now.format(TIME_FMT);
+        // 最早一条行情的实际时点，不能将缓存命中时间写成收盘时间。
+        String quoteAsOf = quotes.values().stream().anyMatch(q -> q.quoteTime() == null) ? null
+                : quotes.values().stream().map(MarketDataClient.EtfQuote::quoteTime)
+                        .min(LocalDateTime::compareTo).map(TIME_FMT::format).orElse(null);
 
         return PortfolioRules.evaluate(
                 false,

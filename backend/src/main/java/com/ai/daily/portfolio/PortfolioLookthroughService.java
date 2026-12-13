@@ -60,6 +60,7 @@ public class PortfolioLookthroughService {
             int totalHoldingsCount,
             int penetratedHoldingsCount,
             BigDecimal penetratedAssetsPct,
+            BigDecimal identifiedAssetsPct,
             int overlapStockCount,
             List<UnderlyingStockExposure> topUnderlyings,
             List<String> unpenetratedHoldings,
@@ -70,7 +71,7 @@ public class PortfolioLookthroughService {
         PortfolioOverviewView ov = demoMode ? portfolioService.demoOverview() : portfolioService.overview(userId);
         if (ov == null || ov.holdings() == null || ov.holdings().isEmpty()) {
             return new LookthroughResponse(
-                    BigDecimal.ZERO, 0, 0, BigDecimal.ZERO, 0,
+                    BigDecimal.ZERO, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO, 0,
                     List.of(), List.of(), "当前尚无云端持仓记录，导入持仓后即可自动穿透底层重仓股。");
         }
 
@@ -102,7 +103,7 @@ public class PortfolioLookthroughService {
         BigDecimal safeTotal = (totalAssets != null && totalAssets.signum() > 0) ? totalAssets : BigDecimal.ZERO;
         if (holdings == null || holdings.isEmpty() || safeTotal.signum() <= 0) {
             return new LookthroughResponse(
-                    safeTotal, 0, 0, BigDecimal.ZERO, 0,
+                    safeTotal, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO, 0,
                     List.of(), List.of(), "暂无可穿透的有效持仓市值。");
         }
 
@@ -186,13 +187,15 @@ public class PortfolioLookthroughService {
         List<UnderlyingStockExposure> top15 = all.stream().limit(15).toList();
         BigDecimal penetratedPct = penetratedMv.multiply(HUNDRED).divide(safeTotal, 1, RoundingMode.HALF_UP);
 
+        BigDecimal identified = all.stream().map(UnderlyingStockExposure::effectiveValueYuan)
+                .reduce(BigDecimal.ZERO, BigDecimal::add).multiply(HUNDRED).divide(safeTotal, 2, RoundingMode.HALF_UP);
         StringBuilder note = new StringBuilder();
-        note.append(String.format("已零外呼穿透 %d/%d 只持仓（覆盖总资产 %s%%），聚合识别出 %d 只底层重仓股",
+        note.append(String.format("%d/%d 只持仓有成分数据（持仓市值占总资产 %s%%），已识别 %d 只底层股票",
                 penetratedCount, holdings.size(), penetratedPct.toPlainString(), all.size()));
         if (overlapCount > 0) {
             note.append(String.format("，其中 %d 只被 2 只及以上 ETF/直持重叠持有，建议关注隐性集中度。", overlapCount));
         } else {
-            note.append("，当前已穿透标的底层前十大重仓重叠度较低。");
+            note.append("，已知范围内未发现重叠。");
         }
         if (!unpenetrated.isEmpty()) {
             note.append("（商品/黄金或本地暂未同步成分股的 ETF 未计入个股穿透：")
@@ -205,7 +208,7 @@ public class PortfolioLookthroughService {
                 safeTotal.setScale(2, RoundingMode.HALF_UP),
                 holdings.size(),
                 penetratedCount,
-                penetratedPct,
+                penetratedPct, identified,
                 overlapCount,
                 top15,
                 unpenetrated,

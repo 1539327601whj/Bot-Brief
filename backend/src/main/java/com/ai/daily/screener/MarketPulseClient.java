@@ -653,7 +653,7 @@ public class MarketPulseClient {
         return s;
     }
 
-    private static LocalDateTime parseCompactTime(String s) {
+    static LocalDateTime parseCompactTime(String s) {
         if (s == null) return null;
         String t = s.trim();
         if (t.length() != 14 || !t.chars().allMatch(Character::isDigit)) return null;

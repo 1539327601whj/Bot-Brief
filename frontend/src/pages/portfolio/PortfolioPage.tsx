@@ -709,12 +709,12 @@ export default function PortfolioPage() {
           </span>
         </div>
         <div className="pf-kpi-card">
-          <span className="pf-kpi-label">今日预估盈亏</span>
+          <span className="pf-kpi-label">现持仓全天涨跌估算</span>
           <span className={`pf-kpi-value ${pnlClass(overview.todayPnl)}`}>
             {signedMoney(overview.todayPnl)}
           </span>
           <span className={`pf-kpi-sub ${pnlClass(overview.todayPnlPct)}`}>
-            今日估算 {signedPct(overview.todayPnlPct)}
+            {signedPct(overview.todayPnlPct)} · 未扣除当日调仓前涨跌
           </span>
         </div>
         <div className="pf-kpi-card">

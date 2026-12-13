@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
+import EtfBoard from './etf/EtfBoard'
 import ReactMarkdown from 'react-markdown'
 import type { EtfResearchView } from './codeLookup/types'
 import {
@@ -417,48 +418,17 @@ interface ScanResult {
 }
 
 interface Form {
-  mode: string
-  bucket: string
-  perBucket: string
   peMax: string
   /** PE 分位上限 %。**只作用于指数基金**：个股在东财口径下没有自身的 PE 历史分位。 */
   pePercentileMax: string
   marketCapMinYi: string
-  pbMax: string
-  dividendYieldMin: string
-  roeMin: string
-  debtRatioMax: string
-  excludedIndustries: string[]
-  revenueGrowthMin: string
-  profitGrowthMin: string
-  excludeLongTermWeak: boolean
 }
 
 const DEFAULT_FORM: Form = {
-  mode: 'index_first',
-  bucket: 'both',
-  perBucket: '5',
   peMax: '',
   pePercentileMax: '',
   marketCapMinYi: '',
-  pbMax: '',
-  dividendYieldMin: '',
-  roeMin: '',
-  debtRatioMax: '',
-  excludedIndustries: [],
-  revenueGrowthMin: '',
-  profitGrowthMin: '',
-  excludeLongTermWeak: true,
 }
-
-/** 人工核实清单：这些事项没有数据源，只能由人去看公告。 */
-const MANUAL_CHECKS = [
-  '公告里是否有大额商誉、减值计提',
-  '大股东质押比例、近期减持与限售解禁安排',
-  '是否有诉讼、处罚、问询函，审计意见是否为非标',
-  '关联交易与资金占用情况',
-  '实控人是否稳定，是否存在借壳或重组历史',
-]
 
 function num(v: number | null | undefined, digits = 2) {
   if (v === null || v === undefined) return '—'
@@ -549,12 +519,7 @@ function qualCounts(items: IndexFundItem[]) {
 
 /** 空字符串 = 用户没填 = 走后端默认，不能当成 0 发过去。 */
 function buildPayload(form: Form) {
-  const payload: Record<string, unknown> = {
-    mode: form.mode,
-    bucket: form.bucket,
-    perBucket: Number(form.perBucket),
-    excludeLongTermWeak: form.excludeLongTermWeak,
-  }
+  const payload: Record<string, unknown> = { mode: 'index_only' }
   const putNumber = (key: string, raw: string) => {
     if (raw.trim() === '') return
     const n = Number(raw)
@@ -563,13 +528,6 @@ function buildPayload(form: Form) {
   putNumber('peMax', form.peMax)
   putNumber('pePercentileMax', form.pePercentileMax)
   putNumber('marketCapMinYi', form.marketCapMinYi)
-  putNumber('pbMax', form.pbMax)
-  putNumber('dividendYieldMin', form.dividendYieldMin)
-  putNumber('roeMin', form.roeMin)
-  putNumber('debtRatioMax', form.debtRatioMax)
-  putNumber('revenueGrowthMin', form.revenueGrowthMin)
-  putNumber('profitGrowthMin', form.profitGrowthMin)
-  if (form.excludedIndustries.length > 0) payload.excludedIndustries = form.excludedIndustries
   return payload
 }
 
@@ -581,6 +539,11 @@ function buildPayload(form: Form) {
  * 指数没有档位。都写成「未填」等于把两个不同的含义糊成一件事。
  */
 function paramRows(p: ScreenerParamsView): Array<[string, string]> {
+  if (p.mode === 'index_only') return [
+    ['类别', 'ETF'], ['PE(TTM) 上限', p.peMax == null ? '不限' : num(p.peMax)],
+    ['PE 分位上限', p.pePercentileMax == null ? '不限' : num(p.pePercentileMax) + '%'],
+    ['代表 ETF 规模下限', p.marketCapMinYi == null ? '不限' : num(p.marketCapMinYi) + ' 亿'],
+  ]
   const rows: Array<[string, string]> = [
     ['类别', p.mode === 'index_only' ? '只看指数基金' : p.mode === 'stock_only' ? '只看个股' : '指数基金优先'],
     ['档位', p.bucket === 'steady' ? '只看稳健低估' : p.bucket === 'growth' ? '只看低估成长' : '两档都出'],
@@ -614,20 +577,9 @@ function paramRows(p: ScreenerParamsView): Array<[string, string]> {
 function formFromParams(p: ScreenerParamsView): Form {
   const s = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v))
   return {
-    mode: p.mode,
-    bucket: p.bucket,
-    perBucket: String(p.perBucket),
     peMax: s(p.peMax),
     pePercentileMax: s(p.pePercentileMax),
     marketCapMinYi: s(p.marketCapMinYi),
-    pbMax: s(p.pbMax),
-    dividendYieldMin: s(p.dividendYieldMin),
-    roeMin: s(p.roeMin),
-    debtRatioMax: s(p.debtRatioMax),
-    excludedIndustries: p.excludedIndustries ?? [],
-    revenueGrowthMin: s(p.revenueGrowthMin),
-    profitGrowthMin: s(p.profitGrowthMin),
-    excludeLongTermWeak: Boolean(p.excludeLongTermWeak),
   }
 }
 
@@ -635,11 +587,6 @@ const MODE_LABEL: Record<string, string> = {
   index_first: '指数基金优先',
   index_only: '只看指数基金',
   stock_only: '只看个股',
-}
-const BUCKET_LABEL: Record<string, string> = {
-  both: '两档都出',
-  steady: '只看稳健低估',
-  growth: '只看低估成长',
 }
 
 /** 一行入选标的：`名称(代码)`，超过 `limit` 个就用「等」收尾，不换行堆成一片。 */
@@ -1009,6 +956,7 @@ function EtfPickCard({ item, rank }: { item: IndexFundItem; rank: number }) {
           <Link className="stockpick-detail-link" to={`/code-lookup?code=${encodeURIComponent(item.etfCode)}`}>
             去代码查询查看走势、参考区间与组合仓位 →
           </Link>
+          <Link className="stockpick-detail-link" to={'/stock-pick?view=peers&code='+item.etfCode}>同指数对比</Link>
           <CardQuickActions code={item.etfCode} name={item.etfName || item.indexName} assetType="ETF" />
         </div>
       )}
@@ -1157,6 +1105,7 @@ function IndexFundCard({ item }: { item: IndexFundItem }) {
           <Link className="stockpick-detail-link" to={`/code-lookup?code=${encodeURIComponent(item.etfCode)}`}>
             去代码查询 →
           </Link>
+          <Link className="stockpick-detail-link" to={'/stock-pick?view=peers&code='+item.etfCode}>同指数对比</Link>
           <CardQuickActions code={item.etfCode} name={item.etfName || item.indexName} assetType="ETF" />
         </div>
       )}
@@ -1165,6 +1114,8 @@ function IndexFundCard({ item }: { item: IndexFundItem }) {
 }
 
 export default function StockPick() {
+  const [search] = useSearchParams()
+  const view = search.get('view') || 'scan'
   const { user } = useAuth()
   // 能看 ≠ 能跑。Demo 进得来这个页面，但点不动「开始筛选」。
   const canSee = user?.accountType === 'DEMO' || user?.role === 'ADMIN'
@@ -1181,7 +1132,6 @@ export default function StockPick() {
       return next
     })
   }, [])
-  const [advanced, setAdvanced] = useState(false)
   const [replayedState, setReplayedState] = useState<{ id: number; result: ScanResult } | null>(
     () => getPageStateCache<{ id: number; result: ScanResult }>(STOCK_PICK_REPLAY_CACHE) ?? null,
   )
@@ -1297,16 +1247,13 @@ export default function StockPick() {
     setReplayedState(null)
     deletePageStateCache(STOCK_PICK_REPLAY_CACHE)
     dismissBackgroundTask(STOCK_PICK_AI_COMPARE_TASK)
-    const modeText = MODE_LABEL[String(payload.mode ?? 'index_first')] ?? '指数基金优先'
-    const bucketText = BUCKET_LABEL[String(payload.bucket ?? 'both')] ?? '两档都出'
     try {
       await runBackgroundTask<ScanResult>({
         key: STOCK_PICK_SCAN_TASK,
-        title: payload.rotate ? '低估精选 · 换一批筛选' : '低估精选 · 实时筛选',
+        title: 'ETF 精选 · 实时筛选',
         route: '/stock-pick',
-        detail: `${modeText} · ${bucketText} · 每档 ${payload.perBucket ?? 5} 只`,
+        detail: '更新指数估值与代表 ETF 行情',
         executor: async () => {
-          // 低估精选在冷启动/补齐个股日线与财报时可能超过默认 60s，超时与 Nginx 120s 网关对齐
           const res = await api.post('/stock-screener/scan', payload, { timeout: 120_000 })
           if (res.data?.code === 200 && res.data.data) {
             return res.data.data as ScanResult
@@ -1316,7 +1263,7 @@ export default function StockPick() {
           }
           throw new Error(res.data?.message || '筛选未返回结果')
         },
-        summarize: data => `指数 ${data.indexFunds.length} 只 · 稳健 ${data.steadyStocks.length} 只 · 成长 ${data.growthStocks.length} 只`,
+        summarize: data => `指数 ${data.indexFunds.length} 只 · ETF 筛选完成`,
         classifyError: (e: unknown) => {
           const err = e as {
             code?: string
@@ -1443,14 +1390,6 @@ export default function StockPick() {
   // 别再把这个 effect 加回来：真要「进来就有内容」，该做的是把上次结果留在前端复用，
   // 而不是每次重新打一遍行情源。
 
-  /** 排除行业的选择项来自上一次结果——比让人凭空输入行业名有用。 */
-  const industryOptions = useMemo(() => {
-    if (!result) return []
-    const set = new Set<string>()
-    ;[...result.steadyStocks, ...result.growthStocks].forEach(s => set.add(s.row.industry || '行业不可确认'))
-    return [...set].sort()
-  }, [result])
-
   /**
    * 指数按「类别 → 估值来源」组织好。
    *
@@ -1520,22 +1459,13 @@ export default function StockPick() {
 
   const patch = (part: Partial<Form>) => setForm(f => ({ ...f, ...part }))
 
-  const toggleIndustry = (name: string) => {
-    setForm(f => ({
-      ...f,
-      excludedIndustries: f.excludedIndustries.includes(name)
-        ? f.excludedIndustries.filter(x => x !== name)
-        : [...f.excludedIndustries, name],
-    }))
-  }
-
   if (!canSee) {
     return (
       <div className="market-watch-page stockpick-page">
         <header className="market-watch-hero">
           <div>
-            <div className="market-watch-kicker">Stock Screening</div>
-            <h2>低估精选</h2>
+            <div className="market-watch-kicker">ETF Screener</div>
+            <h2>ETF 低估精选</h2>
             <p>低估精选仅管理员和 Demo 可见。普通用户只看自己订阅的简报。</p>
           </div>
         </header>
@@ -1551,10 +1481,10 @@ export default function StockPick() {
     <div className="market-watch-page stockpick-page">
       <header className="market-watch-hero">
         <div>
-          <div className="market-watch-kicker">Stock Screening</div>
-          <h2>低估精选</h2>
+          <div className="market-watch-kicker">ETF Screener</div>
+          <h2>ETF 低估精选</h2>
           <p>
-            按事先写死的规则排掉明显不合格的标的，再把剩下的按「便宜程度 + 质量 + 位置」排序。
+            结合指数估值、长期趋势、成分盈利与代表 ETF 的流动性筛选。
             结果是<b>待核实的观察清单</b>，不预测涨跌，不构成投资建议或买卖依据。
           </p>
           <p className="stockpick-rule-note">
@@ -1567,43 +1497,24 @@ export default function StockPick() {
         </div>
       </header>
 
+      <nav className="etf-tabs" aria-label="ETF 研究">
+        {[['scan','低估筛选'],['peers','同指数对比'],['rotation','轮动与简报'],['lab','定投与再平衡']].map(([id,title]) =>
+          <Link key={id} aria-current={view===id?'page':undefined} to={'/stock-pick?view='+id}>{title}</Link>)}
+      </nav>
+      {['rotation','peers','lab'].includes(view) ?
+        <EtfBoard view={view} code={search.get('code') || '510300'} admin={isAdmin}/> : <>
       <CompareDockStrip />
 
       <section className="stockpick-panel">
         <div className="stockpick-panel-head">
-          <h3>实时筛选条件</h3>
-          <span>留空项自动按对应档位默认值执行，点击下方「开始筛选」按需拉取最新行情与估值</span>
+          <h3>ETF 筛选条件</h3>
+          <span>留空不限，点击开始筛选后更新行情与估值</span>
         </div>
         <div className="stockpick-panel-row">
           <label>
-            <span>类别</span>
-            <select value={form.mode} onChange={e => patch({ mode: e.target.value })}>
-              <option value="index_first">指数基金优先（推荐）</option>
-              <option value="index_only">只看指数基金</option>
-              <option value="stock_only">只看个股</option>
-            </select>
-          </label>
-          <label>
-            <span>档位</span>
-            <select value={form.bucket} onChange={e => patch({ bucket: e.target.value })}>
-              <option value="both">两档都出</option>
-              <option value="steady">只看稳健低估</option>
-              <option value="growth">只看低估成长</option>
-            </select>
-          </label>
-          <label>
-            <span>每档只数</span>
-            <select value={form.perBucket} onChange={e => patch({ perBucket: e.target.value })}>
-              <option value="1">1</option>
-              <option value="2">2</option>
-              <option value="3">3</option>
-              <option value="5">5</option>
-            </select>
-          </label>
-          <label>
             <span>PE(TTM) 上限</span>
             <input value={form.peMax} onChange={e => patch({ peMax: e.target.value })}
-              placeholder="留空按档位默认 · 指数同用" inputMode="decimal" />
+              placeholder="留空不限" inputMode="decimal" />
           </label>
           <label>
             <span>PE 分位上限 %</span>
@@ -1611,87 +1522,17 @@ export default function StockPick() {
               placeholder="留空不限 · 只作用于指数" inputMode="decimal" />
           </label>
           <label>
-            <span>市值下限（亿）</span>
+            <span>代表 ETF 规模下限（亿元）</span>
             <input value={form.marketCapMinYi} onChange={e => patch({ marketCapMinYi: e.target.value })}
-              placeholder="留空按档位默认 · 指数按基金规模判" inputMode="decimal" />
+              placeholder="留空不限" inputMode="decimal" />
           </label>
         </div>
-
-        <div className="stockpick-panel-toggles">
-          <label className="stockpick-toggle-check">
-            <input
-              type="checkbox"
-              checked={form.excludeLongTermWeak}
-              onChange={e => patch({ excludeLongTermWeak: e.target.checked })}
-            />
-            <span>
-              <b>排除长期走弱 / 夕阳标的</b>
-              <em>（过滤近 3/5 年股价长期下行、深回撤未修复或年报 3 年营收净利双降的个股）</em>
-            </span>
-          </label>
-          <button type="button" className="stockpick-advanced-toggle" onClick={() => setAdvanced(v => !v)}>
-            {advanced ? '收起高级条件' : '展开高级条件'}
-          </button>
-        </div>
-
-        {advanced && (
-          <div className="stockpick-panel-row stockpick-panel-advanced">
-            <label>
-              <span>PB 上限</span>
-              <input value={form.pbMax} onChange={e => patch({ pbMax: e.target.value })} inputMode="decimal" />
-            </label>
-            <label>
-              <span>股息率下限 %</span>
-              <input value={form.dividendYieldMin} onChange={e => patch({ dividendYieldMin: e.target.value })} inputMode="decimal" />
-            </label>
-            <label>
-              <span>ROE 下限 %</span>
-              <input value={form.roeMin} onChange={e => patch({ roeMin: e.target.value })} inputMode="decimal" />
-            </label>
-            <label>
-              <span>资产负债率上限 %</span>
-              <input value={form.debtRatioMax} onChange={e => patch({ debtRatioMax: e.target.value })} inputMode="decimal" />
-            </label>
-            <label>
-              <span>营收同比下限 %</span>
-              <input value={form.revenueGrowthMin} onChange={e => patch({ revenueGrowthMin: e.target.value })} inputMode="decimal" />
-            </label>
-            <label>
-              <span>净利同比下限 %</span>
-              <input value={form.profitGrowthMin} onChange={e => patch({ profitGrowthMin: e.target.value })} inputMode="decimal" />
-            </label>
-            <div className="stockpick-industry-picker">
-              <span>排除行业</span>
-              {industryOptions.length === 0 ? (
-                <em>先跑一次筛选，这里会列出候选中出现的行业</em>
-              ) : (
-                <div className="stockpick-chips">
-                  {industryOptions.map(name => (
-                    <button
-                      key={name}
-                      type="button"
-                      className={`stockpick-chip ${form.excludedIndustries.includes(name) ? 'on' : ''}`}
-                      onClick={() => toggleIndustry(name)}
-                    >
-                      {name}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
 
         <div className="stockpick-actions">
           <button type="button" className="stockpick-run" disabled={loading || !isAdmin}
             title={isAdmin ? undefined : '筛选需管理员账号'}
             onClick={() => run(buildPayload(form))}>
             {loading ? '筛选中…' : '开始筛选'}
-          </button>
-          <button type="button" className="stockpick-reset" disabled={loading || !isAdmin}
-            title={isAdmin ? '排除最近 3 次历史里推荐过的个股，再算一批' : '筛选需管理员账号'}
-            onClick={() => run({ ...buildPayload(form), rotate: true })}>
-            换一批
           </button>
           <button type="button" className="stockpick-reset" disabled={loading}
             onClick={() => setForm(DEFAULT_FORM)}>
@@ -1760,10 +1601,7 @@ export default function StockPick() {
         </section>
       )}
 
-      <ScreenerRadarPanel
-        excludedIndustries={form.excludedIndustries}
-        onExcludeIndustries={next => patch({ excludedIndustries: next })}
-      />
+      <ScreenerRadarPanel />
 
       {result && (
         <>
@@ -2182,14 +2020,11 @@ export default function StockPick() {
           <section className="market-watch-section">
             <div className="market-watch-section-header">
               <h3>本次口径摘要</h3>
-              <span>剔除数之和 + 进入打分数 = 扫描总数，可自行核对</span>
             </div>
             <div className="stockpick-numbers stockpick-summary-numbers">
-              <div><label>扫描总数</label><span>{result.summary.scanned}</span></div>
-              <div><label>通过排雷</label><span>{result.summary.afterVetoes}</span></div>
-              <div><label>稳健档池子</label><span>{result.summary.steadyPool}</span></div>
-              <div><label>成长档池子</label><span>{result.summary.growthPool}</span></div>
-              <div><label>抓取日线</label><span>{result.summary.shortlistFetched}</span></div>
+              <div><label>观察指数</label><span>{result.indexFunds.length}</span></div>
+              <div><label>有代表 ETF</label><span>{result.indexFunds.filter(i => i.etfCode).length}</span></div>
+              <div><label>符合条件</label><span>{result.indexFunds.filter(i => i.qualification === 'qualified').length}</span></div>
               <div><label>价格位置截止</label><span>{result.priceAsOf}</span></div>
             </div>
 
@@ -2215,7 +2050,8 @@ export default function StockPick() {
               <span>这些没有数据源，本页不做判断</span>
             </div>
             <ul className="stockpick-manual">
-              {MANUAL_CHECKS.map(t => <li key={t}>{t}</li>)}
+              <li>检查跟踪标的、费率、跟踪误差与基金公告。</li>
+              <li>跨境 ETF 需核对参考净值时点、境外休市及申购限制。</li>
             </ul>
             <p className="stockpick-disclaimer">{result.disclaimer}</p>
           </section>
@@ -2261,12 +2097,10 @@ export default function StockPick() {
                     {replayedId === h.id && <span className="stockpick-badge qual-pending">正在看这一次</span>}
                   </div>
                   <div className="stockpick-history-line">
-                    {MODE_LABEL[h.mode] ?? h.mode} · {BUCKET_LABEL[h.bucket] ?? h.bucket} · 每档 {h.perBucket} 只
+                    {MODE_LABEL[h.mode] ?? h.mode}
                   </div>
                   <div className="stockpick-history-line">
-                    扫描 {h.scanned} · 通过排雷 {h.afterVetoes} ·
-                    指数入选 {h.qualifiedIndexCount}/{h.indexCount} ·
-                    稳健池 {h.steadyPool} · 成长池 {h.growthPool}
+                    指数入选 {h.qualifiedIndexCount}/{h.indexCount}
                   </div>
                   <div className="stockpick-history-line">
                     <em>指数</em> {refLine(h.indices)}
@@ -2319,6 +2153,7 @@ export default function StockPick() {
           </>
         )}
       </section>
+      </>}
     </div>
   )
 }

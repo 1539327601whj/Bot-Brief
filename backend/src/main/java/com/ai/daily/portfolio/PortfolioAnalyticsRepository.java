@@ -116,6 +116,12 @@ public class PortfolioAnalyticsRepository {
     // 2. 自动 diff 交易流水
     // ------------------------------------------------------------------
 
+    public boolean hasTradesOn(Long userId, LocalDate date) {
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM user_portfolio_trade_log WHERE user_id = ? AND trade_date = ?)",
+                Boolean.class, userId, Date.valueOf(date)));
+    }
+
     public void insertTradeLog(TradeLogRow r) {
         jdbcTemplate.update("""
                 INSERT INTO user_portfolio_trade_log

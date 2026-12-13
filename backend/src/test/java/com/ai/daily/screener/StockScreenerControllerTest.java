@@ -108,6 +108,14 @@ class StockScreenerControllerTest {
     }
 
     @Test
+    void httpDefaultSkipsStocks() {
+        authenticateAs("ADMIN", "NORMAL");
+        when(service.scan(any())).thenReturn(realResult());
+        assertThat(controller.scan(null).getCode()).isEqualTo(200);
+        verify(service).scan(org.mockito.ArgumentMatchers.argThat(p -> !p.wantsStocks() && p.wantsIndexFunds()));
+    }
+
+    @Test
     void rotateReadsRecentHistoryAndPassesItsCodesAsExclusions() {
         authenticateAs("ADMIN", "NORMAL");
         ScreenerParams params = new ScreenerParams();

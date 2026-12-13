@@ -434,7 +434,7 @@ public class AltQuoteSource {
                     positionsTrustworthy
                             ? scaled(at(f, TENCENT_MARKET_CAP_YI), YI) : null,
                     peTtm, pb, turnover, iopv, premiumRatePct,
-                    PROVIDER_TENCENT));
+                    PROVIDER_TENCENT, positionsTrustworthy ? MarketPulseClient.parseCompactTime(at(f, 30)) : null));
         }
     }
 

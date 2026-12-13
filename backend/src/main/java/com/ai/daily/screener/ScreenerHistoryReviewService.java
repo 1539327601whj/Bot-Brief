@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Objects;
 
 /**
  * 低估精选历史快照的「事后复盘回看」只读服务。
@@ -161,7 +162,8 @@ public class ScreenerHistoryReviewService {
             benchmarkSnapPrice = lookupHistoricalEtfPriceOnOrBefore(BENCHMARK_ETF, scanDate);
         }
         LatestPrice benchLatest = latestEtfPrices.get(BENCHMARK_ETF);
-        BigDecimal benchReturn = computeReturnPct(benchmarkSnapPrice, benchLatest == null ? null : benchLatest.price());
+        BigDecimal benchReturn = comparable(scanDate, benchLatest)
+                ? computeReturnPct(benchmarkSnapPrice, benchLatest.price()) : null;
 
         // 4. 计算每只候选表现
         List<CandidateOutcome> outcomes = new ArrayList<>();
@@ -171,8 +173,8 @@ public class ScreenerHistoryReviewService {
                     : latestStockPrices.get(rc.code);
             BigDecimal latestP = lp == null ? null : lp.price();
             String latestAsOf = lp == null ? null : lp.asOf();
-            BigDecimal ret = computeReturnPct(rc.snapshotPrice, latestP);
-            BigDecimal excess = (ret != null && benchReturn != null)
+            BigDecimal ret = comparable(scanDate, lp) ? computeReturnPct(rc.snapshotPrice, latestP) : null;
+            BigDecimal excess = (ret != null && benchReturn != null && latestAsOf.equals(benchLatest.asOf()))
                     ? ret.subtract(benchReturn).setScale(2, RoundingMode.HALF_UP)
                     : null;
             String note = null;
@@ -180,6 +182,10 @@ public class ScreenerHistoryReviewService {
                 note = "快照当时未记录有效现价";
             } else if (latestP == null) {
                 note = "本地最新收盘价待同步";
+            } else if (ret == null) {
+                note = "行情早于筛选日或日期缺失";
+            } else if (excess == null) {
+                note = "同期基准待同步";
             }
             outcomes.add(new CandidateOutcome(
                     rc.code, rc.name, rc.group, rc.groupLabel,
@@ -189,9 +195,9 @@ public class ScreenerHistoryReviewService {
         }
 
         List<BucketSummary> buckets = List.of(
-                summarizeBucket("STEADY", "稳健低估档", outcomes, benchReturn),
-                summarizeBucket("GROWTH", "低估成长档", outcomes, benchReturn),
-                summarizeBucket("ETF", "精选指数 ETF", outcomes, benchReturn)
+                summarizeBucket("STEADY", "稳健低估档", outcomes),
+                summarizeBucket("GROWTH", "低估成长档", outcomes),
+                summarizeBucket("ETF", "精选指数 ETF", outcomes)
         ).stream().filter(b -> b.totalCount() > 0).toList();
 
         return Optional.of(new ReviewView(
@@ -250,8 +256,13 @@ public class ScreenerHistoryReviewService {
         return benchPrice;
     }
 
+    private static boolean comparable(LocalDate start, LatestPrice price) {
+        return start != null && price != null && price.asOf() != null
+                && price.asOf().compareTo(start.toString()) >= 0;
+    }
+
     private static BucketSummary summarizeBucket(
-            String group, String label, List<CandidateOutcome> all, BigDecimal benchReturn) {
+            String group, String label, List<CandidateOutcome> all) {
         List<CandidateOutcome> inGroup = all.stream().filter(i -> group.equals(i.group())).toList();
         List<BigDecimal> rets = inGroup.stream()
                 .map(CandidateOutcome::returnPct)
@@ -263,20 +274,21 @@ public class ScreenerHistoryReviewService {
         }
         BigDecimal sum = BigDecimal.ZERO;
         int pos = 0;
-        int beat = 0;
+        var comparableReturns = inGroup.stream().map(CandidateOutcome::excessVsBenchmarkPct)
+                .filter(Objects::nonNull).toList();
+        long beat = comparableReturns.stream().filter(r -> r.signum() > 0).count();
         for (BigDecimal r : rets) {
             sum = sum.add(r);
             if (r.signum() > 0) pos++;
-            if (benchReturn != null && r.compareTo(benchReturn) > 0) beat++;
         }
         int n = rets.size();
         BigDecimal avg = sum.divide(BigDecimal.valueOf(n), 2, RoundingMode.HALF_UP);
         BigDecimal med = IndustryMomentumRules.median(rets, 2);
         BigDecimal posRatio = BigDecimal.valueOf(pos).multiply(HUNDRED)
                 .divide(BigDecimal.valueOf(n), 1, RoundingMode.HALF_UP);
-        BigDecimal beatRatio = benchReturn == null ? null
+        BigDecimal beatRatio = comparableReturns.isEmpty() ? null
                 : BigDecimal.valueOf(beat).multiply(HUNDRED)
-                .divide(BigDecimal.valueOf(n), 1, RoundingMode.HALF_UP);
+                .divide(BigDecimal.valueOf(comparableReturns.size()), 1, RoundingMode.HALF_UP);
         return new BucketSummary(group, label, inGroup.size(), n, avg, med, posRatio, beatRatio);
     }
 
@@ -293,7 +305,7 @@ public class ScreenerHistoryReviewService {
             snap = screenerCache.universeOrStale().orElse(null);
         }
         if (snap != null && snap.rows() != null) {
-            String asOf = snap.tradeDate() == null ? today.toString() : snap.tradeDate().toString();
+            String asOf = snap.tradeDate() == null ? null : snap.tradeDate().toString();
             for (StockRow r : snap.rows()) {
                 if (r != null && r.getCode() != null && r.getPrice() != null && r.getPrice().signum() > 0) {
                     map.put(r.getCode(), new LatestPrice(r.getPrice(), asOf));

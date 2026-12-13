@@ -26,6 +26,16 @@ class ConditionalReturnCalculatorTest {
     }
 
     @Test
+    void evenSampleMedianIncludesNegativeReturns() {
+        var input = new ArrayList<WarehouseRows.PriceBar>();
+        for (int i=0;i<595;i++) input.add(bar(LocalDate.of(2020,1,1).plusDays(i),
+                i<499 ? 100 : i<549 ? 90 : 130));
+        var stats = ConditionalReturnCalculator.compute(input, BigDecimal.valueOf(100)).horizons().get(0);
+        assertThat(stats.sampleCount()).isEqualTo(20);
+        assertThat(stats.medianReturnPct()).isEqualByComparingTo("10");
+    }
+
+    @Test
     void withoutCurrentPercentileItSaysWhyInsteadOfGuessing() {
         ConditionalReturnCalculator.Outlook o =
                 ConditionalReturnCalculator.compute(bars(2600, 10, 0.01), null);

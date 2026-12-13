@@ -522,7 +522,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
             <>
               <div className="pf-an-kpi-row">
                 <div className="pf-an-mini-kpi">
-                  <span>区间实盘累计收益</span>
+                  <span>区间累计收益估算</span>
                   <strong className={`tabular-nums ${(analytics?.latestPortfolioReturnPct ?? 0) >= 0 ? 'pf-up' : 'pf-down'}`}>
                     {signedPct(analytics?.latestPortfolioReturnPct)}
                   </strong>
@@ -547,6 +547,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                 </div>
               </div>
 
+              <p className="pf-kpi-sub">仅展示连续有效的收盘区间，调仓缺少实际成交明细或快照断档时重设起点。基准为 510300，缺价时对应超额留空。</p>
               {(analytics?.navCurve.length ?? 0) >= 1 ? (
                 <div className="pf-an-chart-wrap">
                   <EChart
@@ -557,7 +558,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                   />
                   {(analytics?.navCurve.length ?? 0) < 2 && (
                     <p className="pf-kpi-sub" style={{ textAlign: 'center', marginTop: 6 }}>
-                      已拍下今日首日净值快照点；下周一起每个交易日 15:20 将自动累计记录，自动绘出连续对比曲线。
+                      当前区间只有一个有效收盘点，累计两个连续交易日后可查看区间变化。
                     </p>
                   )}
                 </div>
@@ -998,8 +999,12 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                   </strong>
                 </div>
                 <div className="pf-an-mini-kpi">
-                  <span>穿透覆盖总资产</span>
+                  <span>有数据的持仓市值占比</span>
                   <strong className="tabular-nums">{lookthrough.penetratedAssetsPct}%</strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>已识别底层资产占比</span>
+                  <strong className="tabular-nums">{lookthrough.identifiedAssetsPct}%</strong>
                 </div>
                 <div className="pf-an-mini-kpi">
                   <span>多只 ETF 重叠重仓股</span>
@@ -1008,7 +1013,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                   </strong>
                 </div>
                 <div className="pf-an-mini-kpi">
-                  <span>头号真实重仓股</span>
+                  <span>已知最大重仓股</span>
                   <strong>{lookthrough.topUnderlyings[0].stockName}</strong>
                 </div>
                 <div className="pf-an-mini-kpi">

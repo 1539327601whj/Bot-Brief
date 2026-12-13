@@ -18,36 +18,6 @@ import {
 // 类型契约
 // =====================================================================
 
-interface IndustryRow {
-  industry: string
-  stockCount: number
-  totalMarketCapYi: number | null
-  marketCapSharePct: number | null
-  marketCapShareDeltaPct: number | null
-  medianRoe: number | null
-  medianRevenueGrowth: number | null
-  medianProfitGrowth: number | null
-  dualExpandingRatioPct: number | null
-  medianPeTtm: number | null
-  medianChange60d: number | null
-  medianYtdChange: number | null
-  stage: 'EXPANDING' | 'DIVERGENT_RECOVERING' | 'STEADY' | 'CONTRACTION_RISK' | string
-  stageLabel: string
-  factNote: string
-}
-
-interface IndustryRadarView {
-  snapshotTradeDate: string | null
-  baselineTradeDate: string | null
-  totalScannedStocks: number
-  industryCount: number
-  expandingCount: number
-  contractionCount: number
-  industries: IndustryRow[]
-  contractionIndustries: string[]
-  disclaimer: string
-}
-
 interface ThresholdAlertItem {
   indexCode: string
   indexName: string
@@ -118,19 +88,6 @@ function fmtNum(v: number | null | undefined, digits = 1): string {
 function fmtSignedPct(v: number | null | undefined, digits = 1): string {
   if (v === null || v === undefined || Number.isNaN(v)) return '—'
   return `${v > 0 ? '+' : ''}${v.toFixed(digits)}%`
-}
-
-function industryBadgeCls(stage: string) {
-  switch (stage) {
-    case 'EXPANDING':
-      return 'stage-low'
-    case 'DIVERGENT_RECOVERING':
-      return 'stage-mid'
-    case 'CONTRACTION_RISK':
-      return 'stage-caution'
-    default:
-      return 'stage-muted'
-  }
 }
 
 function alertBadgeCls(kind: string) {
@@ -238,60 +195,33 @@ export function CardQuickActions({
 }
 
 // =====================================================================
-// 3. 本地零外呼「核心指数池阈值观察 + 行业经营截面汇总」双模面板
+// 3. 本地核心指数池阈值观察
 // =====================================================================
 
-export function ScreenerRadarPanel({
-  excludedIndustries,
-  onExcludeIndustries,
-}: {
-  excludedIndustries: string[]
-  onExcludeIndustries: (industries: string[]) => void
-}) {
+export function ScreenerRadarPanel() {
   const [open, setOpen] = useState(false)
-  const [tab, setTab] = useState<'THRESHOLD' | 'INDUSTRY'>('THRESHOLD')
   const [thresholdData, setThresholdData] = useState<ThresholdRadarView | null>(null)
-  const [industryData, setIndustryData] = useState<IndustryRadarView | null>(null)
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    if (!open || (thresholdData && industryData)) return
+    if (!open || thresholdData) return
     let active = true
     setLoading(true)
-    Promise.allSettled([
-      api.get('/stock-screener/threshold-radar'),
-      api.get('/stock-screener/industry-momentum'),
-    ])
-      .then(([thRes, indRes]) => {
-        if (!active) return
-        if (thRes.status === 'fulfilled' && thRes.value.data?.code === 200) {
-          setThresholdData(thRes.value.data.data as ThresholdRadarView)
-        }
-        if (indRes.status === 'fulfilled' && indRes.value.data?.code === 200) {
-          setIndustryData(indRes.value.data.data as IndustryRadarView)
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [open, thresholdData, industryData])
-
-  const contractionList = industryData?.contractionIndustries ?? []
-  const allContractionExcluded =
-    contractionList.length > 0 && contractionList.every(ind => excludedIndustries.includes(ind))
+    api.get('/stock-screener/threshold-radar').then(res => {
+      if (active && res.data?.code === 200) setThresholdData(res.data.data)
+    }).catch(() => {}).finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [open, thresholdData])
 
   return (
     <section className={`market-watch-section stockpick-radar-panel ${open ? '' : 'is-collapsed'}`}>
       <div className="market-watch-section-header">
         <div>
           <div className="stockpick-radar-head-title">
-            <h3>本地阈值观察与行业经营截面</h3>
+            <h3>ETF 阈值观察</h3>
             <span className="stockpick-radar-pill">零外呼读本地库</span>
           </div>
-          <span>无需触发实时扫描即可查看池内 ETF 客观阈值跨线状态与全市场行业当期扩张 / 收缩截面</span>
+          <span>无需触发实时扫描即可查看池内 ETF 客观阈值跨线状态</span>
         </div>
         <button
           type="button"
@@ -305,30 +235,9 @@ export function ScreenerRadarPanel({
 
       {open && (
         <>
-          <div className="stockpick-radar-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'THRESHOLD'}
-              className={`stockpick-filter-chip ${tab === 'THRESHOLD' ? 'on' : ''}`}
-              onClick={() => setTab('THRESHOLD')}
-            >
-              核心指数池阈值观察{thresholdData ? ` (${thresholdData.items.length})` : ''}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'INDUSTRY'}
-              className={`stockpick-filter-chip ${tab === 'INDUSTRY' ? 'on' : ''}`}
-              onClick={() => setTab('INDUSTRY')}
-            >
-              全市场行业经营截面{industryData ? ` (${industryData.industryCount})` : ''}
-            </button>
-          </div>
-
           {loading ? (
             <p className="stockpick-note">正在读取本地预取库与估值历史…</p>
-          ) : tab === 'THRESHOLD' ? (
+          ) : (
             !thresholdData || thresholdData.items.length === 0 ? (
               <p className="stockpick-note">
                 当前本地库已检查 {thresholdData?.checkedFunds ?? 0} 个指数，暂无触发极值分位或低位企稳边界的条目（待估值与日线同步后自动更新）。
@@ -360,102 +269,6 @@ export function ScreenerRadarPanel({
                 <p className="stockpick-note">{thresholdData.disclaimer}</p>
               </>
             )
-          ) : !industryData || industryData.industries.length === 0 ? (
-            <p className="stockpick-note">
-              本地预取快照尚未写入（盘后预取任务或管理员首次运行一次筛选后即可生成全行业截面）。
-            </p>
-          ) : (
-            <>
-              <div className="stockpick-radar-summary-bar">
-                <span>
-                  快照日 <b>{industryData.snapshotTradeDate || '—'}</b>
-                  {industryData.baselineTradeDate ? `（对比基期 ${industryData.baselineTradeDate}）` : ''} · 覆盖{' '}
-                  <b>{industryData.totalScannedStocks}</b> 只非 ST 个股 · 共 <b>{industryData.industryCount}</b> 个行业（当期扩张{' '}
-                  <b>{industryData.expandingCount}</b> 个 / 当期收缩风险 <b>{industryData.contractionCount}</b> 个）
-                </span>
-                {contractionList.length > 0 && (
-                  <button
-                    type="button"
-                    className={`stockpick-filter-chip ${allContractionExcluded ? 'on' : ''}`}
-                    onClick={() => {
-                      if (allContractionExcluded) {
-                        onExcludeIndustries(excludedIndustries.filter(x => !contractionList.includes(x)))
-                      } else {
-                        onExcludeIndustries(Array.from(new Set([...excludedIndustries, ...contractionList])))
-                      }
-                    }}
-                  >
-                    {allContractionExcluded
-                      ? `✓ 已将 ${contractionList.length} 个收缩风险行业列入排除`
-                      : `一键将 ${contractionList.length} 个当期收缩风险行业列入排除条件`}
-                  </button>
-                )}
-              </div>
-
-              <div className="stockpick-table-scroll">
-                <table className="stockpick-radar-table">
-                  <thead>
-                    <tr>
-                      <th>行业</th>
-                      <th>当期截面状态</th>
-                      <th>样本数</th>
-                      <th>市值权重(较基期)</th>
-                      <th>中位ROE</th>
-                      <th>中位营收同比</th>
-                      <th>中位净利同比</th>
-                      <th>盈利双正占比</th>
-                      <th>中位60日涨跌</th>
-                      <th>筛选排除</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {industryData.industries.map(row => {
-                      const excluded = excludedIndustries.includes(row.industry)
-                      return (
-                        <tr key={row.industry}>
-                          <td>
-                            <b>{row.industry}</b>
-                          </td>
-                          <td>
-                            <span className={`stockpick-badge ${industryBadgeCls(row.stage)}`} title={row.factNote}>
-                              {row.stageLabel}
-                            </span>
-                          </td>
-                          <td>{row.stockCount}</td>
-                          <td>
-                            {row.marketCapSharePct != null ? `${fmtNum(row.marketCapSharePct, 2)}%` : '—'}
-                            {row.marketCapShareDeltaPct != null
-                              ? ` (${fmtSignedPct(row.marketCapShareDeltaPct, 2)})`
-                              : ''}
-                          </td>
-                          <td>{row.medianRoe != null ? `${fmtNum(row.medianRoe, 1)}%` : '—'}</td>
-                          <td>{fmtSignedPct(row.medianRevenueGrowth, 1)}</td>
-                          <td>{fmtSignedPct(row.medianProfitGrowth, 1)}</td>
-                          <td>{row.dualExpandingRatioPct != null ? `${fmtNum(row.dualExpandingRatioPct, 1)}%` : '—'}</td>
-                          <td>{fmtSignedPct(row.medianChange60d, 1)}</td>
-                          <td>
-                            <button
-                              type="button"
-                              className={`stockpick-filter-chip ${excluded ? 'on' : ''}`}
-                              onClick={() =>
-                                onExcludeIndustries(
-                                  excluded
-                                    ? excludedIndustries.filter(x => x !== row.industry)
-                                    : [...excludedIndustries, row.industry],
-                                )
-                              }
-                            >
-                              {excluded ? '已排除' : '排除'}
-                            </button>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <p className="stockpick-note">{industryData.disclaimer}</p>
-            </>
           )}
         </>
       )}
@@ -565,8 +378,9 @@ export function HistoryReviewTrigger({ historyId }: { historyId: number }) {
                           </td>
                           <td className={item.returnPct != null ? (item.returnPct > 0 ? 'sp-up' : item.returnPct < 0 ? 'sp-down' : '') : ''}>
                             {fmtSignedPct(item.returnPct, 2)}
+                            <small style={{display:'block'}}>{item.latestAsOf}</small>
                           </td>
-                          <td>{fmtSignedPct(item.excessVsBenchmarkPct, 2)}</td>
+                          <td>{item.statusNote || fmtSignedPct(item.excessVsBenchmarkPct, 2)}</td>
                         </tr>
                       ))}
                     </tbody>

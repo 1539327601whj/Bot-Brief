@@ -551,8 +551,8 @@ export interface DailySnapshotPoint {
   totalPnlPct: number
   dayPnl: number | null
   portfolioCumReturnPct: number
-  csi300CumReturnPct: number
-  excessReturnPct: number
+  csi300CumReturnPct: number | null
+  excessReturnPct: number | null
   holdingsCount: number
   healthScore: number
 }
@@ -749,6 +749,7 @@ export interface LookthroughResponse {
   totalHoldingsCount: number
   penetratedHoldingsCount: number
   penetratedAssetsPct: number
+  identifiedAssetsPct: number
   overlapStockCount: number
   topUnderlyings: UnderlyingStockExposureView[]
   unpenetratedHoldings: string[]

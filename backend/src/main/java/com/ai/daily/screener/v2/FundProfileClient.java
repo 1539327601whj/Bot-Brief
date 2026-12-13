@@ -90,7 +90,10 @@ public class FundProfileClient {
     }
 
     /** 一次取数的结果。{@code note} 只在非 OK 时有意义。 */
-    public record Result(FundProfile profile, String note, boolean failed) {
+    public record Result(FundProfile profile, String note, boolean failed, BigDecimal units, LocalDate unitsAsOf) {
+        public Result(FundProfile profile, String note, boolean failed) {
+            this(profile, note, failed, null, null);
+        }
         static Result ok(FundProfile profile) {
             return new Result(profile, null, false);
         }
@@ -142,6 +145,10 @@ public class FundProfileClient {
         }
 
         Result result = assemble(code, info, tracking, infoFailure, trackingFailure);
+        String size = value(info, "份额规模", "基金份额");
+        LocalDate asOf = parseDate(size);
+        BigDecimal units = parseUnits(size);
+        if (asOf != null && units != null) result = new Result(result.profile(), result.note(), result.failed(), units, asOf);
         long ttl = result.failed() ? FAILED_TTL_MS
                 : result.profile() == null ? MISSING_TTL_MS : OK_TTL_MS;
         cache.put(code, new Cached(result, now + ttl));
@@ -510,6 +517,18 @@ public class FundProfileClient {
     }
 
     /** 「194.68亿元」「5000万元」「123,456,789 元」→ 元。解析不出返回 null，不补 0。 */
+    static BigDecimal parseUnits(String text) {
+        if (text == null) return null;
+        Matcher m = Pattern.compile("([0-9]+(?:[.][0-9]+)?) *([亿万]?) *份").matcher(text.replace(",", ""));
+        if (!m.find()) return null;
+        BigDecimal count = new BigDecimal(m.group(1)).movePointRight(switch (m.group(2)) {
+            case "亿" -> 8;
+            case "万" -> 4;
+            default -> 0;
+        });
+        return count.signum() > 0 ? count : null;
+    }
+
     static BigDecimal parseAmountYuan(String text) {
         if (text == null) return null;
         Matcher m = AMOUNT.matcher(text.replace(",", ""));

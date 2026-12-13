@@ -116,10 +116,10 @@ public class PortfolioWeeklyReviewService {
                 })
                 .toList();
 
-        BigDecimal weekRet = computePeriodDiff(weekCurve, true, overview.totalPnlPct());
-        BigDecimal csiWeekRet = computePeriodDiff(weekCurve, false, BigDecimal.ZERO);
+        BigDecimal weekRet = computePeriodDiff(weekCurve, true, null);
+        BigDecimal csiWeekRet = computePeriodDiff(weekCurve, false, null);
         BigDecimal excessRet = (weekRet != null && csiWeekRet != null)
-                ? weekRet.subtract(csiWeekRet).setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+                ? weekRet.subtract(csiWeekRet).setScale(2, RoundingMode.HALF_UP) : null;
         BigDecimal maxDd = PortfolioAnalyticsService.computeMaxDrawdownPct(weekCurve);
 
         List<PnlContributionItem> contribs = analytics.pnlContributions() == null ? List.of() : analytics.pnlContributions();
@@ -305,12 +305,12 @@ public class PortfolioWeeklyReviewService {
     }
 
     static BigDecimal computePeriodDiff(List<DailySnapshotPoint> points, boolean portfolio, BigDecimal fallback) {
-        if (points == null || points.size() < 2) return fallback == null ? BigDecimal.ZERO : fallback;
+        if (points == null || points.size() < 2) return fallback;
         DailySnapshotPoint first = points.get(0);
         DailySnapshotPoint last = points.get(points.size() - 1);
         BigDecimal startPct = portfolio ? first.portfolioCumReturnPct() : first.csi300CumReturnPct();
         BigDecimal endPct = portfolio ? last.portfolioCumReturnPct() : last.csi300CumReturnPct();
-        if (startPct == null || endPct == null) return BigDecimal.ZERO;
+        if (startPct == null || endPct == null) return null;
         double startNav = 1.0 + startPct.doubleValue() / 100.0;
         double endNav = 1.0 + endPct.doubleValue() / 100.0;
         if (startNav <= 0.01) return endPct.subtract(startPct).setScale(2, RoundingMode.HALF_UP);

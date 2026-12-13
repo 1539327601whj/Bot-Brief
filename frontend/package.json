@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "tsc && vite build && node scripts/check-chunk-cycles.mjs",
     "preview": "vite preview",
-    "test": "tsc --noEmit"
+    "test": "tsc --noEmit && node --test scripts/etf-math.test.mjs"
   },
   "dependencies": {
     "antd": "^5.12.2",

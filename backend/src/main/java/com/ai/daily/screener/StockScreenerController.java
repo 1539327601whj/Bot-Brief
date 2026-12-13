@@ -65,6 +65,10 @@ public class StockScreenerController {
             return Result.error(403, "低估精选仅管理员可运行");
         }
         try {
+            if (params == null) params = new ScreenerParams();
+            if (params.getMode() == null || params.getMode().isBlank()) {
+                params.setMode(ScreenerParams.MODE_INDEX_ONLY);
+            }
             ScreenerResultDTO result;
             String rotationFailure = null;
             if (params != null && Boolean.TRUE.equals(params.getRotate())) {

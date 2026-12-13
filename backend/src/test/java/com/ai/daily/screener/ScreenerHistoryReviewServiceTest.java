@@ -98,5 +98,13 @@ class ScreenerHistoryReviewServiceTest {
                 .findFirst().orElseThrow();
         assertThat(catl.returnPct()).isEqualByComparingTo("15.00");
         assertThat(catl.excessVsBenchmarkPct()).isEqualByComparingTo("10.00");
+        etfLatest.setTradeDate(LocalDate.of(2026,12,8));
+        var delayed = reviewService.review(42L).orElseThrow();
+        assertThat(delayed.items().get(0).excessVsBenchmarkPct()).isNull();
+        assertThat(delayed.buckets().get(0).beatBenchmarkRatioPct()).isNull();
+        etfLatest.setTradeDate(LocalDate.of(2026,10,9));
+        var stale = reviewService.review(42L).orElseThrow();
+        assertThat(stale.benchmarkReturnPct()).isNull();
+        assertThat(stale.items().get(3).returnPct()).isNull();
     }
 }

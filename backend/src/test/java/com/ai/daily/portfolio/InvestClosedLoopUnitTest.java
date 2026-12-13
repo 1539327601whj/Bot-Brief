@@ -92,6 +92,8 @@ class InvestClosedLoopUnitTest {
                 new BigDecimal("20000.00"), List.of(h1, h2), cons);
 
         assertEquals(2, res.penetratedHoldingsCount());
+        assertEquals(new BigDecimal("100.0"), res.penetratedAssetsPct());
+        assertEquals(new BigDecimal("17.50"), res.identifiedAssetsPct());
         assertEquals(1, res.overlapStockCount());
         UnderlyingStockExposure top = res.topUnderlyings().get(0);
         assertEquals("腾讯控股", top.stockName());
