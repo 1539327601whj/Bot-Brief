@@ -16,7 +16,9 @@ import com.ai.daily.newsradar.NewsRadarDTO.TrackStatsResponse;
 import com.ai.daily.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -56,6 +58,7 @@ public class NewsRadarController {
             @RequestParam(name = "range", defaultValue = "3d") String range,
             @RequestParam(name = "targets", required = false) String targets,
             @RequestParam(name = "onlyHoldings", defaultValue = "false") boolean onlyHoldings,
+            @RequestParam(name = "includeWatchlist", defaultValue = "false") boolean includeWatchlist,
             @RequestParam(name = "polarity", defaultValue = "ALL") String polarity,
             @RequestParam(name = "tier", defaultValue = "ALL") String tier,
             @RequestParam(name = "source", defaultValue = "ALL") String source,
@@ -69,7 +72,7 @@ public class NewsRadarController {
             Long userId = demo ? null : SecurityUtils.requireUserId();
             List<String> targetList = parseTargets(targets);
             return Result.ok(newsRadarService.queryFeed(
-                    userId, demo, date, range, targetList, onlyHoldings,
+                    userId, demo, date, range, targetList, onlyHoldings, includeWatchlist,
                     polarity, tier, source, effectiveOnly, highValueOnly, keyword, limit, offset));
         } catch (RuntimeException e) {
             log.error("查询实时资讯列表失败", e);
@@ -203,6 +206,38 @@ public class NewsRadarController {
             log.warn("加载新闻事后兑现统计失败: {}", e.getMessage());
             return Result.error(500, "加载事后兑现统计失败：" + e.getMessage());
         }
+    }
+
+    public record KeywordWatchRequest(String keyword, String label) {}
+
+    @GetMapping("/keywords")
+    public Result<List<NewsRadarService.KeywordWatchView>> listKeywordWatches() {
+        boolean demo = SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
+        Long userId = demo ? null : SecurityUtils.requireUserId();
+        return Result.ok(newsRadarService.listKeywordWatches(userId, demo));
+    }
+
+    @PostMapping("/keywords")
+    public Result<List<NewsRadarService.KeywordWatchView>> addKeywordWatch(@RequestBody KeywordWatchRequest req) {
+        if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
+            return Result.error(403, "公开 Demo 账户不支持编辑自定义关键词监控");
+        }
+        try {
+            return Result.ok(newsRadarService.addKeywordWatch(
+                    SecurityUtils.requireUserId(),
+                    req == null ? null : req.keyword(),
+                    req == null ? null : req.label()));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        }
+    }
+
+    @DeleteMapping("/keywords/{id}")
+    public Result<List<NewsRadarService.KeywordWatchView>> deleteKeywordWatch(@PathVariable("id") Long id) {
+        if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
+            return Result.error(403, "公开 Demo 账户不支持删除自定义关键词监控");
+        }
+        return Result.ok(newsRadarService.deleteKeywordWatch(SecurityUtils.requireUserId(), id));
     }
 
     private static List<String> parseTargets(String raw) {

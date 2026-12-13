@@ -29,7 +29,9 @@ import com.ai.daily.screener.MarketDataClient;
 import com.ai.daily.screener.PricePositionCalculator;
 import com.ai.daily.service.EtfPriceHistoryService;
 import com.ai.daily.service.PushChannelService;
+import com.ai.daily.service.PushLogService;
 import com.ai.daily.service.push.PushDispatcher;
+import com.ai.daily.warehouse.InstrumentCode;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -91,6 +93,8 @@ public class PortfolioAnalyticsService {
     private final WarehouseRepository warehouseRepository;
     private final PushChannelService pushChannelService;
     private final PushDispatcher pushDispatcher;
+    @Nullable
+    private final PushLogService pushLogService;
     private final Clock clock;
 
     @Autowired
@@ -102,10 +106,11 @@ public class PortfolioAnalyticsService {
             EtfPriceHistoryService etfPriceHistoryService,
             @Nullable WarehouseRepository warehouseRepository,
             PushChannelService pushChannelService,
-            PushDispatcher pushDispatcher) {
+            PushDispatcher pushDispatcher,
+            @Nullable PushLogService pushLogService) {
         this(analyticsRepository, portfolioRepository, portfolioService, altQuoteSource,
                 etfPriceHistoryService, warehouseRepository, pushChannelService, pushDispatcher,
-                Clock.system(SHANGHAI));
+                pushLogService, Clock.system(SHANGHAI));
     }
 
     PortfolioAnalyticsService(
@@ -118,6 +123,22 @@ public class PortfolioAnalyticsService {
             PushChannelService pushChannelService,
             PushDispatcher pushDispatcher,
             Clock clock) {
+        this(analyticsRepository, portfolioRepository, portfolioService, altQuoteSource,
+                etfPriceHistoryService, warehouseRepository, pushChannelService, pushDispatcher,
+                null, clock);
+    }
+
+    PortfolioAnalyticsService(
+            PortfolioAnalyticsRepository analyticsRepository,
+            PortfolioRepository portfolioRepository,
+            PortfolioService portfolioService,
+            AltQuoteSource altQuoteSource,
+            EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable WarehouseRepository warehouseRepository,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher,
+            @Nullable PushLogService pushLogService,
+            Clock clock) {
         this.analyticsRepository = analyticsRepository;
         this.portfolioRepository = portfolioRepository;
         this.portfolioService = portfolioService;
@@ -126,6 +147,7 @@ public class PortfolioAnalyticsService {
         this.warehouseRepository = warehouseRepository;
         this.pushChannelService = pushChannelService;
         this.pushDispatcher = pushDispatcher;
+        this.pushLogService = pushLogService;
         this.clock = clock;
     }
 
@@ -340,7 +362,7 @@ public class PortfolioAnalyticsService {
             Long userId = entry.getKey();
             try {
                 PortfolioOverviewView ov = portfolioService.overview(userId);
-                List<PriceAlertView> evaluated = evaluateAlertRows(entry.getValue(), ov);
+                List<PriceAlertView> evaluated = evaluateAlertRowsWithExtraQuotes(entry.getValue(), ov);
                 List<PriceAlertView> triggered = evaluated.stream().filter(PriceAlertView::currentlyTriggered).toList();
                 if (triggered.isEmpty()) continue;
 
@@ -372,11 +394,23 @@ public class PortfolioAnalyticsService {
                 virtualReport.setCreatedAt(now);
 
                 int ok = 0;
+                String alertKeyIds = triggered.stream().map(t -> String.valueOf(t.id())).sorted()
+                        .collect(java.util.stream.Collectors.joining("-"));
                 for (PushChannel ch : channels) {
+                    Long logId = null;
+                    if (pushLogService != null) {
+                        String dispatchKey = "pf-alert:" + today + ":" + userId + ":" + alertKeyIds + ":" + ch.getId();
+                        logId = pushLogService.claimScheduled(
+                                userId, null, ch.getId(), ch.getChannelType(), dispatchKey);
+                        if (logId == null) continue;
+                    }
                     try {
                         pushDispatcher.sendOne(ch, virtualReport);
+                        if (pushLogService != null && logId != null) pushLogService.markSuccess(logId);
                         ok++;
-                    } catch (Exception ignored) {}
+                    } catch (Exception e) {
+                        if (pushLogService != null && logId != null) pushLogService.markFailed(logId, e.getMessage());
+                    }
                 }
                 if (ok > 0) {
                     for (PriceAlertView t : triggered) {
@@ -681,13 +715,53 @@ public class PortfolioAnalyticsService {
     }
 
     private List<PriceAlertView> evaluateAlertsForOverview(Long userId, PortfolioOverviewView overview) {
-        return evaluateAlertRows(analyticsRepository.listPriceAlerts(userId), overview);
+        return evaluateAlertRowsWithExtraQuotes(analyticsRepository.listPriceAlerts(userId), overview);
+    }
+
+    private List<PriceAlertView> evaluateAlertRowsWithExtraQuotes(List<PriceAlertRow> rows, PortfolioOverviewView overview) {
+        if (rows == null || rows.isEmpty()) return List.of();
+        Set<String> held = new LinkedHashSet<>();
+        if (overview != null && overview.holdings() != null) {
+            for (HoldingView h : overview.holdings()) held.add(h.rawCode());
+        }
+        List<String> extraSymbols = new ArrayList<>();
+        for (PriceAlertRow r : rows) {
+            if (!held.contains(r.rawCode()) && r.rawCode() != null && r.rawCode().matches("\\d{6}")) {
+                String m = InstrumentCode.guessMarket(r.rawCode());
+                if (m != null) extraSymbols.add(m.toLowerCase(Locale.ROOT) + r.rawCode());
+            }
+        }
+        Map<String, MarketDataClient.EtfQuote> extraQuotes = Map.of();
+        if (!extraSymbols.isEmpty() && altQuoteSource != null) {
+            try {
+                extraQuotes = altQuoteSource.fetchTencentQuotesBySymbols(extraSymbols);
+            } catch (Exception e) {
+                log.debug("未持仓自选预警批量行情跳过：{}", e.getMessage());
+            }
+        }
+        return evaluateAlertRows(rows, overview, extraQuotes);
     }
 
     static List<PriceAlertView> evaluateAlertRows(List<PriceAlertRow> rows, PortfolioOverviewView overview) {
+        return evaluateAlertRows(rows, overview, Map.of());
+    }
+
+    static List<PriceAlertView> evaluateAlertRows(
+            List<PriceAlertRow> rows,
+            PortfolioOverviewView overview,
+            Map<String, MarketDataClient.EtfQuote> extraQuotesByCodeOrSymbol) {
         Map<String, HoldingView> byCode = new HashMap<>();
         if (overview != null && overview.holdings() != null) {
             for (HoldingView h : overview.holdings()) byCode.put(h.rawCode(), h);
+        }
+        Map<String, MarketDataClient.EtfQuote> extraByCode = new HashMap<>();
+        if (extraQuotesByCodeOrSymbol != null) {
+            extraQuotesByCodeOrSymbol.forEach((k, v) -> {
+                if (k == null || v == null) return;
+                extraByCode.put(k, v);
+                String digits = k.replaceAll("\\D", "");
+                if (digits.length() == 6) extraByCode.put(digits, v);
+            });
         }
         List<PriceAlertView> out = new ArrayList<>();
         for (PriceAlertRow r : rows) {
@@ -735,7 +809,36 @@ public class PortfolioAnalyticsService {
                     status = "待补指标数据";
                 }
             } else {
-                status = "非当前持仓（需录入后跟踪）";
+                // 未持仓自选标的：支持实时现价与 ETF IOPV 溢价提醒（打通“看中自选 -> 跌到位叫我”闭环）
+                MarketDataClient.EtfQuote q = extraByCode.get(r.rawCode());
+                if (q != null) {
+                    switch (r.conditionType()) {
+                        case PortfolioAnalyticsDTO.COND_PRICE_BELOW -> {
+                            curVal = q.price();
+                            triggered = curVal != null && curVal.compareTo(r.thresholdValue()) <= 0;
+                        }
+                        case PortfolioAnalyticsDTO.COND_PRICE_ABOVE -> {
+                            curVal = q.price();
+                            triggered = curVal != null && curVal.compareTo(r.thresholdValue()) >= 0;
+                        }
+                        case PortfolioAnalyticsDTO.COND_PREMIUM_BELOW -> {
+                            curVal = q.premiumRatePct();
+                            triggered = curVal != null && curVal.compareTo(r.thresholdValue()) <= 0;
+                        }
+                        case PortfolioAnalyticsDTO.COND_PREMIUM_ABOVE -> {
+                            curVal = q.premiumRatePct();
+                            triggered = curVal != null && curVal.compareTo(r.thresholdValue()) >= 0;
+                        }
+                        default -> {}
+                    }
+                    if (curVal != null) {
+                        status = (triggered ? "已触发！自选现值 " : "自选盯盘中 · 当前 ") + curVal.setScale(3, RoundingMode.HALF_UP);
+                    } else {
+                        status = "自选标的暂不支持该浮盈亏指标";
+                    }
+                } else {
+                    status = "自选盯盘待刷新行情";
+                }
             }
 
             out.add(new PriceAlertView(

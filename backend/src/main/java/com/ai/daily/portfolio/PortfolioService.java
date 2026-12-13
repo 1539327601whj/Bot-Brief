@@ -276,11 +276,19 @@ public class PortfolioService {
                 ? current.pushChannelIdsJson()
                 : writeJson(req.pushChannelIds());
 
+        boolean quietEnabled = req.quietHoursEnabled() == null
+                ? current.quietHoursEnabled() : req.quietHoursEnabled();
+        int quietStart = req.quietStartHour() == null
+                ? current.quietStartHour() : Math.max(0, Math.min(23, req.quietStartHour()));
+        int quietEnd = req.quietEndHour() == null
+                ? current.quietEndHour() : Math.max(0, Math.min(23, req.quietEndHour()));
+
         PortfolioRepository.AccountRow next = new PortfolioRepository.AccountRow(
                 current.id(), userId, brokerName, cash.setScale(2, RoundingMode.HALF_UP),
                 targetJson, maxSingle, maxGroup, premWarn, stopLoss, takeProfit,
                 pushEnabled, channelIdsJson, current.syncSource(),
-                current.lastSyncAt(), current.lastHealthPushDate());
+                current.lastSyncAt(), current.lastHealthPushDate(),
+                quietEnabled, quietStart, quietEnd);
         portfolioRepository.upsertAccount(next);
         return toAccountView(next);
     }
@@ -459,7 +467,8 @@ public class PortfolioService {
                 acc.id(), userId, acc.brokerName(), nextCash, acc.targetAllocationsJson(),
                 acc.maxSingleWeightPct(), acc.maxGroupWeightPct(), acc.premiumWarnPct(),
                 acc.stopLossWarnPct(), acc.takeProfitWarnPct(), acc.pushEnabled(), acc.pushChannelIdsJson(),
-                source, now, acc.lastHealthPushDate()));
+                source, now, acc.lastHealthPushDate(),
+                acc.quietHoursEnabled(), acc.quietStartHour(), acc.quietEndHour()));
 
         List<PortfolioRepository.HoldingRow> afterAll = portfolioRepository.listHoldings(userId);
         recordAutoTradeDiffsQuietly(userId, now.toLocalDate(), beforeImport, afterAll, source);
@@ -1195,7 +1204,10 @@ public class PortfolioService {
                 parseLongList(r.pushChannelIdsJson()),
                 r.syncSource(),
                 r.lastSyncAt() == null ? null : r.lastSyncAt().format(TIME_FMT),
-                r.lastHealthPushDate() == null ? null : r.lastHealthPushDate().toString());
+                r.lastHealthPushDate() == null ? null : r.lastHealthPushDate().toString(),
+                r.quietHoursEnabled(),
+                r.quietStartHour(),
+                r.quietEndHour());
     }
 
     private InstrumentCode resolveTradeable(String rawCode) {

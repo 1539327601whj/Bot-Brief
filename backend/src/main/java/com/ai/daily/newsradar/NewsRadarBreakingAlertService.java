@@ -9,6 +9,7 @@ import com.ai.daily.portfolio.PortfolioDTO;
 import com.ai.daily.portfolio.PortfolioRepository;
 import com.ai.daily.portfolio.PortfolioRepository.AccountRow;
 import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
+import com.ai.daily.portfolio.PortfolioRules;
 import com.ai.daily.screener.MarketDataClient;
 import com.ai.daily.service.PushChannelService;
 import com.ai.daily.service.PushLogService;
@@ -101,6 +102,12 @@ public class NewsRadarBreakingAlertService {
         int dispatchedTotal = 0;
         for (AccountRow acc : accounts) {
             Long userId = acc.userId();
+            // 夜间免打扰：处于用户设定的静默时段时跳过突发直推，避免半夜吵醒（隔夜重磅会在次日 08:40 盘前早报自动汇总）
+            if (PortfolioRules.isWithinQuietHours(now, acc.quietHoursEnabled(), acc.quietStartHour(), acc.quietEndHour())) {
+                log.debug("持仓 L1 突发直推命中夜间免打扰 userId={} window={}:00-{}:00",
+                        userId, acc.quietStartHour(), acc.quietEndHour());
+                continue;
+            }
             AtomicInteger userCounter = dailyCountByUser.computeIfAbsent(userId, k -> new AtomicInteger(0));
             if (userCounter.get() >= MAX_DAILY_ALERTS_PER_USER) continue;
 

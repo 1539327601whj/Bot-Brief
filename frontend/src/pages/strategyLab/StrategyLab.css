@@ -853,6 +853,33 @@
   color: var(--text-muted);
 }
 
+.sl-paper-nav-panel {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(var(--surface-2-rgb), 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sl-paper-nav-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.sl-up {
+  color: var(--up-red);
+}
+
+.sl-down {
+  color: var(--down-green);
+}
+
 @media (max-width: 1180px) {
   .sl-workbench {
     grid-template-columns: 1fr;

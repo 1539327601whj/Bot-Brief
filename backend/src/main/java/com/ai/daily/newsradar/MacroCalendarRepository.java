@@ -311,6 +311,16 @@ public class MacroCalendarRepository {
         return jdbcTemplate.update("DELETE FROM macro_calendar_event WHERE event_date < ?", Date.valueOf(cutoffDate));
     }
 
+    /** 统计当日已完成 DeepSeek 事后精标的事件条数（DB 持久化配额，容器重启不重置）。 */
+    public int countAiAnalyzedOnDate(LocalDate date) {
+        if (date == null) return 0;
+        Integer cnt = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM macro_calendar_event WHERE ai_analyzed = 1 AND DATE(updated_at) = ?",
+                Integer.class,
+                Date.valueOf(date));
+        return cnt == null ? 0 : cnt;
+    }
+
     private StoredCalendarRow mapRow(ResultSet rs) throws SQLException {
         Timestamp evTs = rs.getTimestamp("event_time");
         Date evDate = rs.getDate("event_date");

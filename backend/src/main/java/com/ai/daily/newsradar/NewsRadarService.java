@@ -24,6 +24,7 @@ import com.ai.daily.newsradar.NewsRadarRuleEngine.BatchAnalyzeResult;
 import com.ai.daily.newsradar.NewsRadarRuleEngine.TargetSpec;
 import com.ai.daily.portfolio.PortfolioRepository;
 import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
+import com.ai.daily.portfolio.WatchlistService;
 import com.ai.daily.screener.ChinaTradingCalendar;
 import com.ai.daily.service.AiClientService;
 import com.ai.daily.service.AiClientService.AiMessage;
@@ -89,6 +90,10 @@ public class NewsRadarService {
     private final MacroCalendarMonitorService macroCalendarMonitorService;
     @Nullable
     private final WarehouseRepository warehouseRepository;
+    @Nullable
+    private final WatchlistService watchlistService;
+    @Nullable
+    private final NewsKeywordWatchRepository keywordWatchRepository;
     private final Clock clock;
     private final boolean schedulerEnabled;
     private final int aiTimeoutMs;
@@ -114,10 +119,13 @@ public class NewsRadarService {
             @Nullable MacroCalendarService macroCalendarService,
             @Nullable MacroCalendarMonitorService macroCalendarMonitorService,
             @Nullable WarehouseRepository warehouseRepository,
+            @Nullable WatchlistService watchlistService,
+            @Nullable NewsKeywordWatchRepository keywordWatchRepository,
             @Value("${news.radar.scheduler-enabled:true}") boolean schedulerEnabled,
             @Value("${news.radar.ai-timeout-ms:20000}") int aiTimeoutMs) {
         this(crawlerClient, repository, portfolioRepository, aiClientService,
-                aiRefiner, breakingAlertService, macroCalendarService, macroCalendarMonitorService, warehouseRepository,
+                aiRefiner, breakingAlertService, macroCalendarService, macroCalendarMonitorService,
+                warehouseRepository, watchlistService, keywordWatchRepository,
                 Clock.system(SHANGHAI), schedulerEnabled, aiTimeoutMs);
     }
 
@@ -133,7 +141,7 @@ public class NewsRadarService {
             boolean schedulerEnabled,
             int aiTimeoutMs) {
         this(crawlerClient, repository, portfolioRepository, aiClientService,
-                aiRefiner, breakingAlertService, macroCalendarService, null, null,
+                aiRefiner, breakingAlertService, macroCalendarService, null, null, null, null,
                 clock, schedulerEnabled, aiTimeoutMs);
     }
 
@@ -150,6 +158,26 @@ public class NewsRadarService {
             Clock clock,
             boolean schedulerEnabled,
             int aiTimeoutMs) {
+        this(crawlerClient, repository, portfolioRepository, aiClientService,
+                aiRefiner, breakingAlertService, macroCalendarService, macroCalendarMonitorService,
+                warehouseRepository, null, null, clock, schedulerEnabled, aiTimeoutMs);
+    }
+
+    NewsRadarService(
+            NewsRadarCrawlerClient crawlerClient,
+            NewsRadarRepository repository,
+            PortfolioRepository portfolioRepository,
+            AiClientService aiClientService,
+            @Nullable NewsRadarAiRefiner aiRefiner,
+            @Nullable NewsRadarBreakingAlertService breakingAlertService,
+            @Nullable MacroCalendarService macroCalendarService,
+            @Nullable MacroCalendarMonitorService macroCalendarMonitorService,
+            @Nullable WarehouseRepository warehouseRepository,
+            @Nullable WatchlistService watchlistService,
+            @Nullable NewsKeywordWatchRepository keywordWatchRepository,
+            Clock clock,
+            boolean schedulerEnabled,
+            int aiTimeoutMs) {
         this.crawlerClient = crawlerClient;
         this.repository = repository;
         this.portfolioRepository = portfolioRepository;
@@ -159,6 +187,8 @@ public class NewsRadarService {
         this.macroCalendarService = macroCalendarService;
         this.macroCalendarMonitorService = macroCalendarMonitorService;
         this.warehouseRepository = warehouseRepository;
+        this.watchlistService = watchlistService;
+        this.keywordWatchRepository = keywordWatchRepository;
         this.clock = clock;
         this.schedulerEnabled = schedulerEnabled;
         this.aiTimeoutMs = Math.max(4000, aiTimeoutMs);
@@ -487,6 +517,59 @@ public class NewsRadarService {
                 polarity, tier, source, effectiveOnly, true, keyword, limit, offset);
     }
 
+    public record KeywordWatchView(
+            Long id,
+            String keyword,
+            String label,
+            int recentHitCount
+    ) {}
+
+    /** 读取当前用户自定义监控关键词列表，并统计近 3 天高价值资讯命中条数（ADR-034）。 */
+    public List<KeywordWatchView> listKeywordWatches(Long userId, boolean demoReadOnly) {
+        if (demoReadOnly || userId == null || keywordWatchRepository == null) {
+            return List.of(
+                    new KeywordWatchView(0L, "固态电池", "示范主题", 0),
+                    new KeywordWatchView(0L, "人形机器人", "示范主题", 0));
+        }
+        List<NewsKeywordWatchRepository.KeywordWatchRow> rows = keywordWatchRepository.listByUser(userId);
+        if (rows.isEmpty()) return List.of();
+        LocalDateTime now = LocalDateTime.now(clock);
+        List<StoredNewsRow> recent = repository.queryByDateWindow(null, now.toLocalDate().minusDays(2), 500);
+        List<KeywordWatchView> out = new ArrayList<>(rows.size());
+        for (NewsKeywordWatchRepository.KeywordWatchRow r : rows) {
+            String kw = r.keyword().toLowerCase(Locale.ROOT);
+            int hits = 0;
+            for (StoredNewsRow nr : recent) {
+                if (nr.news() == null) continue;
+                String text = (nr.news().title() + " " + nr.news().content()).toLowerCase(Locale.ROOT);
+                if (text.contains(kw)) hits++;
+            }
+            out.add(new KeywordWatchView(r.id(), r.keyword(), r.label(), hits));
+        }
+        return out;
+    }
+
+    public List<KeywordWatchView> addKeywordWatch(Long userId, String keyword, String label) {
+        if (keywordWatchRepository == null) throw new IllegalStateException("关键词监控仓储未就绪");
+        if (keyword == null || keyword.trim().length() < 2 || keyword.trim().length() > 30) {
+            throw new IllegalArgumentException("自定义关键词长度需在 2~30 个字符之间");
+        }
+        List<NewsKeywordWatchRepository.KeywordWatchRow> existing = keywordWatchRepository.listByUser(userId);
+        if (existing.size() >= 10 && existing.stream().noneMatch(e -> e.keyword().equalsIgnoreCase(keyword.trim()))) {
+            throw new IllegalArgumentException("最多可添加 10 个自定义监控词组");
+        }
+        String cleanLabel = (label == null || label.isBlank()) ? null : label.trim();
+        keywordWatchRepository.upsert(userId, keyword.trim(), cleanLabel);
+        return listKeywordWatches(userId, false);
+    }
+
+    public List<KeywordWatchView> deleteKeywordWatch(Long userId, Long id) {
+        if (keywordWatchRepository != null && id != null) {
+            keywordWatchRepository.delete(userId, id);
+        }
+        return listKeywordWatches(userId, false);
+    }
+
     public NewsRadarFeedResponse queryFeed(
             Long userId,
             boolean demoReadOnly,
@@ -494,6 +577,26 @@ public class NewsRadarService {
             String range,
             List<String> targetCodes,
             boolean onlyHoldings,
+            String polarity,
+            String tier,
+            String source,
+            boolean effectiveOnly,
+            boolean highValueOnly,
+            String keyword,
+            int limit,
+            int offset) {
+        return queryFeed(userId, demoReadOnly, dateStr, range, targetCodes, onlyHoldings, false,
+                polarity, tier, source, effectiveOnly, highValueOnly, keyword, limit, offset);
+    }
+
+    public NewsRadarFeedResponse queryFeed(
+            Long userId,
+            boolean demoReadOnly,
+            String dateStr,
+            String range,
+            List<String> targetCodes,
+            boolean onlyHoldings,
+            boolean includeWatchlist,
             String polarity,
             String tier,
             String source,
@@ -522,6 +625,11 @@ public class NewsRadarService {
         }
 
         Map<String, String> userHoldings = loadUserHoldingsMap(userId, demoReadOnly);
+        if (includeWatchlist && !demoReadOnly && userId != null && watchlistService != null) {
+            Map<String, String> merged = new LinkedHashMap<>(userHoldings);
+            watchlistService.loadWatchlistCodeToName(userId).forEach((k, v) -> merged.putIfAbsent(k, v + "(自选)"));
+            userHoldings = merged;
+        }
         LocalDate exactDate = parseDateQuietly(dateStr);
         LocalDate fromDate = exactDate == null ? resolveFromDate(range, now.toLocalDate()) : null;
 

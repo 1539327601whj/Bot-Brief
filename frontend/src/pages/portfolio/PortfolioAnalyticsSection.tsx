@@ -4,19 +4,31 @@ import ReactMarkdown from 'react-markdown'
 import EChart, { type ChartColors } from '../../components/EChart'
 import { useTheme } from '../../context/ThemeContext'
 import {
+  batchSyncPortfolioWatchlist,
   createPortfolioAlert,
   deletePortfolioAlert,
+  deletePortfolioWatchlist,
   fetchPortfolioAnalytics,
+  fetchPortfolioAnnouncements,
+  fetchPortfolioLookthrough,
+  fetchPortfolioWatchlist,
   fetchPortfolioWeeklyReview,
   pushPortfolioWeeklyReview,
   simulatePortfolioWhatIf,
   togglePortfolioAlert,
+  upsertPortfolioWatchlist,
+  type AnnouncementRadarResponse,
   type HoldingView,
+  type LookthroughResponse,
   type PortfolioAnalyticsView,
+  type WatchlistItemView,
   type WeeklyReviewView,
   type WhatIfAdjustment,
   type WhatIfComparisonView,
 } from '../../api/portfolio'
+import { useAuth } from '../../context/AuthContext'
+import { readWatchlistEtfs } from '../../utils/investmentStore'
+import { safeHttpUrl } from '../../utils/safeUrl'
 
 interface Props {
   holdings: HoldingView[]
@@ -26,7 +38,7 @@ interface Props {
   onError: (msg: string) => void
 }
 
-type TabKey = 'nav' | 'trades' | 'alerts' | 'whatif' | 'weekly'
+type TabKey = 'nav' | 'lookthrough' | 'watchlist' | 'announcements' | 'trades' | 'alerts' | 'whatif' | 'weekly'
 
 const CONDITION_OPTIONS = [
   { key: 'PRICE_BELOW', label: '现价跌破（元）' },
@@ -57,9 +69,28 @@ function signedMoney(v: number | null | undefined): string {
 
 export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshTick, onNotify, onError }: Props) {
   const { theme } = useTheme()
+  const { user } = useAuth()
   const [tab, setTab] = useState<TabKey>('nav')
   const [analytics, setAnalytics] = useState<PortfolioAnalyticsView | null>(null)
   const [loading, setLoading] = useState(false)
+
+  // #5 底层重仓股穿透
+  const [lookthrough, setLookthrough] = useState<LookthroughResponse | null>(null)
+  const [lookthroughLoading, setLookthroughLoading] = useState(false)
+
+  // #6 云端自选观察池
+  const [watchlist, setWatchlist] = useState<WatchlistItemView[]>([])
+  const [watchlistLoading, setWatchlistLoading] = useState(false)
+  const [watchCode, setWatchCode] = useState('')
+  const [watchName, setWatchName] = useState('')
+  const [watchTargetPrice, setWatchTargetPrice] = useState('')
+  const [watchNote, setWatchNote] = useState('')
+  const [watchAutoAlert, setWatchAutoAlert] = useState(true)
+  const [savingWatch, setSavingWatch] = useState(false)
+
+  // #8 巨潮官方公告防雷雷达
+  const [announcements, setAnnouncements] = useState<AnnouncementRadarResponse | null>(null)
+  const [annLoading, setAnnLoading] = useState(false)
 
   // 条件预警表单
   const [alertCode, setAlertCode] = useState<string>('')
@@ -104,6 +135,126 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
       void loadWeeklyReview(false)
     }
   }, [tab, weeklyData, weeklyLoading, loadWeeklyReview])
+
+  const loadLookthrough = useCallback(async () => {
+    setLookthroughLoading(true)
+    try {
+      setLookthrough(await fetchPortfolioLookthrough())
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '加载底层重仓股穿透失败')
+    } finally {
+      setLookthroughLoading(false)
+    }
+  }, [onError])
+
+  const loadWatchlist = useCallback(async () => {
+    setWatchlistLoading(true)
+    try {
+      setWatchlist(await fetchPortfolioWatchlist())
+    } catch {
+      // 容错不打断主页面
+    } finally {
+      setWatchlistLoading(false)
+    }
+  }, [])
+
+  const loadAnnouncements = useCallback(
+    async (refresh = false) => {
+      setAnnLoading(true)
+      onError('')
+      try {
+        const res = await fetchPortfolioAnnouncements(30, refresh)
+        setAnnouncements(res)
+        if (refresh) onNotify(res.note)
+      } catch (err) {
+        onError(err instanceof Error ? err.message : '加载巨潮官方公告失败')
+      } finally {
+        setAnnLoading(false)
+      }
+    },
+    [onError, onNotify],
+  )
+
+  useEffect(() => {
+    void loadWatchlist()
+  }, [loadWatchlist, refreshTick])
+
+  useEffect(() => {
+    if (tab === 'lookthrough' && !lookthrough && !lookthroughLoading) {
+      void loadLookthrough()
+    }
+    if (tab === 'announcements' && !announcements && !annLoading) {
+      void loadAnnouncements(false)
+    }
+  }, [tab, lookthrough, lookthroughLoading, loadLookthrough, announcements, annLoading, loadAnnouncements])
+
+  async function handleAddWatchlist(e: React.FormEvent) {
+    e.preventDefault()
+    const cleanCode = watchCode.trim()
+    if (!/^[0135689]\d{5}$/.test(cleanCode)) {
+      onError('请输入 6 位有效 A 股或 ETF 代码')
+      return
+    }
+    const targetNum = watchTargetPrice.trim() ? Number(watchTargetPrice) : null
+    if (targetNum !== null && (!Number.isFinite(targetNum) || targetNum <= 0)) {
+      onError('心理击球价需为正数')
+      return
+    }
+    setSavingWatch(true)
+    onError('')
+    try {
+      const list = await upsertPortfolioWatchlist({
+        rawCode: cleanCode,
+        name: watchName.trim() || undefined,
+        note: watchNote.trim() || undefined,
+        targetBuyPrice: targetNum,
+        createPriceAlert: Boolean(watchAutoAlert && targetNum),
+      })
+      setWatchlist(list)
+      setWatchCode('')
+      setWatchName('')
+      setWatchTargetPrice('')
+      setWatchNote('')
+      onNotify(
+        watchAutoAlert && targetNum
+          ? `已将 ${cleanCode} 加入云端自选，并同步建立现价跌破 ¥${targetNum} 条件闹钟`
+          : `已将 ${cleanCode} 加入云端自选观察池`,
+      )
+      if (watchAutoAlert && targetNum) await loadAnalytics()
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '保存自选标的失败')
+    } finally {
+      setSavingWatch(false)
+    }
+  }
+
+  async function handleMigrateLocalWatchlist() {
+    const localCodes = readWatchlistEtfs(user?.id)
+    if (localCodes.length === 0) {
+      onNotify('当前浏览器暂无旧本地自选 ETF 记录需要迁移')
+      return
+    }
+    setSavingWatch(true)
+    try {
+      const list = await batchSyncPortfolioWatchlist(localCodes.map((c) => ({ rawCode: c, assetType: 'ETF' })))
+      setWatchlist(list)
+      onNotify(`已将浏览器本地 ${localCodes.length} 只自选 ETF 同步上云`)
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '同步本地自选失败')
+    } finally {
+      setSavingWatch(false)
+    }
+  }
+
+  async function handleDeleteWatchlist(code: string) {
+    try {
+      const list = await deletePortfolioWatchlist(code)
+      setWatchlist(list)
+      onNotify(`已从云端自选移出 ${code}`)
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '移除自选失败')
+    }
+  }
 
   async function handlePushWeekly() {
     setWeeklyPushing(true)
@@ -280,6 +431,18 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
           <button type="button" className={`pf-tab-btn ${tab === 'nav' ? 'active' : ''}`} onClick={() => setTab('nav')}>
             净值曲线与归因
           </button>
+          <button type="button" className={`pf-tab-btn ${tab === 'lookthrough' ? 'active' : ''}`} onClick={() => setTab('lookthrough')}>
+            底层重仓穿透
+          </button>
+          <button type="button" className={`pf-tab-btn ${tab === 'watchlist' ? 'active' : ''}`} onClick={() => setTab('watchlist')}>
+            云端自选池（{watchlist.length}）
+          </button>
+          <button type="button" className={`pf-tab-btn ${tab === 'announcements' ? 'active' : ''}`} onClick={() => setTab('announcements')}>
+            巨潮公告防雷
+            {(announcements?.riskAlertCount ?? 0) > 0 && (
+              <span className="pf-alert-dot-badge">{announcements?.riskAlertCount} 雷</span>
+            )}
+          </button>
           <button type="button" className={`pf-tab-btn ${tab === 'trades' ? 'active' : ''}`} onClick={() => setTab('trades')}>
             自动交易流水（{analytics?.tradeLogs.length ?? 0}）
           </button>
@@ -443,11 +606,26 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                 onChange={(e) => setAlertCode(e.target.value)}
                 aria-label="选择预警标的"
               >
-                {holdings.map((h) => (
-                  <option key={h.rawCode} value={h.rawCode}>
-                    {h.name}（{h.rawCode} · 现价 {h.livePrice?.toFixed(3) ?? '--'}）
-                  </option>
-                ))}
+                {holdings.length > 0 && (
+                  <optgroup label="我的实盘持仓">
+                    {holdings.map((h) => (
+                      <option key={`h-${h.rawCode}`} value={h.rawCode}>
+                        {h.name}（{h.rawCode} · 现价 {h.livePrice?.toFixed(3) ?? '--'}）
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {watchlist.length > 0 && (
+                  <optgroup label="云端自选观察池（未持仓也能到价提醒）">
+                    {watchlist
+                      .filter((w) => !holdings.some((h) => h.rawCode === w.rawCode))
+                      .map((w) => (
+                        <option key={`w-${w.rawCode}`} value={w.rawCode}>
+                          [自选] {w.name}（{w.rawCode} · 现价 {w.livePrice?.toFixed(3) ?? '--'}）
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
               </select>
               <select
                 className="pf-input"
@@ -477,7 +655,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                 value={alertNote}
                 onChange={(e) => setAlertNote(e.target.value)}
               />
-              <button type="submit" className="pf-btn pf-btn-primary" disabled={savingAlert || holdings.length === 0}>
+              <button type="submit" className="pf-btn pf-btn-primary" disabled={savingAlert || (holdings.length === 0 && watchlist.length === 0)}>
                 {savingAlert ? '保存中…' : '+ 添加条件预警'}
               </button>
             </form>
@@ -522,7 +700,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
             </div>
           ) : (
             <div className="pf-empty">
-              尚未设置单标的条件预警。例如可给黄金 ETF 设「IOPV 溢价回落至 0.5%」、给中概互联设「现价跌破 0.85」，工作日盘中 10:30 / 14:15 自动巡检并推送。
+              尚未设置单标的条件预警。支持同时给「已持仓」与「云端自选观察池」设现价跌破、IOPV 溢价回落等条件，工作日盘中每 5 分钟轻量自动巡检并推送。
             </div>
           )}
         </div>
@@ -734,6 +912,267 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
             </>
           ) : (
             <div className="pf-empty">暂无周报数据，点击上方按钮即可生成本周复盘周报。</div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 6: 持仓 ETF 底层重仓股穿透分析（ADR-034） */}
+      {tab === 'lookthrough' && (
+        <div className="pf-an-pane">
+          <div className="pf-card-head">
+            <div>
+              <h4 className="pf-sub-heading" style={{ margin: 0 }}>
+                ETF 底层前十大重仓股聚合穿透（零外呼）
+              </h4>
+              <span className="pf-kpi-sub">
+                {lookthrough?.summaryNote || '合并穿透您所有持仓 ETF 与直持个股的底层成分权重，一眼看穿有没有买重同一批核心公司。'}
+              </span>
+            </div>
+            <button type="button" className="pf-btn pf-btn-sm" disabled={lookthroughLoading} onClick={() => void loadLookthrough()}>
+              {lookthroughLoading ? '穿透计算中…' : '重新穿透计算'}
+            </button>
+          </div>
+          {lookthroughLoading && !lookthrough ? (
+            <div className="pf-empty">正在聚合穿透各持仓 ETF 底层成分股…</div>
+          ) : lookthrough && lookthrough.topUnderlyings.length > 0 ? (
+            <>
+              <div className="pf-an-kpi-row">
+                <div className="pf-an-mini-kpi">
+                  <span>已穿透持仓</span>
+                  <strong className="tabular-nums">
+                    {lookthrough.penetratedHoldingsCount} / {lookthrough.totalHoldingsCount} 只
+                  </strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>穿透覆盖总资产</span>
+                  <strong className="tabular-nums">{lookthrough.penetratedAssetsPct}%</strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>多只 ETF 重叠重仓股</span>
+                  <strong className={`tabular-nums ${lookthrough.overlapStockCount > 0 ? 'pf-up' : ''}`}>
+                    {lookthrough.overlapStockCount} 只
+                  </strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>头号真实重仓股</span>
+                  <strong>{lookthrough.topUnderlyings[0].stockName}</strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>头号底层暴露</span>
+                  <strong className="tabular-nums">{lookthrough.topUnderlyings[0].portfolioWeightPct}%</strong>
+                </div>
+              </div>
+              <div className="pf-lt-list">
+                {lookthrough.topUnderlyings.map((u, idx) => (
+                  <div key={`${u.stockCode}-${u.stockName}`} className={`pf-lt-row ${u.overlapped ? 'is-overlap' : ''}`}>
+                    <div className="pf-lt-main">
+                      <span className="pf-lt-rank tabular-nums">#{idx + 1}</span>
+                      <div>
+                        <div className="pf-lt-name">
+                          <Link to={`/code-lookup?code=${encodeURIComponent(u.stockCode)}`} className="pf-code-link">
+                            <strong>{u.stockName}</strong> <span className="pf-kpi-sub">{u.stockCode}</span>
+                          </Link>
+                          {u.overlapped && (
+                            <span className="pf-tag pf-tag-high">跨 {u.sourceCount} 只持仓重叠</span>
+                          )}
+                        </div>
+                        <div className="pf-lt-contribs">
+                          {u.contributions.map((c) => (
+                            <span key={`${u.stockCode}-${c.holdingCode}`} className="pf-tag pf-tag-neutral tabular-nums">
+                              {c.holdingName} 占 {c.effectivePortfolioPct}%（¥{c.effectiveValueYuan.toFixed(0)}）
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="pf-lt-val tabular-nums">
+                      <strong>{u.portfolioWeightPct.toFixed(2)}%</strong>
+                      <span className="pf-kpi-sub">约 ¥{u.effectiveValueYuan.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="pf-empty">暂无可穿透的底层成分股数据（商品/黄金 ETF 或尚未同步指数成分股的标的会跳过）。</div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 7: 云端自选观察池（打通实时资讯与未持仓到价闹钟，ADR-034） */}
+      {tab === 'watchlist' && (
+        <div className="pf-an-pane">
+          <div className="pf-card-head">
+            <div>
+              <h4 className="pf-sub-heading" style={{ margin: 0 }}>
+                云端自选观察池 · 看中标的 → 设心理击球价 → 跌到位自动推送
+              </h4>
+              <span className="pf-kpi-sub">
+                跨电脑/手机云端同步，支持一键带入「实时资讯」过滤及盘中每 5 分钟到价条件提醒。
+              </span>
+            </div>
+            {!readOnly && (
+              <button type="button" className="pf-btn pf-btn-sm" disabled={savingWatch} onClick={() => void handleMigrateLocalWatchlist()}>
+                同步浏览器旧自选上云
+              </button>
+            )}
+          </div>
+
+          {!readOnly && (
+            <form className="pf-watch-form" onSubmit={handleAddWatchlist}>
+              <input
+                type="text"
+                className="pf-input"
+                placeholder="6位代码（如 510300 / 600519）"
+                value={watchCode}
+                onChange={(e) => setWatchCode(e.target.value)}
+                required
+              />
+              <input
+                type="text"
+                className="pf-input"
+                placeholder="简称（留空自动识别）"
+                value={watchName}
+                onChange={(e) => setWatchName(e.target.value)}
+              />
+              <input
+                type="number"
+                step="0.001"
+                className="pf-input"
+                placeholder="心理击球价（元，可选）"
+                value={watchTargetPrice}
+                onChange={(e) => setWatchTargetPrice(e.target.value)}
+              />
+              <input
+                type="text"
+                className="pf-input"
+                placeholder="观察理由/备注"
+                value={watchNote}
+                onChange={(e) => setWatchNote(e.target.value)}
+              />
+              <label className="pf-check-row">
+                <input
+                  type="checkbox"
+                  checked={watchAutoAlert}
+                  onChange={(e) => setWatchAutoAlert(e.target.checked)}
+                />
+                <span>同步建到价提醒</span>
+              </label>
+              <button type="submit" className="pf-btn pf-btn-primary" disabled={savingWatch}>
+                {savingWatch ? '保存中…' : '+ 加入云端自选'}
+              </button>
+            </form>
+          )}
+
+          {watchlistLoading && watchlist.length === 0 ? (
+            <div className="pf-empty">正在加载云端自选观察池与实时行情…</div>
+          ) : watchlist.length > 0 ? (
+            <div className="pf-alert-grid">
+              {watchlist.map((w) => (
+                <div key={w.rawCode} className={`pf-alert-card ${w.reachedTarget ? 'is-triggered' : ''}`}>
+                  <div className="pf-alert-card-head">
+                    <div>
+                      <Link to={`/code-lookup?code=${encodeURIComponent(w.rawCode)}`} className="pf-code-link">
+                        <strong>{w.name}</strong>
+                      </Link>{' '}
+                      <span className="pf-kpi-sub">{w.rawCode} · {w.assetType}</span>
+                    </div>
+                    {w.reachedTarget ? (
+                      <span className="pf-tag pf-tag-low">已达击球价</span>
+                    ) : w.pctChange != null ? (
+                      <span className={`tabular-nums ${w.pctChange >= 0 ? 'pf-up' : 'pf-down'}`}>
+                        {signedPct(w.pctChange)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="pf-alert-rule tabular-nums">
+                    现价 <strong>{w.livePrice != null ? `¥${w.livePrice.toFixed(3)}` : '--'}</strong>
+                    {w.targetBuyPrice != null && (
+                      <>
+                        {' · '}击球价 <strong>¥{w.targetBuyPrice.toFixed(3)}</strong>
+                        {w.distanceToTargetPct != null && (
+                          <span className="pf-kpi-sub">
+                            （距目标 {w.distanceToTargetPct >= 0 ? '+' : ''}{w.distanceToTargetPct.toFixed(1)}%）
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  {w.note && <div className="pf-kpi-sub">备注：{w.note}</div>}
+                  <div className="pf-alert-actions">
+                    <Link to={`/news-radar?target=${encodeURIComponent(w.rawCode)}`} className="pf-btn pf-btn-sm">
+                      看相关资讯
+                    </Link>
+                    {!readOnly && (
+                      <button type="button" className="pf-btn pf-btn-sm pf-btn-danger" onClick={() => void handleDeleteWatchlist(w.rawCode)}>
+                        移除
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="pf-empty">云端自选观察池暂为空，可输入任意看中的 ETF 或个股代码并设好心理击球价，跌到位盘中自动提醒。</div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 8: 巨潮官方一手公告防雷雷达（ADR-034） */}
+      {tab === 'announcements' && (
+        <div className="pf-an-pane">
+          <div className="pf-card-head">
+            <div>
+              <h4 className="pf-sub-heading" style={{ margin: 0 }}>
+                巨潮官方一手公告防雷雷达（直持个股 + 云端自选 + ETF 穿透龙头）
+              </h4>
+              <span className="pf-kpi-sub">
+                {announcements?.note || '仅筛选业绩预告、增持回购、分红派息、减持计划与监管问询/立案等高价值一手公告，滤除水公告。'}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="pf-btn pf-btn-sm pf-btn-primary"
+              disabled={annLoading || readOnly}
+              onClick={() => void loadAnnouncements(true)}
+            >
+              {annLoading ? '拉取巨潮公告中…' : '立即刷新巨潮公告'}
+            </button>
+          </div>
+
+          {annLoading && !announcements ? (
+            <div className="pf-empty">正在从巨潮资讯网核验关注个股近 30 天一手官方公告…</div>
+          ) : announcements && announcements.items.length > 0 ? (
+            <div className="pf-ann-list">
+              {announcements.items.map((a) => {
+                const safePdf = safeHttpUrl(a.pdfUrl)
+                return (
+                  <div key={a.announcementId} className={`pf-ann-row is-${a.polarity.toLowerCase()}`}>
+                    <div className="pf-ann-top">
+                      <span className={`pf-tag ${a.polarity === 'BEARISH' ? 'pf-tag-high' : a.polarity === 'BULLISH' ? 'pf-tag-low' : 'pf-tag-neutral'}`}>
+                        {a.polarityLabel} · {a.category}
+                      </span>
+                      <Link to={`/code-lookup?code=${encodeURIComponent(a.secCode)}`} className="pf-code-link">
+                        <strong>{a.secName}</strong> <span className="pf-kpi-sub">{a.secCode}</span>
+                      </Link>
+                      <span className="pf-tag pf-tag-neutral">{a.relationTag}</span>
+                      <span className="pf-kpi-sub tabular-nums" style={{ marginLeft: 'auto' }}>{a.publishTime}</span>
+                    </div>
+                    <div className="pf-ann-title">
+                      {safePdf ? (
+                        <a href={safePdf} target="_blank" rel="noopener noreferrer" className="pf-code-link">
+                          {a.title} ↗
+                        </a>
+                      ) : (
+                        <span>{a.title}</span>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="pf-empty">近 30 天内您的关联个股暂无高风险或重大催化公告（可点击右上角「立即刷新巨潮公告」拉取最新一手披露）。</div>
           )}
         </div>
       )}

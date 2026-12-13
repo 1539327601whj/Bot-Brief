@@ -14,12 +14,14 @@ import com.ai.daily.portfolio.PortfolioRepository;
 import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
 import com.ai.daily.screener.ChinaTradingCalendar;
 import com.ai.daily.service.PushChannelService;
+import com.ai.daily.service.PushLogService;
 import com.ai.daily.service.push.PushDispatcher;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -46,7 +48,6 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class PaperTradingService {
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
@@ -61,9 +62,66 @@ public class PaperTradingService {
     private final PushChannelService pushChannelService;
     private final PushDispatcher pushDispatcher;
     private final ObjectMapper objectMapper;
+    @Nullable
+    private final PaperNavRepository paperNavRepository;
+    @Nullable
+    private final PushLogService pushLogService;
 
     @Value("${strategy.paper-trading.scheduler-enabled:true}")
     private boolean schedulerEnabled;
+
+    @Autowired
+    public PaperTradingService(
+            BacktestRepository backtestRepository,
+            StrategyBacktestService backtestService,
+            PortfolioRepository portfolioRepository,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher,
+            ObjectMapper objectMapper,
+            @Nullable PaperNavRepository paperNavRepository,
+            @Nullable PushLogService pushLogService) {
+        this.backtestRepository = backtestRepository;
+        this.backtestService = backtestService;
+        this.portfolioRepository = portfolioRepository;
+        this.pushChannelService = pushChannelService;
+        this.pushDispatcher = pushDispatcher;
+        this.objectMapper = objectMapper;
+        this.paperNavRepository = paperNavRepository;
+        this.pushLogService = pushLogService;
+    }
+
+    PaperTradingService(
+            BacktestRepository backtestRepository,
+            StrategyBacktestService backtestService,
+            PortfolioRepository portfolioRepository,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher,
+            ObjectMapper objectMapper) {
+        this(backtestRepository, backtestService, portfolioRepository, pushChannelService,
+                pushDispatcher, objectMapper, null, null);
+    }
+
+    public record PaperNavPoint(
+            String tradeDate,
+            BigDecimal nav,
+            BigDecimal benchmarkNav,
+            BigDecimal cumReturnPct,
+            BigDecimal benchmarkReturnPct,
+            BigDecimal excessReturnPct,
+            BigDecimal dailyReturnPct,
+            String positionSummary
+    ) {}
+
+    public record PaperNavCurveView(
+            Long strategyId,
+            String strategyName,
+            String benchmarkCode,
+            int trackedDays,
+            BigDecimal latestReturnPct,
+            BigDecimal latestBenchmarkReturnPct,
+            BigDecimal latestExcessReturnPct,
+            List<PaperNavPoint> points
+    ) {}
 
     /**
      * 读取当前用户实盘持仓中的沪深场内 ETF（按市值占比降序，最多 15 只），用于一键导入策略回测池。
@@ -177,7 +235,7 @@ public class PaperTradingService {
         boolean shouldPush = forcePush || (row.paperTradingEnabled() && computed.hasActionSignal() && !alreadyProcessedToday);
         int pushedChannels = 0;
         if (shouldPush) {
-            pushedChannels = pushPaperSignal(row, computed, now);
+            pushedChannels = pushPaperSignal(row, computed, now, !forcePush);
         }
 
         PaperTradingStateView finalState = new PaperTradingStateView(
@@ -200,7 +258,108 @@ public class PaperTradingService {
 
         LocalDate sigDate = parseDateQuiet(finalState.lastSignalDate(), today);
         persistState(row.id(), row.userId(), sigDate, finalState);
+        recordDailyPaperNavQuietly(row, res.report(), finalState, sigDate);
         return finalState;
+    }
+
+    /** 查询某策略开启模拟盘以来的样本外每日跟踪净值曲线 vs 基准（ADR-034）。 */
+    public PaperNavCurveView getPaperNavCurve(Long userId, Long strategyId, int limitDays) {
+        StrategyRow row = backtestRepository.findStrategyByIdAndUser(strategyId, userId)
+                .orElseThrow(() -> new IllegalArgumentException("未找到该策略或无权查看（id=" + strategyId + "）"));
+        List<PaperNavRepository.PaperNavRow> rows = paperNavRepository == null
+                ? List.of()
+                : paperNavRepository.listByStrategyAsc(strategyId, limitDays);
+        return buildPaperNavCurveView(row.id(), row.name(), row.benchmarkCode(), rows);
+    }
+
+    /** 纯函数将样本外每日净值归一化为自跟踪首日起的累计收益率与超额收益曲线（100% 可单测）。 */
+    static PaperNavCurveView buildPaperNavCurveView(
+            Long strategyId,
+            String strategyName,
+            String benchmarkCode,
+            List<PaperNavRepository.PaperNavRow> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return new PaperNavCurveView(strategyId, strategyName, benchmarkCode, 0,
+                    BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, List.of());
+        }
+        BigDecimal hundred = BigDecimal.valueOf(100);
+        BigDecimal baseNav = rows.get(0).nav() != null && rows.get(0).nav().signum() > 0 ? rows.get(0).nav() : BigDecimal.ONE;
+        BigDecimal baseBench = null;
+        for (PaperNavRepository.PaperNavRow r : rows) {
+            if (r.benchmarkNav() != null && r.benchmarkNav().signum() > 0) {
+                baseBench = r.benchmarkNav();
+                break;
+            }
+        }
+
+        List<PaperNavPoint> points = new ArrayList<>(rows.size());
+        for (PaperNavRepository.PaperNavRow r : rows) {
+            BigDecimal nav = r.nav() != null && r.nav().signum() > 0 ? r.nav() : baseNav;
+            BigDecimal retPct = nav.subtract(baseNav).multiply(hundred).divide(baseNav, 2, RoundingMode.HALF_UP);
+            BigDecimal bRetPct = BigDecimal.ZERO;
+            if (baseBench != null && r.benchmarkNav() != null && r.benchmarkNav().signum() > 0) {
+                bRetPct = r.benchmarkNav().subtract(baseBench).multiply(hundred).divide(baseBench, 2, RoundingMode.HALF_UP);
+            }
+            BigDecimal excess = retPct.subtract(bRetPct).setScale(2, RoundingMode.HALF_UP);
+            points.add(new PaperNavPoint(
+                    r.tradeDate().toString(),
+                    nav.setScale(4, RoundingMode.HALF_UP),
+                    r.benchmarkNav() == null ? null : r.benchmarkNav().setScale(4, RoundingMode.HALF_UP),
+                    retPct,
+                    bRetPct,
+                    excess,
+                    r.dailyReturnPct() == null ? BigDecimal.ZERO : r.dailyReturnPct().setScale(2, RoundingMode.HALF_UP),
+                    r.positionSummary()));
+        }
+        PaperNavPoint last = points.get(points.size() - 1);
+        return new PaperNavCurveView(
+                strategyId, strategyName, benchmarkCode, points.size(),
+                last.cumReturnPct(), last.benchmarkReturnPct(), last.excessReturnPct(), points);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void recordDailyPaperNavQuietly(
+            StrategyRow row, Map<String, Object> report, PaperTradingStateView state, LocalDate tradeDate) {
+        if (paperNavRepository == null || report == null || tradeDate == null) return;
+        try {
+            double navVal = state.nav() > 0 ? state.nav() : 1.0;
+            Double benchNavVal = null;
+            double equityVal = navVal * 100_000.0;
+            double dayRetPct = 0.0;
+
+            Object curveObj = report.get("equityCurve");
+            if (curveObj instanceof List<?> list && !list.isEmpty()) {
+                Object lastObj = list.get(list.size() - 1);
+                if (lastObj instanceof Map<?, ?> lastMap) {
+                    navVal = toDouble(lastMap.get("nav"), navVal);
+                    if (lastMap.get("benchmarkNav") != null) {
+                        benchNavVal = toDouble(lastMap.get("benchmarkNav"), 1.0);
+                    }
+                    equityVal = toDouble(lastMap.get("equity"), equityVal);
+                    if (list.size() >= 2 && list.get(list.size() - 2) instanceof Map<?, ?> prevMap) {
+                        double prevNav = toDouble(prevMap.get("nav"), navVal);
+                        if (prevNav > 0) {
+                            dayRetPct = (navVal - prevNav) / prevNav * 100.0;
+                        }
+                    }
+                }
+            }
+            String posSummary = state.targetPositions() == null || state.targetPositions().isEmpty()
+                    ? "空仓防守"
+                    : state.targetPositions().stream().limit(4)
+                            .map(p -> p.name() + "(" + p.weightPct() + "%)")
+                            .collect(java.util.stream.Collectors.joining("、"));
+
+            paperNavRepository.upsertDailyPoint(
+                    row.id(), row.userId(), tradeDate,
+                    BigDecimal.valueOf(navVal).setScale(6, RoundingMode.HALF_UP),
+                    benchNavVal == null ? null : BigDecimal.valueOf(benchNavVal).setScale(6, RoundingMode.HALF_UP),
+                    BigDecimal.valueOf(equityVal).setScale(2, RoundingMode.HALF_UP),
+                    BigDecimal.valueOf(dayRetPct).setScale(4, RoundingMode.HALF_UP),
+                    posSummary);
+        } catch (Exception e) {
+            log.debug("记录模拟盘样本外每日净值跳过 strategyId={}: {}", row.id(), e.getMessage());
+        }
     }
 
     /**
@@ -262,7 +421,7 @@ public class PaperTradingService {
         );
     }
 
-    private int pushPaperSignal(StrategyRow row, PaperTradingStateView state, LocalDateTime now) {
+    private int pushPaperSignal(StrategyRow row, PaperTradingStateView state, LocalDateTime now, boolean scheduledCas) {
         List<PushChannel> channels = resolveChannels(row.userId(), row.pushChannelIdsJson());
         if (channels.isEmpty()) return 0;
 
@@ -282,10 +441,19 @@ public class PaperTradingService {
 
         int ok = 0;
         for (PushChannel ch : channels) {
+            Long logId = null;
+            if (pushLogService != null && scheduledCas) {
+                String dispatchKey = "paper-signal:" + row.id() + ":" + state.lastSignalDate() + ":" + ch.getId();
+                logId = pushLogService.claimScheduled(
+                        row.userId(), null, ch.getId(), ch.getChannelType(), dispatchKey);
+                if (logId == null) continue;
+            }
             try {
                 pushDispatcher.sendOne(ch, virtualReport);
+                if (pushLogService != null && logId != null) pushLogService.markSuccess(logId);
                 ok++;
             } catch (Exception e) {
+                if (pushLogService != null && logId != null) pushLogService.markFailed(logId, e.getMessage());
                 log.debug("模拟盘信号推送跳过 channelId={}: {}", ch.getId(), e.getMessage());
             }
         }

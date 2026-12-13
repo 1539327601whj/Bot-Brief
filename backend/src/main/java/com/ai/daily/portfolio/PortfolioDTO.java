@@ -55,8 +55,21 @@ public final class PortfolioDTO {
             List<Long> pushChannelIds,
             String syncSource,
             String lastSyncAt,
-            String lastHealthPushDate
-    ) {}
+            String lastHealthPushDate,
+            boolean quietHoursEnabled,
+            int quietStartHour,
+            int quietEndHour
+    ) {
+        public AccountSettingsView(
+                String brokerName, BigDecimal cashBalance, Map<String, BigDecimal> targetAllocations,
+                BigDecimal maxSingleWeightPct, BigDecimal maxGroupWeightPct, BigDecimal premiumWarnPct,
+                BigDecimal stopLossWarnPct, BigDecimal takeProfitWarnPct, boolean pushEnabled,
+                List<Long> pushChannelIds, String syncSource, String lastSyncAt, String lastHealthPushDate) {
+            this(brokerName, cashBalance, targetAllocations, maxSingleWeightPct, maxGroupWeightPct,
+                    premiumWarnPct, stopLossWarnPct, takeProfitWarnPct, pushEnabled, pushChannelIds,
+                    syncSource, lastSyncAt, lastHealthPushDate, true, 22, 7);
+        }
+    }
 
     public record UpdateSettingsRequest(
             String brokerName,
@@ -68,8 +81,21 @@ public final class PortfolioDTO {
             BigDecimal stopLossWarnPct,
             BigDecimal takeProfitWarnPct,
             Boolean pushEnabled,
-            List<Long> pushChannelIds
-    ) {}
+            List<Long> pushChannelIds,
+            Boolean quietHoursEnabled,
+            Integer quietStartHour,
+            Integer quietEndHour
+    ) {
+        public UpdateSettingsRequest(
+                String brokerName, BigDecimal cashBalance, Map<String, BigDecimal> targetAllocations,
+                BigDecimal maxSingleWeightPct, BigDecimal maxGroupWeightPct, BigDecimal premiumWarnPct,
+                BigDecimal stopLossWarnPct, BigDecimal takeProfitWarnPct, Boolean pushEnabled,
+                List<Long> pushChannelIds) {
+            this(brokerName, cashBalance, targetAllocations, maxSingleWeightPct, maxGroupWeightPct,
+                    premiumWarnPct, stopLossWarnPct, takeProfitWarnPct, pushEnabled, pushChannelIds,
+                    null, null, null);
+        }
+    }
 
     public record HoldingDiagnosisView(
             String positionKey,       // LOW / NEUTRAL / HIGH / UNKNOWN

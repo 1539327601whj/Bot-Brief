@@ -419,3 +419,33 @@ export async function runPaperTradingNowApi(id: number, push = false) {
   )
   return res.data
 }
+
+export interface PaperNavPoint {
+  tradeDate: string
+  nav: number
+  benchmarkNav: number | null
+  cumReturnPct: number
+  benchmarkReturnPct: number
+  excessReturnPct: number
+  dailyReturnPct: number
+  positionSummary: string | null
+}
+
+export interface PaperNavCurveView {
+  strategyId: number
+  strategyName: string
+  benchmarkCode: string
+  trackedDays: number
+  latestReturnPct: number
+  latestBenchmarkReturnPct: number
+  latestExcessReturnPct: number
+  points: PaperNavPoint[]
+}
+
+export async function fetchPaperNavCurveApi(id: number, days = 120) {
+  const res = await api.get<ApiEnvelope<PaperNavCurveView>>(
+    `/strategy-backtest/strategies/${id}/paper-nav`,
+    { params: { days } },
+  )
+  return res.data
+}

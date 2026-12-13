@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import {
+  addNewsKeywordWatch,
+  deleteNewsKeywordWatch,
   fetchMacroCalendar,
+  fetchNewsKeywordWatches,
   fetchNewsRadarAiSummary,
   fetchNewsRadarCatalog,
   fetchNewsRadarFeed,
@@ -15,6 +18,7 @@ import {
   type CatalogResponse,
   type DateRangePreset,
   type ImpactTarget,
+  type KeywordWatchView,
   type MacroCalendarResponse,
   type NewsItemView,
   type NewsRadarFeedResponse,
@@ -118,6 +122,10 @@ export default function NewsRadarPage() {
   const [exactDate, setExactDate] = useState<string>('')
   const [selectedTargets, setSelectedTargets] = useState<string[]>(initialTarget ? [initialTarget] : [])
   const [onlyHoldings, setOnlyHoldings] = useState<boolean>(false)
+  const [includeWatchlist, setIncludeWatchlist] = useState<boolean>(false)
+  const [keywordWatches, setKeywordWatches] = useState<KeywordWatchView[]>([])
+  const [newWatchKw, setNewWatchKw] = useState<string>('')
+  const [savingKwWatch, setSavingKwWatch] = useState<boolean>(false)
   const [polarity, setPolarity] = useState<string>('ALL')
   const [tier, setTier] = useState<string>('ALL')
   const [source, setSource] = useState<string>('ALL')
@@ -171,6 +179,7 @@ export default function NewsRadarPage() {
           range: exactDate ? undefined : range,
           targets: selectedTargets,
           onlyHoldings,
+          includeWatchlist: onlyHoldings && includeWatchlist,
           polarity,
           tier,
           source,
@@ -204,7 +213,7 @@ export default function NewsRadarPage() {
         }
       }
     },
-    [exactDate, range, selectedTargets, onlyHoldings, polarity, tier, source, effectiveOnly, highValueOnly, appliedKeyword],
+    [exactDate, range, selectedTargets, onlyHoldings, includeWatchlist, polarity, tier, source, effectiveOnly, highValueOnly, appliedKeyword],
   )
 
   const loadCalendar = useCallback(async () => {
@@ -220,7 +229,35 @@ export default function NewsRadarPage() {
     loadCatalog()
     loadCalendar()
     fetchNewsTrackStats(30).then(setTrackStats).catch(() => {})
+    fetchNewsKeywordWatches().then(setKeywordWatches).catch(() => {})
   }, [loadCatalog, loadCalendar])
+
+  async function handleAddKwWatch(e: React.FormEvent) {
+    e.preventDefault()
+    const kw = newWatchKw.trim()
+    if (kw.length < 2) return
+    setSavingKwWatch(true)
+    setErrorMsg('')
+    try {
+      const list = await addNewsKeywordWatch(kw)
+      setKeywordWatches(list)
+      setNewWatchKw('')
+      setNotice(`已添加自定义主题监控词「${kw}」`)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '添加自定义监控词失败')
+    } finally {
+      setSavingKwWatch(false)
+    }
+  }
+
+  async function handleRemoveKwWatch(id: number) {
+    try {
+      const list = await deleteNewsKeywordWatch(id)
+      setKeywordWatches(list)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '移除自定义监控词失败')
+    }
+  }
 
   useEffect(() => {
     loadFeed()
@@ -322,6 +359,7 @@ export default function NewsRadarPage() {
     setRange('3d')
     setSelectedTargets([])
     setOnlyHoldings(false)
+    setIncludeWatchlist(false)
     setPolarity('ALL')
     setTier('ALL')
     setSource('ALL')
@@ -777,6 +815,62 @@ export default function NewsRadarPage() {
           </form>
         </div>
 
+        {/* 自定义主题关键词监控雷达（ADR-034） */}
+        <div className="nr-kw-watch-row">
+          <span className="nr-filter-label">自定义主题雷达</span>
+          <div className="nr-kw-watch-chips">
+            {keywordWatches.map((w) => {
+              const active = appliedKeyword === w.keyword
+              return (
+                <span key={`${w.id}-${w.keyword}`} className={`nr-kw-watch-chip ${active ? 'active' : ''}`}>
+                  <button
+                    type="button"
+                    className="nr-kw-watch-btn"
+                    onClick={() => {
+                      const next = active ? '' : w.keyword
+                      setKeywordInput(next)
+                      setAppliedKeyword(next)
+                    }}
+                    title={`点击一键聚焦近期的「${w.keyword}」相关资讯`}
+                  >
+                    <span>{w.keyword}</span>
+                    {w.recentHitCount > 0 && <em className="tabular-nums">{w.recentHitCount}</em>}
+                  </button>
+                  {!feed?.readOnlyDemo && w.id > 0 && (
+                    <button
+                      type="button"
+                      className="nr-kw-watch-del"
+                      onClick={() => void handleRemoveKwWatch(w.id)}
+                      title="移除此监控词"
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              )
+            })}
+            {!feed?.readOnlyDemo && (
+              <form className="nr-kw-watch-form" onSubmit={handleAddKwWatch}>
+                <input
+                  type="text"
+                  className="nr-kw-watch-input"
+                  placeholder="+ 新增关注词（如 固态电池 / 机器人）"
+                  value={newWatchKw}
+                  onChange={(e) => setNewWatchKw(e.target.value)}
+                  maxLength={30}
+                />
+                <button
+                  type="submit"
+                  className="nr-btn nr-btn-xs"
+                  disabled={savingKwWatch || newWatchKw.trim().length < 2}
+                >
+                  添加
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+
         {/* 第二行：精准 ETF / 标的筛选器 + 持仓一键联动 */}
         <div className="nr-target-filter-box">
           <div className="nr-target-header">
@@ -792,6 +886,23 @@ export default function NewsRadarPage() {
                   <span className="tabular-nums">（{catalog.userHoldings.length}）</span>
                 )}
               </button>
+              {!feed?.readOnlyDemo && (
+                <button
+                  type="button"
+                  className={`nr-holding-toggle ${onlyHoldings && includeWatchlist ? 'active' : ''}`}
+                  onClick={() => {
+                    if (!onlyHoldings) {
+                      setOnlyHoldings(true)
+                      setIncludeWatchlist(true)
+                    } else {
+                      setIncludeWatchlist((v) => !v)
+                    }
+                  }}
+                  title="把您在「我的持仓 -> 云端自选池」关注的标的与实盘持仓一并纳入资讯聚焦"
+                >
+                  含云端自选
+                </button>
+              )}
               <div className="nr-group-tabs">
                 {GROUP_TABS.map((g) => (
                   <button

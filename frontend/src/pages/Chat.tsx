@@ -255,7 +255,11 @@ export default function Chat() {
                       {msg.sources.map((source, i) => {
                         const clickable = Boolean(source.lookupCode || source.id)
                         const openSource = () => {
-                          if (source.lookupCode) {
+                          if (source.lookupCode === 'PORTFOLIO') {
+                            navigate('/portfolio')
+                          } else if (source.lookupCode === 'NEWS_RADAR') {
+                            navigate('/news-radar')
+                          } else if (source.lookupCode) {
                             navigate(`/code-lookup?code=${encodeURIComponent(source.lookupCode)}`)
                           } else if (source.id) {
                             navigate(`/report/${source.id}`)

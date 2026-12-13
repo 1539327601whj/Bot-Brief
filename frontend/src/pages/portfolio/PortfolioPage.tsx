@@ -25,6 +25,7 @@ import { readPortfolio } from '../codeLookup/portfolio'
 import PortfolioBriefingSection from './PortfolioBriefingSection'
 import PortfolioAnalyticsSection from './PortfolioAnalyticsSection'
 import TonghuashunImportModal from './TonghuashunImportModal'
+import AddPositionCalcModal from './AddPositionCalcModal'
 import './PortfolioPage.css'
 
 function money(v: number | null | undefined) {
@@ -184,9 +185,13 @@ export default function PortfolioPage() {
   const [setStopLoss, setSetStopLoss] = useState('-12')
   const [setTakeProfit, setSetTakeProfit] = useState('25')
   const [setPushEnabled, setSetPushEnabled] = useState(false)
+  const [setQuietEnabled, setSetQuietEnabled] = useState(true)
+  const [setQuietStart, setSetQuietStart] = useState('22')
+  const [setQuietEnd, setSetQuietEnd] = useState('7')
   const [setChannelIds, setSetChannelIds] = useState<number[]>([])
   const [setTargets, setSetTargets] = useState<Record<string, string>>({})
   const [savingSettings, setSavingSettings] = useState(false)
+  const [calcHolding, setCalcHolding] = useState<HoldingView | null>(null)
 
   const loadOverview = useCallback(async (isRefresh = false, silent = false) => {
     if (!silent) {
@@ -344,6 +349,9 @@ export default function PortfolioPage() {
     setSetStopLoss(String(acc.stopLossWarnPct ?? -12))
     setSetTakeProfit(String(acc.takeProfitWarnPct ?? 25))
     setSetPushEnabled(Boolean(acc.pushEnabled))
+    setSetQuietEnabled(acc.quietHoursEnabled ?? true)
+    setSetQuietStart(String(acc.quietStartHour ?? 22))
+    setSetQuietEnd(String(acc.quietEndHour ?? 7))
     setSetChannelIds(acc.pushChannelIds ?? [])
     const targetMap: Record<string, string> = {}
     for (const g of overview.assetGroups) {
@@ -380,6 +388,9 @@ export default function PortfolioPage() {
         takeProfitWarnPct: Number(setTakeProfit) || 25,
         pushEnabled: setPushEnabled,
         pushChannelIds: setChannelIds,
+        quietHoursEnabled: setQuietEnabled,
+        quietStartHour: Math.max(0, Math.min(23, Number(setQuietStart) || 22)),
+        quietEndHour: Math.max(0, Math.min(23, Number(setQuietEnd) || 7)),
         targetAllocations,
       })
       setSettingsOpen(false)
@@ -921,7 +932,15 @@ export default function PortfolioPage() {
                     </td>
                     {!overview.readOnly && (
                       <td className="pf-num">
-                        <div style={{ display: 'inline-flex', gap: 6 }}>
+                        <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                          <button
+                            type="button"
+                            className="pf-btn pf-btn-sm"
+                            onClick={() => setCalcHolding(h)}
+                            title="测算补仓后的新成本价、仓位占比与回本所需涨幅"
+                          >
+                            补仓测算
+                          </button>
                           <button type="button" className="pf-btn pf-btn-sm" onClick={() => openAddModal(h)}>
                             编辑
                           </button>
@@ -1453,9 +1472,42 @@ export default function PortfolioPage() {
                     onChange={e => setSetPushEnabled(e.target.checked)}
                   />
                   <strong>
-                    开启工作日自动持仓研判推送（08:40 盘前策略 + 12:00 午间盘中 + 15:20 盘后复盘与精选 ETF + 盘中 ≥3% 高溢价 / ≥5% 剧烈波动异动提醒）
+                    开启工作日自动持仓研判推送（08:40 盘前策略 + 12:00 午间盘中 + 15:20 盘后复盘与精选 ETF + 盘中高频条件预警与异动提醒）
                   </strong>
                 </label>
+                <div className="pf-quiet-row">
+                  <label className="pf-check-row">
+                    <input
+                      type="checkbox"
+                      checked={setQuietEnabled}
+                      onChange={e => setSetQuietEnabled(e.target.checked)}
+                    />
+                    <span>开启夜间免打扰（突发 L1 快讯与海外大事件落地静音，次日 08:40 早报统一汇总）</span>
+                  </label>
+                  {setQuietEnabled && (
+                    <div className="pf-quiet-hours">
+                      <span>静默时段：</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        className="pf-quiet-input"
+                        value={setQuietStart}
+                        onChange={e => setSetQuietStart(e.target.value)}
+                      />
+                      <span>:00 至 次日</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        className="pf-quiet-input"
+                        value={setQuietEnd}
+                        onChange={e => setSetQuietEnd(e.target.value)}
+                      />
+                      <span>:00</span>
+                    </div>
+                  )}
+                </div>
                 {channels.length === 0 ? (
                   <div>
                     当前未检测到已启用的推送渠道，可先前往 <Link to="/channels">推送渠道</Link> 配置企业微信、飞书、钉钉或邮箱。
@@ -1505,6 +1557,15 @@ export default function PortfolioPage() {
           </div>
         </div>
       )}
+
+      {/* 补仓与摊低成本测算弹窗（ADR-034） */}
+      <AddPositionCalcModal
+        holding={calcHolding}
+        totalAssets={overview.totalAssets}
+        cashBalance={overview.cashBalance}
+        maxSingleWeightPct={overview.account.maxSingleWeightPct}
+        onClose={() => setCalcHolding(null)}
+      />
     </div>
   )
 }

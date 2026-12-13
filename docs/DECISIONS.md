@@ -454,3 +454,15 @@
   3. **防误贴与精准持仓命中**：拆分 `mapImpacts(title, content, ...)`，新增纯海外非中资事件隔离（未涉中国/中资锚点时仅允许映射黄金/原油/有色/半导体/美股等全球定价资产）、易误伤 ETF 场景排除（海缆不贴卫星、纯数学手稿不贴 AI、消费投诉不贴消费）、ASCII 英文词边界校验（杜绝 `AIRBUS`/`DETAIL`/`RAIL` 误命中 `AI`）、标题优先与正文频次门槛（L3 正文仅顺带提 1 次不贴标签）；`toView` 仅认 `relevanceScore >= 76`、直接个股代码或标题点名计入 `hitsUserHolding`，并顺手修复跨源去重合并时丢失 `stockCodes` 的问题。
   4. **默认「精简高价值」视图与分时段智能节流**：`GET /api/news-radar/feed` 新增 `highValueOnly`（默认 `true`）并在 `FeedStats` 透出 `filteredNoiseCount`，前端 `/news-radar` 默认开启「精简高价值」开关并可一键展开全部原始流；后端复用 `ChinaTradingCalendar` 动态节流——交易日活跃时段（`08:00–17:29`）3 分钟、早间/夜盘（`07:00–07:59`、`17:30–23:59`）8 分钟、凌晨（`00:00–06:59`）与周末/法定节假日全天自动降为 15 分钟。
 - 回退：零 DDL 变更；`FeedStats`、`AiSummaryRequest`、`queryFeed` 与 `analyzeBatch` 均提供向后兼容重载；前端可随时取消勾选「精简高价值」查看全部原始流。
+
+## ADR-034 投研全链路闭环跃升（AI 持仓上下文、重大事件直推、5 分钟条件预警、免打扰审计、重仓穿透、云端自选、补仓测算、巨潮公告雷达与样本外模拟净值）
+
+- 日期：2026-12-13
+- 状态：已采纳
+- 背景：系统主干投研模块完备后，进一步排查出 4 处闭环断点（`/chat` 对话不知晓用户实盘持仓；已落地的高星宏观大事件未主动推给持仓用户且 AI 配额为内存计数；条件预警日仅巡检 2 次易漏盘中瞬时触价；突发直推缺夜间免打扰且条件预警/模拟盘推送未全量入 `push_log`）及 5 项高频实盘需求（ETF 底层重仓股穿透、自选观察池上云并打通资讯与到价提醒、持仓行补仓成本测算、巨潮官方一手公告防雷、模拟盘样本外净值账本与资讯自定义主题词雷达）。
+- 决策：
+  1. **V24 增量持久化基座与启动幂等补建**：新增 `V24__invest_closed_loop_upgrade.sql`（同步 `init.sql`）与 `InvestClosedLoopSchemaRepair` / `InvestClosedLoopSchemaRepairRunner`，幂等补建 `user_watchlist_item`、`market_cninfo_announcement`、`quant_paper_nav_daily`、`user_news_keyword_watch` 并在 `user_portfolio_account` 增补夜间免打扰 3 列（`quiet_hours_enabled`、`quiet_start_hour`、`quiet_end_hour`）。
+  2. **AI 对话实盘上下文 + 夜间免打扰 + 全链路审计**：`ChatMarketFactsRetriever.retrieve(query, userId)` 零外呼注入正式登录用户的持仓明细、赛道成本占比、最新时段研判与近 48h 命中资讯（Demo 隔离），`Chat.tsx` 来源卡片直跳 `/portfolio` 与 `/news-radar`；`PortfolioRules.isWithinQuietHours` 保护 `NewsRadarBreakingAlertService` 与 `MacroCalendarMonitorService` 夜间不扰眠；`PortfolioAnalyticsService` 与 `PaperTradingService` 统一接入 `PushLogService` CAS 防重审计。
+  3. **宏观事件落地直推 + 盘中 5 分钟高频条件预警**：`MacroCalendarMonitorService` 改用 `MacroCalendarRepository.countAiAnalyzedOnDate` 持久化配额，并对新落地的高星（≥3 星）且命中持仓的事件直推结果速报；`PortfolioMonitorScheduler.runFrequentConditionAlertCheck` 在交易日竞价时段每 5 分钟轻量巡检条件预警，并扩展 `PortfolioAnalyticsService.evaluateAlertRows` 对未持仓云端自选标的补拉腾讯实时现价/溢价。
+  4. **实盘利器与防雷护城河**：新增 `PortfolioLookthroughService`（`GET /api/portfolio/lookthrough`，零外呼穿透多只 ETF 前十大成分股识别重叠暴露）、`WatchlistService`（`/api/portfolio/watchlist` 上云同步 + 一键建到价提醒 + 联动 `/news-radar`「含云端自选」）、`AddPositionCalcModal.tsx`（持仓行一键补仓/摊低成本与回本测算）、`CninfoAnnouncementClient` / `CninfoAnnouncementService`（`GET /api/portfolio/announcements` + 工作日 18:10 低频定向拉取关注个股一手防雷公告，独立冷却桶 `cninfo-ann`）、`PaperNavRepository`（`GET /api/strategy-backtest/strategies/{id}/paper-nav` 样本外每日跟踪净值曲线）与 `NewsKeywordWatchRepository`（`/api/news-radar/keywords` 自定义主题监控词）。
+- 回退：全部新表与新接口采用独立增量设计与兼容构造器重载，不影响既有交易、回测与简报主链路；定时任务均受既有 `portfolio.monitor.enabled` / `news.radar.scheduler-enabled` / `strategy.paper-trading.scheduler-enabled` 总开关控制。

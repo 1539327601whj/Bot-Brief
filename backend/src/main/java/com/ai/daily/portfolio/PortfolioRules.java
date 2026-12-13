@@ -687,4 +687,26 @@ public final class PortfolioRules {
         String prefix = v.signum() > 0 ? "+" : "";
         return prefix + v.setScale(2, RoundingMode.HALF_UP) + "%";
     }
+
+    /**
+     * 判断当前时刻是否处于用户配置的夜间免打扰窗口（支持跨午夜如 22:00–07:00，ADR-034）。
+     *
+     * <p>命中免打扰时，非交易时段突发直推自动静音，改由次日 08:40 盘前早报统一汇总。
+     */
+    public static boolean isWithinQuietHours(
+            java.time.LocalDateTime now,
+            boolean quietHoursEnabled,
+            int quietStartHour,
+            int quietEndHour) {
+        if (!quietHoursEnabled || now == null) return false;
+        int start = Math.max(0, Math.min(23, quietStartHour));
+        int end = Math.max(0, Math.min(23, quietEndHour));
+        if (start == end) return false;
+        int h = now.getHour();
+        if (start > end) {
+            // 跨午夜，如 22..7：22, 23, 0, 1, 2, 3, 4, 5, 6 属于免打扰
+            return h >= start || h < end;
+        }
+        return h >= start && h < end;
+    }
 }

@@ -4,9 +4,16 @@
 
 ## 当前阶段
 
-已完成实时资讯高信噪比提纯与五源智能节流升级（ADR-033）、「事前预警」财经日历闭环监督与已发生重大事件复盘功能（ADR-032），以及全站 12 项精修加固与体验跃迁升级（ADR-030 / ADR-031）。
+已完成投研全链路 9 项闭环增强与实盘护城河升级（ADR-034）、实时资讯高信噪比提纯与五源智能节流升级（ADR-033）、「事前预警」财经日历闭环监督与已发生重大事件复盘功能（ADR-032），以及全站 12 项精修加固与体验跃迁升级（ADR-030 / ADR-031）。
 
 ## 已完成
+
+- 2026-12-13：完成投研全链路 9 项闭环增强与实盘护城河升级（ADR-034）：
+  - **V24 增量表与免打扰基座**：新增 `V24__invest_closed_loop_upgrade.sql`（同步 `init.sql`）与 `InvestClosedLoopSchemaRepair` / `InvestClosedLoopSchemaRepairRunner`，自动幂等补建 `user_watchlist_item`、`market_cninfo_announcement`、`quant_paper_nav_daily`、`user_news_keyword_watch` 四张表及 `user_portfolio_account` 夜间免打扰列。
+  - **第一批闭环加固（#1~#4）**：`ChatMarketFactsRetriever` 与 `ChatServiceImpl` 零外呼向正式登录用户注入云端实盘持仓上下文与近期命中资讯（Demo 隔离），`Chat.tsx` 来源卡片支持直跳 `/portfolio` 与 `/news-radar`；`MacroCalendarMonitorService` 新增 DB 持久化配额与 ≥3 星已落地事件命中持仓自动速报直推；`PortfolioMonitorScheduler` 新增交易时段每 5 分钟轻量条件预警巡检；`NewsRadarBreakingAlertService` 与 `MacroCalendarMonitorService` 接入夜间免打扰窗口（可于 `/portfolio` 设置弹窗自定义起止小时），`PortfolioAnalyticsService` 与 `PaperTradingService` 统一接入 `PushLogService` CAS 落库审计。
+  - **第二批实盘利器（#5~#7）**：新增 `PortfolioLookthroughService` 与 `/portfolio`「底层重仓穿透」Tab，零外呼聚合穿透多只 ETF 与直持个股识别重叠重仓暴露；新增 `WatchlistService` 与「云端自选池」Tab（支持一键迁移浏览器旧自选上云、设心理击球价自动建到价提醒、联动 `PortfolioAnalyticsService` 未持仓实时盯盘及 `/news-radar`「含云端自选」一键过滤）；新增 `AddPositionCalcModal.tsx` 在持仓明细行提供一键补仓/摊低成本与回本测算。
+  - **第三批护城河（#8~#9）**：新增 `CninfoAnnouncementClient` / `CninfoAnnouncementService`（独立 `cninfo-ann` 冷却桶、工作日 18:10 定向低频拉取与「巨潮公告防雷」Tab，精准识别业绩预告、增持回购、分红、减持与监管立案并滤除水公告）；新增 `PaperNavRepository` 与 `/strategy-lab` 模拟盘「样本外净值曲线」对比图；新增 `NewsKeywordWatchRepository` 与 `/news-radar`「自定义主题雷达」关键词监控条。
+  - **验证**：新增 `InvestClosedLoopSchemaRepairTest` 与 `InvestClosedLoopUnitTest`，后端全套单测、前端 `tsc --noEmit` / `vite build` / `check-chunk-cycles`、CSS 硬编码色值扫描与合规禁止词扫描全绿。
 
 - 2026-12-13：完成实时资讯高信噪比提纯、五源矩阵升级与分时段智能节流（ADR-033）：
   - **五源权威快讯矩阵与源头瘦身**：`NewsRadarCrawlerClient` 移除新浪噪音最大的综合流 `tag_id=0`（保留 A股/宏观/行业/国际），新增「证券时报·人民财讯 7×24」（`stcn-7x24`，自带 `isRed`/`isTop` 标红）与「东方财富 7×24 要闻」（`em-7x24`，独立资讯 CDN `np-weblist.eastmoney.com`，仅抓 101 焦点 + 103 股市，自带 `titleColor` 标红与 `stockList` 个股代码，与 `push2` 行情完全隔离）。

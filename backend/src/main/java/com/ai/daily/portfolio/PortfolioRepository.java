@@ -38,8 +38,23 @@ public class PortfolioRepository {
             String pushChannelIdsJson,
             String syncSource,
             LocalDateTime lastSyncAt,
-            LocalDate lastHealthPushDate
-    ) {}
+            LocalDate lastHealthPushDate,
+            boolean quietHoursEnabled,
+            int quietStartHour,
+            int quietEndHour
+    ) {
+        public AccountRow(
+                Long id, Long userId, String brokerName, BigDecimal cashBalance,
+                String targetAllocationsJson, BigDecimal maxSingleWeightPct, BigDecimal maxGroupWeightPct,
+                BigDecimal premiumWarnPct, BigDecimal stopLossWarnPct, BigDecimal takeProfitWarnPct,
+                boolean pushEnabled, String pushChannelIdsJson, String syncSource,
+                LocalDateTime lastSyncAt, LocalDate lastHealthPushDate) {
+            this(id, userId, brokerName, cashBalance, targetAllocationsJson, maxSingleWeightPct,
+                    maxGroupWeightPct, premiumWarnPct, stopLossWarnPct, takeProfitWarnPct,
+                    pushEnabled, pushChannelIdsJson, syncSource, lastSyncAt, lastHealthPushDate,
+                    true, 22, 7);
+        }
+    }
 
     public record HoldingRow(
             Long id,
@@ -76,24 +91,23 @@ public class PortfolioRepository {
     // 账户配置
     // ------------------------------------------------------------------
 
+    private static final String SELECT_ACCOUNT_COLS =
+            "id, user_id, broker_name, cash_balance, target_allocations_json, "
+                    + "max_single_weight_pct, max_group_weight_pct, premium_warn_pct, "
+                    + "stop_loss_warn_pct, take_profit_warn_pct, push_enabled, push_channel_ids_json, "
+                    + "sync_source, last_sync_at, last_health_push_date, "
+                    + "quiet_hours_enabled, quiet_start_hour, quiet_end_hour ";
+
     public Optional<AccountRow> findAccount(Long userId) {
         List<AccountRow> rows = jdbcTemplate.query(
-                "SELECT id, user_id, broker_name, cash_balance, target_allocations_json, "
-                        + "max_single_weight_pct, max_group_weight_pct, premium_warn_pct, "
-                        + "stop_loss_warn_pct, take_profit_warn_pct, push_enabled, push_channel_ids_json, "
-                        + "sync_source, last_sync_at, last_health_push_date "
-                        + "FROM user_portfolio_account WHERE user_id = ?",
+                "SELECT " + SELECT_ACCOUNT_COLS + "FROM user_portfolio_account WHERE user_id = ?",
                 (rs, rowNum) -> mapAccount(rs), userId);
         return rows.stream().findFirst();
     }
 
     public List<AccountRow> findPushEnabledAccounts() {
         return jdbcTemplate.query(
-                "SELECT id, user_id, broker_name, cash_balance, target_allocations_json, "
-                        + "max_single_weight_pct, max_group_weight_pct, premium_warn_pct, "
-                        + "stop_loss_warn_pct, take_profit_warn_pct, push_enabled, push_channel_ids_json, "
-                        + "sync_source, last_sync_at, last_health_push_date "
-                        + "FROM user_portfolio_account WHERE push_enabled = 1",
+                "SELECT " + SELECT_ACCOUNT_COLS + "FROM user_portfolio_account WHERE push_enabled = 1",
                 (rs, rowNum) -> mapAccount(rs));
     }
 
@@ -109,8 +123,9 @@ public class PortfolioRepository {
                     (user_id, broker_name, cash_balance, target_allocations_json,
                      max_single_weight_pct, max_group_weight_pct, premium_warn_pct,
                      stop_loss_warn_pct, take_profit_warn_pct, push_enabled, push_channel_ids_json,
-                     sync_source, last_sync_at, last_health_push_date)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     sync_source, last_sync_at, last_health_push_date,
+                     quiet_hours_enabled, quiet_start_hour, quiet_end_hour)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON DUPLICATE KEY UPDATE
                     broker_name = VALUES(broker_name),
                     cash_balance = VALUES(cash_balance),
@@ -124,14 +139,20 @@ public class PortfolioRepository {
                     push_channel_ids_json = VALUES(push_channel_ids_json),
                     sync_source = VALUES(sync_source),
                     last_sync_at = COALESCE(VALUES(last_sync_at), last_sync_at),
-                    last_health_push_date = COALESCE(VALUES(last_health_push_date), last_health_push_date)
+                    last_health_push_date = COALESCE(VALUES(last_health_push_date), last_health_push_date),
+                    quiet_hours_enabled = VALUES(quiet_hours_enabled),
+                    quiet_start_hour = VALUES(quiet_start_hour),
+                    quiet_end_hour = VALUES(quiet_end_hour)
                 """,
                 row.userId(), row.brokerName(), row.cashBalance(), row.targetAllocationsJson(),
                 row.maxSingleWeightPct(), row.maxGroupWeightPct(), row.premiumWarnPct(),
                 row.stopLossWarnPct(), row.takeProfitWarnPct(), row.pushEnabled() ? 1 : 0,
                 row.pushChannelIdsJson(), row.syncSource(),
                 row.lastSyncAt() == null ? null : Timestamp.valueOf(row.lastSyncAt()),
-                row.lastHealthPushDate() == null ? null : Date.valueOf(row.lastHealthPushDate()));
+                row.lastHealthPushDate() == null ? null : Date.valueOf(row.lastHealthPushDate()),
+                row.quietHoursEnabled() ? 1 : 0,
+                Math.max(0, Math.min(23, row.quietStartHour())),
+                Math.max(0, Math.min(23, row.quietEndHour())));
     }
 
     public void markHealthPushed(Long userId, LocalDate date) {
@@ -264,7 +285,10 @@ public class PortfolioRepository {
                 rs.getString("push_channel_ids_json"),
                 rs.getString("sync_source"),
                 lastSync == null ? null : lastSync.toLocalDateTime(),
-                lastPush == null ? null : lastPush.toLocalDate());
+                lastPush == null ? null : lastPush.toLocalDate(),
+                rs.getInt("quiet_hours_enabled") == 1,
+                rs.getInt("quiet_start_hour"),
+                rs.getInt("quiet_end_hour"));
     }
 
     private static HoldingRow mapHolding(ResultSet rs) throws SQLException {

@@ -8,6 +8,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneId;
 
 /**
@@ -54,6 +55,29 @@ public class PortfolioMonitorScheduler {
     @Scheduled(cron = "0 15 14 * * MON-FRI", zone = "Asia/Shanghai")
     public void runAfternoonRiskCheck() {
         runIntradayCheck("尾盘前");
+    }
+
+    /**
+     * 盘中每 5 分钟轻量条件预警巡检（ADR-034）：仅在 A 股交易日连续竞价时段执行，
+     * 复用腾讯单次批量报价，避免某只 ETF 盘中瞬间触及止盈/击球价或溢价阈值后回落而漏报。
+     */
+    @Scheduled(cron = "${portfolio.monitor.alert-cron:30 */5 9-15 * * MON-FRI}", zone = "Asia/Shanghai")
+    public void runFrequentConditionAlertCheck() {
+        if (!enabled) return;
+        LocalDate today = LocalDate.now(SHANGHAI);
+        if (!ChinaTradingCalendar.isTradingDay(today)) return;
+        LocalTime now = LocalTime.now(SHANGHAI);
+        boolean morning = !now.isBefore(LocalTime.of(9, 28)) && !now.isAfter(LocalTime.of(11, 32));
+        boolean afternoon = !now.isBefore(LocalTime.of(12, 58)) && !now.isAfter(LocalTime.of(15, 2));
+        if (!morning && !afternoon) return;
+        try {
+            int triggeredUsers = analyticsService.checkAndPushConditionAlerts();
+            if (triggeredUsers > 0) {
+                log.info("盘中高频条件预警命中推送完成：触达 {} 位用户", triggeredUsers);
+            }
+        } catch (Exception e) {
+            log.debug("盘中高频条件预警巡检跳过: {}", e.getMessage());
+        }
     }
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");

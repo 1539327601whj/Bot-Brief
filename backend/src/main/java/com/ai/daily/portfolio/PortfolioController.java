@@ -21,6 +21,10 @@ import com.ai.daily.portfolio.PortfolioDTO.ReclassifyResponse;
 import com.ai.daily.portfolio.PortfolioDTO.SyncLogView;
 import com.ai.daily.portfolio.PortfolioDTO.UpdateSettingsRequest;
 import com.ai.daily.portfolio.PortfolioDTO.UpsertHoldingRequest;
+import com.ai.daily.portfolio.CninfoAnnouncementService.AnnouncementRadarResponse;
+import com.ai.daily.portfolio.PortfolioLookthroughService.LookthroughResponse;
+import com.ai.daily.portfolio.WatchlistService.UpsertWatchlistRequest;
+import com.ai.daily.portfolio.WatchlistService.WatchlistItemView;
 import com.ai.daily.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -64,6 +68,9 @@ public class PortfolioController {
     private final PortfolioBriefingService briefingService;
     private final PortfolioAnalyticsService analyticsService;
     private final PortfolioWeeklyReviewService weeklyReviewService;
+    private final PortfolioLookthroughService lookthroughService;
+    private final WatchlistService watchlistService;
+    private final CninfoAnnouncementService cninfoAnnouncementService;
 
     @GetMapping("/overview")
     public Result<PortfolioOverviewView> overview() {
@@ -418,6 +425,84 @@ public class PortfolioController {
         } catch (RuntimeException e) {
             log.error("推送个人实盘复盘周报失败", e);
             return Result.error(500, "推送实盘周报失败：" + e.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // ETF 底层重仓股穿透、云端自选观察池与巨潮官方公告防雷雷达（ADR-034）
+    // ------------------------------------------------------------------
+
+    @GetMapping("/lookthrough")
+    public Result<LookthroughResponse> lookthrough() {
+        try {
+            boolean demo = isReadOnlyDemo();
+            Long userId = demo ? 0L : SecurityUtils.requireUserId();
+            return Result.ok(lookthroughService.analyze(userId, demo));
+        } catch (RuntimeException e) {
+            log.error("持仓底层重仓股穿透分析失败", e);
+            return Result.error(500, "底层重仓股穿透失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/watchlist")
+    public Result<List<WatchlistItemView>> listWatchlist() {
+        try {
+            boolean demo = isReadOnlyDemo();
+            Long userId = demo ? 0L : SecurityUtils.requireUserId();
+            return Result.ok(watchlistService.listWithLiveQuotes(userId, demo));
+        } catch (RuntimeException e) {
+            log.error("读取云端自选观察池失败", e);
+            return Result.error(500, "读取自选观察池失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/watchlist")
+    public Result<List<WatchlistItemView>> upsertWatchlist(@RequestBody UpsertWatchlistRequest req) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持编辑云端自选观察池");
+        }
+        try {
+            return Result.ok(watchlistService.upsert(SecurityUtils.requireUserId(), req));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("保存云端自选标的失败", e);
+            return Result.error(500, "保存自选失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/watchlist/batch")
+    public Result<List<WatchlistItemView>> batchSyncWatchlist(@RequestBody List<UpsertWatchlistRequest> items) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持批量同步自选观察池");
+        }
+        try {
+            return Result.ok(watchlistService.batchSync(SecurityUtils.requireUserId(), items));
+        } catch (RuntimeException e) {
+            log.error("批量同步云端自选池失败", e);
+            return Result.error(500, "同步自选池失败：" + e.getMessage());
+        }
+    }
+
+    @DeleteMapping("/watchlist/{rawCode}")
+    public Result<List<WatchlistItemView>> deleteWatchlist(@PathVariable("rawCode") String rawCode) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持删除自选标的");
+        }
+        return Result.ok(watchlistService.delete(SecurityUtils.requireUserId(), rawCode));
+    }
+
+    @GetMapping("/announcements")
+    public Result<AnnouncementRadarResponse> announcements(
+            @RequestParam(name = "days", defaultValue = "30") int days,
+            @RequestParam(name = "refresh", defaultValue = "false") boolean refresh) {
+        try {
+            boolean demo = isReadOnlyDemo();
+            Long userId = demo ? 0L : SecurityUtils.requireUserId();
+            return Result.ok(cninfoAnnouncementService.getUserRadar(userId, demo, days, refresh && !demo));
+        } catch (RuntimeException e) {
+            log.error("加载巨潮官方公告防雷雷达失败", e);
+            return Result.error(500, "加载官方公告失败：" + e.getMessage());
         }
     }
 

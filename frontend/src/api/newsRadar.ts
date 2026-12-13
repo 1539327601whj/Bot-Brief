@@ -306,6 +306,7 @@ export interface FeedQueryParams {
   range?: DateRangePreset
   targets?: string[]
   onlyHoldings?: boolean
+  includeWatchlist?: boolean
   polarity?: string
   tier?: string
   source?: string
@@ -314,6 +315,13 @@ export interface FeedQueryParams {
   keyword?: string
   limit?: number
   offset?: number
+}
+
+export interface KeywordWatchView {
+  id: number
+  keyword: string
+  label: string | null
+  recentHitCount: number
 }
 
 export async function fetchNewsRadarCatalog(): Promise<CatalogResponse> {
@@ -327,6 +335,7 @@ export async function fetchNewsRadarFeed(params: FeedQueryParams): Promise<NewsR
   if (params.range) qs.set('range', params.range)
   if (params.targets && params.targets.length > 0) qs.set('targets', params.targets.join(','))
   if (params.onlyHoldings) qs.set('onlyHoldings', 'true')
+  if (params.includeWatchlist) qs.set('includeWatchlist', 'true')
   if (params.polarity && params.polarity !== 'ALL') qs.set('polarity', params.polarity)
   if (params.tier && params.tier !== 'ALL') qs.set('tier', params.tier)
   if (params.source && params.source !== 'ALL') qs.set('source', params.source)
@@ -411,4 +420,19 @@ export async function triggerNewsTrackBackfill(days = 14): Promise<TrackBackfill
 export async function fetchNewsTrackStats(days = 30): Promise<TrackStatsResponse> {
   const resp = await api.get<ApiEnvelope<TrackStatsResponse>>(`/news-radar/track-stats?days=${days}`)
   return unwrap(resp, '加载新闻事后兑现统计失败')
+}
+
+export async function fetchNewsKeywordWatches(): Promise<KeywordWatchView[]> {
+  const resp = await api.get<ApiEnvelope<KeywordWatchView[]>>('/news-radar/keywords')
+  return unwrap(resp, '加载自定义关键词监控失败')
+}
+
+export async function addNewsKeywordWatch(keyword: string, label?: string): Promise<KeywordWatchView[]> {
+  const resp = await api.post<ApiEnvelope<KeywordWatchView[]>>('/news-radar/keywords', { keyword, label })
+  return unwrap(resp, '添加自定义关键词失败')
+}
+
+export async function deleteNewsKeywordWatch(id: number): Promise<KeywordWatchView[]> {
+  const resp = await api.delete<ApiEnvelope<KeywordWatchView[]>>(`/news-radar/keywords/${id}`)
+  return unwrap(resp, '删除自定义关键词失败')
 }

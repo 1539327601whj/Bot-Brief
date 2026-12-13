@@ -233,4 +233,18 @@ public class StrategyBacktestController {
             return Result.error(500, "运行模拟盘信号核算失败：" + e.getMessage());
         }
     }
+
+    @GetMapping("/strategies/{id}/paper-nav")
+    public Result<PaperTradingService.PaperNavCurveView> getPaperNavCurve(
+            @PathVariable("id") Long id,
+            @RequestParam(value = "days", defaultValue = "120") int days) {
+        if (!SecurityUtils.isAdmin()) {
+            return Result.error(403, "仅管理员可查看模拟盘样本外跟踪净值曲线");
+        }
+        try {
+            return Result.ok(paperTradingService.getPaperNavCurve(SecurityUtils.requireUserId(), id, days));
+        } catch (IllegalArgumentException e) {
+            return Result.error(404, e.getMessage());
+        }
+    }
 }

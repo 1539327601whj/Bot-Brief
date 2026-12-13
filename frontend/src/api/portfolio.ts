@@ -25,6 +25,9 @@ export interface AccountSettingsView {
   syncSource: string
   lastSyncAt: string | null
   lastHealthPushDate: string | null
+  quietHoursEnabled?: boolean
+  quietStartHour?: number
+  quietEndHour?: number
 }
 
 export interface UpdateSettingsRequest {
@@ -38,6 +41,9 @@ export interface UpdateSettingsRequest {
   takeProfitWarnPct?: number
   pushEnabled?: boolean
   pushChannelIds?: number[]
+  quietHoursEnabled?: boolean
+  quietStartHour?: number
+  quietEndHour?: number
 }
 
 export interface HoldingDiagnosisView {
@@ -714,4 +720,118 @@ export async function fetchPortfolioWeeklyReview(ai = false): Promise<WeeklyRevi
 export async function pushPortfolioWeeklyReview(): Promise<PushReportResponse> {
   const res = await api.post<ApiEnvelope<PushReportResponse>>('/portfolio/weekly-review/push', {}, { timeout: 45_000 })
   return unwrap(res.data, '推送实盘复盘周报失败')
+}
+
+// =====================================================================
+// ADR-034: 底层重仓股穿透、云端自选观察池与巨潮官方公告防雷雷达
+// =====================================================================
+
+export interface SourceContributionView {
+  holdingCode: string
+  holdingName: string
+  weightInHoldingPct: number
+  effectiveValueYuan: number
+  effectivePortfolioPct: number
+}
+
+export interface UnderlyingStockExposureView {
+  stockCode: string
+  stockName: string
+  effectiveValueYuan: number
+  portfolioWeightPct: number
+  sourceCount: number
+  overlapped: boolean
+  contributions: SourceContributionView[]
+}
+
+export interface LookthroughResponse {
+  totalAssets: number
+  totalHoldingsCount: number
+  penetratedHoldingsCount: number
+  penetratedAssetsPct: number
+  overlapStockCount: number
+  topUnderlyings: UnderlyingStockExposureView[]
+  unpenetratedHoldings: string[]
+  summaryNote: string
+}
+
+export interface WatchlistItemView {
+  id: number
+  rawCode: string
+  assetType: 'ETF' | 'STOCK'
+  name: string
+  note: string | null
+  targetBuyPrice: number | null
+  livePrice: number | null
+  pctChange: number | null
+  premiumRatePct: number | null
+  distanceToTargetPct: number | null
+  reachedTarget: boolean
+  updatedAt: string | null
+}
+
+export interface UpsertWatchlistRequest {
+  rawCode: string
+  assetType?: 'ETF' | 'STOCK'
+  name?: string
+  note?: string
+  targetBuyPrice?: number | null
+  createPriceAlert?: boolean
+}
+
+export interface AnnouncementItemView {
+  announcementId: string
+  secCode: string
+  secName: string
+  title: string
+  category: string
+  importance: string
+  polarity: 'BULLISH' | 'BEARISH' | 'NEUTRAL'
+  polarityLabel: string
+  publishTime: string
+  publishDate: string
+  pdfUrl: string | null
+  relationTag: string
+}
+
+export interface AnnouncementRadarResponse {
+  trackedStockCount: number
+  totalCount: number
+  riskAlertCount: number
+  bullishCount: number
+  items: AnnouncementItemView[]
+  note: string
+}
+
+export async function fetchPortfolioLookthrough(): Promise<LookthroughResponse> {
+  const res = await api.get<ApiEnvelope<LookthroughResponse>>('/portfolio/lookthrough')
+  return unwrap(res.data, '加载持仓底层重仓股穿透失败')
+}
+
+export async function fetchPortfolioWatchlist(): Promise<WatchlistItemView[]> {
+  const res = await api.get<ApiEnvelope<WatchlistItemView[]>>('/portfolio/watchlist')
+  return unwrap(res.data, '加载云端自选观察池失败')
+}
+
+export async function upsertPortfolioWatchlist(req: UpsertWatchlistRequest): Promise<WatchlistItemView[]> {
+  const res = await api.post<ApiEnvelope<WatchlistItemView[]>>('/portfolio/watchlist', req)
+  return unwrap(res.data, '保存云端自选标的失败')
+}
+
+export async function batchSyncPortfolioWatchlist(items: UpsertWatchlistRequest[]): Promise<WatchlistItemView[]> {
+  const res = await api.post<ApiEnvelope<WatchlistItemView[]>>('/portfolio/watchlist/batch', items)
+  return unwrap(res.data, '批量同步自选观察池失败')
+}
+
+export async function deletePortfolioWatchlist(rawCode: string): Promise<WatchlistItemView[]> {
+  const res = await api.delete<ApiEnvelope<WatchlistItemView[]>>(`/portfolio/watchlist/${encodeURIComponent(rawCode)}`)
+  return unwrap(res.data, '删除云端自选标的失败')
+}
+
+export async function fetchPortfolioAnnouncements(days = 30, refresh = false): Promise<AnnouncementRadarResponse> {
+  const res = await api.get<ApiEnvelope<AnnouncementRadarResponse>>('/portfolio/announcements', {
+    params: { days, refresh },
+    timeout: 45_000,
+  })
+  return unwrap(res.data, '加载巨潮官方公告失败')
 }

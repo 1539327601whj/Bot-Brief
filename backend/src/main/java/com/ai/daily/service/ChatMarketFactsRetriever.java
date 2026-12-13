@@ -4,6 +4,9 @@ import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
 import com.ai.daily.newsradar.NewsRadarRepository;
 import com.ai.daily.newsradar.NewsRadarRuleEngine;
+import com.ai.daily.portfolio.PortfolioBriefingRepository;
+import com.ai.daily.portfolio.PortfolioDTO;
+import com.ai.daily.portfolio.PortfolioRepository;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
 import com.ai.daily.screener.IndexFundPool;
 import com.ai.daily.screener.PricePosition;
@@ -92,6 +95,10 @@ public class ChatMarketFactsRetriever {
     private final WarehouseRepository warehouseRepository;
     @Nullable
     private final NewsRadarRepository newsRadarRepository;
+    @Nullable
+    private final PortfolioRepository portfolioRepository;
+    @Nullable
+    private final PortfolioBriefingRepository briefingRepository;
 
     @Autowired
     public ChatMarketFactsRetriever(
@@ -99,12 +106,26 @@ public class ChatMarketFactsRetriever {
             @Nullable MarketValuationHistoryService valuationHistoryService,
             @Nullable EtfPriceHistoryService etfPriceHistoryService,
             @Nullable WarehouseRepository warehouseRepository,
-            @Nullable NewsRadarRepository newsRadarRepository) {
+            @Nullable NewsRadarRepository newsRadarRepository,
+            @Nullable PortfolioRepository portfolioRepository,
+            @Nullable PortfolioBriefingRepository briefingRepository) {
         this.indexFundPool = indexFundPool;
         this.valuationHistoryService = valuationHistoryService;
         this.etfPriceHistoryService = etfPriceHistoryService;
         this.warehouseRepository = warehouseRepository;
         this.newsRadarRepository = newsRadarRepository;
+        this.portfolioRepository = portfolioRepository;
+        this.briefingRepository = briefingRepository;
+    }
+
+    public ChatMarketFactsRetriever(
+            @Nullable IndexFundPool indexFundPool,
+            @Nullable MarketValuationHistoryService valuationHistoryService,
+            @Nullable EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable WarehouseRepository warehouseRepository,
+            @Nullable NewsRadarRepository newsRadarRepository) {
+        this(indexFundPool, valuationHistoryService, etfPriceHistoryService, warehouseRepository,
+                newsRadarRepository, null, null);
     }
 
     public ChatMarketFactsRetriever(
@@ -112,7 +133,8 @@ public class ChatMarketFactsRetriever {
             @Nullable MarketValuationHistoryService valuationHistoryService,
             @Nullable EtfPriceHistoryService etfPriceHistoryService,
             @Nullable WarehouseRepository warehouseRepository) {
-        this(indexFundPool, valuationHistoryService, etfPriceHistoryService, warehouseRepository, null);
+        this(indexFundPool, valuationHistoryService, etfPriceHistoryService, warehouseRepository,
+                null, null, null);
     }
 
     public record FactPassage(
@@ -125,32 +147,162 @@ public class ChatMarketFactsRetriever {
     }
 
     public List<FactPassage> retrieve(String query) {
+        return retrieve(query, null);
+    }
+
+    /** 面向指定登录用户检索本地数仓 + 实盘持仓上下文事实（100% 零外呼，ADR-034）。 */
+    public List<FactPassage> retrieve(String query, @Nullable Long userId) {
         if (query == null || query.isBlank()) {
             return List.of();
         }
         try {
             LocalDate today = LocalDate.now(SHANGHAI);
+            List<FactPassage> out = new ArrayList<>();
+
+            // 0. 若登录用户提问涉及个人持仓/仓位/盈亏/对我影响，优先零外呼注入其云端实盘持仓快照
+            if (userId != null && portfolioRepository != null && isPortfolioRelatedQuery(query)) {
+                FactPassage portfolioPassage = buildUserPortfolioPassage(userId, today);
+                if (portfolioPassage != null) {
+                    out.add(portfolioPassage);
+                }
+            }
+
             List<Target> targets = detectTargets(query);
             if (targets.isEmpty()) {
                 FactPassage generalNews = buildGeneralNewsRadarPassage(query, today);
-                return generalNews == null ? List.of() : List.of(generalNews);
+                if (generalNews != null) {
+                    out.add(generalNews);
+                }
+                return out;
             }
-            List<FactPassage> out = new ArrayList<>();
             for (Target target : targets) {
+                if (out.size() >= MAX_TARGETS) {
+                    break;
+                }
                 FactPassage passage = target.isEtfOrIndex()
                         ? buildEtfOrIndexPassage(target, today)
                         : buildStockPassage(target, today);
                 if (passage != null) {
                     out.add(passage);
                 }
-                if (out.size() >= MAX_TARGETS) {
-                    break;
-                }
             }
             return out;
         } catch (Exception e) {
             log.debug("AI 对话提取本地数仓事实跳过：{}", e.getMessage());
             return List.of();
+        }
+    }
+
+    public static boolean isPortfolioRelatedQuery(String query) {
+        if (query == null || query.isBlank()) return false;
+        String q = query.toLowerCase(Locale.ROOT);
+        for (String kw : List.of(
+                "持仓", "仓位", "我的组合", "我的账户", "我买的", "我持有", "我手里", "我拿着",
+                "对我", "浮亏", "浮盈", "加仓", "减仓", "调仓", "补仓", "分散", "超配",
+                "重叠", "重仓", "早报", "午间研判", "盘后复盘", "我的etf", "我的股票", "体检")) {
+            if (q.contains(kw)) return true;
+        }
+        return false;
+    }
+
+    private FactPassage buildUserPortfolioPassage(Long userId, LocalDate today) {
+        if (portfolioRepository == null) return null;
+        try {
+            List<PortfolioRepository.HoldingRow> holdings = portfolioRepository.listHoldings(userId);
+            if (holdings == null || holdings.isEmpty()) return null;
+            PortfolioRepository.AccountRow acc = portfolioRepository.findAccount(userId).orElse(null);
+
+            BigDecimal totalCost = BigDecimal.ZERO;
+            Map<String, BigDecimal> groupCost = new LinkedHashMap<>();
+            for (PortfolioRepository.HoldingRow h : holdings) {
+                if (h.shares() <= 0) continue;
+                BigDecimal c = h.totalCost() == null ? BigDecimal.ZERO : h.totalCost();
+                totalCost = totalCost.add(c);
+                groupCost.merge(PortfolioDTO.labelOfGroup(h.assetGroup()), c, BigDecimal::add);
+            }
+            BigDecimal cash = (acc != null && acc.cashBalance() != null) ? acc.cashBalance() : BigDecimal.ZERO;
+            BigDecimal totalCapital = totalCost.add(cash);
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("【当前用户的云端实盘持仓快照（来自 /portfolio，仅本用户私有可见）】\n");
+            if (acc != null && acc.brokerName() != null) {
+                sb.append("账户备注：").append(acc.brokerName());
+                if (acc.lastSyncAt() != null) sb.append("（最近同步 ").append(acc.lastSyncAt().toString().replace('T', ' ')).append("）");
+                sb.append("\n");
+            }
+            sb.append("持仓标的数量：").append(holdings.size()).append(" 只")
+                    .append("｜总投入成本：").append(fmt(totalCost, 2)).append(" 元")
+                    .append("｜可用现金：").append(fmt(cash, 2)).append(" 元\n");
+
+            if (!groupCost.isEmpty() && totalCapital.signum() > 0) {
+                sb.append("赛道成本占比：");
+                int gi = 0;
+                for (Map.Entry<String, BigDecimal> e : groupCost.entrySet()) {
+                    if (gi++ > 0) sb.append("；");
+                    BigDecimal pct = e.getValue().multiply(BigDecimal.valueOf(100))
+                            .divide(totalCapital, 1, RoundingMode.HALF_UP);
+                    sb.append(e.getKey()).append(" ").append(pct).append("%");
+                }
+                sb.append("\n");
+            }
+
+            sb.append("持仓明细（按成本由高到低）：\n");
+            Map<String, String> holdingCodeName = new LinkedHashMap<>();
+            int shown = 0;
+            for (PortfolioRepository.HoldingRow h : holdings) {
+                if (h.shares() <= 0) continue;
+                holdingCodeName.put(h.rawCode(), h.name());
+                if (shown < 12) {
+                    BigDecimal w = totalCapital.signum() > 0 && h.totalCost() != null
+                            ? h.totalCost().multiply(BigDecimal.valueOf(100)).divide(totalCapital, 1, RoundingMode.HALF_UP)
+                            : BigDecimal.ZERO;
+                    sb.append("  - ").append(h.name()).append("（").append(h.rawCode()).append(" · ")
+                            .append(PortfolioDTO.labelOfGroup(h.assetGroup())).append("）：")
+                            .append(h.shares()).append(" 份，成本价 ").append(fmt(h.avgCost(), 4))
+                            .append(" 元，成本 ").append(fmt(h.totalCost(), 0)).append(" 元（约占 ").append(w).append("%）\n");
+                    shown++;
+                }
+            }
+
+            if (briefingRepository != null) {
+                try {
+                    briefingRepository.findLatest(userId).ifPresent(br -> sb
+                            .append("最近一次持仓时段研判（").append(br.tradeDate()).append(" · ")
+                            .append(br.sessionType()).append("）：")
+                            .append(br.marketSummary() == null ? "已归档" : br.marketSummary()).append("\n"));
+                } catch (Exception ignored) {}
+            }
+
+            if (newsRadarRepository != null && !holdingCodeName.isEmpty()) {
+                try {
+                    List<NewsRadarRepository.StoredNewsRow> recent =
+                            newsRadarRepository.queryPublishedSince(today.minusDays(2).atStartOfDay(), 40);
+                    List<String> matchedLines = new ArrayList<>();
+                    for (NewsRadarRepository.StoredNewsRow r : recent) {
+                        var v = NewsRadarRuleEngine.toView(r.id(), r.news(), today.atTime(23, 59), holdingCodeName);
+                        if (v.hitsUserHolding() && NewsRadarRuleEngine.isHighValue(v)) {
+                            matchedLines.add("  - [" + v.publishDate() + " · " + v.polarityLabel() + " · 命中："
+                                    + String.join("、", v.matchedHoldingNames()) + "] " + v.title());
+                            if (matchedLines.size() >= 5) break;
+                        }
+                    }
+                    if (!matchedLines.isEmpty()) {
+                        sb.append("近 48 小时命中您实盘持仓的高价值资讯：\n");
+                        for (String line : matchedLines) sb.append(line).append("\n");
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            sb.append("合规提示：请基于以上客观持仓数据提供风险分析、分散度与多空影响拆解，严禁出现确定性收益承诺或直接交易指令。");
+            return new FactPassage(
+                    "PORTFOLIO",
+                    "我的实盘持仓与风控快照",
+                    today.toString(),
+                    today + " · 私有实盘持仓 · 云端同步快照",
+                    sb.toString());
+        } catch (Exception e) {
+            log.debug("AI 对话注入个人持仓快照跳过：{}", e.getMessage());
+            return null;
         }
     }
 

@@ -1,5 +1,7 @@
 package com.ai.daily.newsradar;
 
+import com.ai.daily.entity.PushChannel;
+import com.ai.daily.entity.Report;
 import com.ai.daily.newsradar.MacroCalendarRepository.StoredCalendarRow;
 import com.ai.daily.newsradar.MacroCalendarRuleEngine.EvaluatedOutcome;
 import com.ai.daily.newsradar.MacroCalendarRuleEngine.EvidenceNews;
@@ -11,8 +13,15 @@ import com.ai.daily.newsradar.NewsRadarDTO.OccurredCalendarResponse;
 import com.ai.daily.newsradar.NewsRadarDTO.TargetHeatItem;
 import com.ai.daily.newsradar.NewsRadarRepository.StoredNewsRow;
 import com.ai.daily.newsradar.NewsRadarRuleEngine.TargetSpec;
+import com.ai.daily.portfolio.PortfolioDTO;
+import com.ai.daily.portfolio.PortfolioRepository;
+import com.ai.daily.portfolio.PortfolioRules;
 import com.ai.daily.service.AiClientService;
 import com.ai.daily.service.AiClientService.AiMessage;
+import com.ai.daily.service.PushChannelService;
+import com.ai.daily.service.PushLogService;
+import com.ai.daily.service.push.PushDispatcher;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -63,6 +72,14 @@ public class MacroCalendarMonitorService {
     private final NewsRadarRepository newsRadarRepository;
     @Nullable
     private final AiClientService aiClientService;
+    @Nullable
+    private final PortfolioRepository portfolioRepository;
+    @Nullable
+    private final PushChannelService pushChannelService;
+    @Nullable
+    private final PushDispatcher pushDispatcher;
+    @Nullable
+    private final PushLogService pushLogService;
     private final Clock clock;
     private final boolean schedulerEnabled;
     private final int aiDailyLimit;
@@ -79,10 +96,15 @@ public class MacroCalendarMonitorService {
             MacroCalendarRepository calendarRepository,
             NewsRadarRepository newsRadarRepository,
             @Nullable AiClientService aiClientService,
+            @Nullable PortfolioRepository portfolioRepository,
+            @Nullable PushChannelService pushChannelService,
+            @Nullable PushDispatcher pushDispatcher,
+            @Nullable PushLogService pushLogService,
             @Value("${news.radar.scheduler-enabled:true}") boolean schedulerEnabled,
             @Value("${news.radar.calendar-ai-daily-limit:30}") int aiDailyLimit,
             @Value("${news.radar.ai-timeout-ms:25000}") int aiTimeoutMs) {
         this(calendarService, calendarRepository, newsRadarRepository, aiClientService,
+                portfolioRepository, pushChannelService, pushDispatcher, pushLogService,
                 Clock.system(SHANGHAI), schedulerEnabled, aiDailyLimit, aiTimeoutMs);
     }
 
@@ -95,10 +117,32 @@ public class MacroCalendarMonitorService {
             boolean schedulerEnabled,
             int aiDailyLimit,
             int aiTimeoutMs) {
+        this(calendarService, calendarRepository, newsRadarRepository, aiClientService,
+                null, null, null, null,
+                clock, schedulerEnabled, aiDailyLimit, aiTimeoutMs);
+    }
+
+    MacroCalendarMonitorService(
+            MacroCalendarService calendarService,
+            MacroCalendarRepository calendarRepository,
+            NewsRadarRepository newsRadarRepository,
+            @Nullable AiClientService aiClientService,
+            @Nullable PortfolioRepository portfolioRepository,
+            @Nullable PushChannelService pushChannelService,
+            @Nullable PushDispatcher pushDispatcher,
+            @Nullable PushLogService pushLogService,
+            Clock clock,
+            boolean schedulerEnabled,
+            int aiDailyLimit,
+            int aiTimeoutMs) {
         this.calendarService = calendarService;
         this.calendarRepository = calendarRepository;
         this.newsRadarRepository = newsRadarRepository;
         this.aiClientService = aiClientService;
+        this.portfolioRepository = portfolioRepository;
+        this.pushChannelService = pushChannelService;
+        this.pushDispatcher = pushDispatcher;
+        this.pushLogService = pushLogService;
         this.clock = clock;
         this.schedulerEnabled = schedulerEnabled;
         this.aiDailyLimit = Math.max(5, aiDailyLimit);
@@ -330,6 +374,7 @@ public class MacroCalendarMonitorService {
             int newlySettled = 0;
             int pendingAfter = 0;
             int articleSearches = 0;
+            List<String> settledEventKeys = new ArrayList<>();
 
             for (StoredCalendarRow row : pendingRows) {
                 List<EvidenceNews> evidence = new ArrayList<>(MacroCalendarRuleEngine.matchLocalNews(row, localNewsPool));
@@ -366,6 +411,7 @@ public class MacroCalendarMonitorService {
                         becameSettled ? now : null);
                 if (becameSettled) {
                     newlySettled++;
+                    settledEventKeys.add(row.eventKey());
                 } else {
                     pendingAfter++;
                 }
@@ -375,6 +421,11 @@ public class MacroCalendarMonitorService {
             int aiRefined = 0;
             if (allowAiRefine && aiClientService != null && remainingAiQuota() > 0) {
                 aiRefined = refineSettledBatchWithAi(since, now, forceCalendarRefresh ? 6 : 4);
+            }
+
+            // 4. 新落地的高星重磅事件若命中开启推送用户的实盘持仓，自动推送落地速报（遵守免打扰与 CAS 防重）
+            if (!settledEventKeys.isEmpty()) {
+                dispatchSettledHoldingAlerts(settledEventKeys, now);
             }
 
             lastMonitorTime = now;
@@ -402,7 +453,136 @@ public class MacroCalendarMonitorService {
             quotaDay = today;
             aiUsedToday.set(0);
         }
-        return Math.max(0, aiDailyLimit - aiUsedToday.get());
+        int dbUsed = 0;
+        try {
+            dbUsed = calendarRepository.countAiAnalyzedOnDate(today);
+        } catch (Exception ignored) {}
+        return Math.max(0, aiDailyLimit - Math.max(aiUsedToday.get(), dbUsed));
+    }
+
+    /** 对新落地的高星重大事件（>=3星且有实质方向），若命中用户实盘持仓则自动直推速报（ADR-034）。 */
+    int dispatchSettledHoldingAlerts(List<String> settledEventKeys, LocalDateTime now) {
+        if (settledEventKeys == null || settledEventKeys.isEmpty()
+                || portfolioRepository == null || pushChannelService == null || pushDispatcher == null) {
+            return 0;
+        }
+        try {
+            List<StoredCalendarRow> worthy = new ArrayList<>();
+            for (String key : settledEventKeys) {
+                calendarRepository.findByEventKey(key).ifPresent(row -> {
+                    boolean hasDirectionalEtf = row.etfImpacts() != null && row.etfImpacts().stream()
+                            .anyMatch(it -> NewsRadarDTO.POLARITY_BULLISH.equals(it.direction())
+                                    || NewsRadarDTO.POLARITY_BEARISH.equals(it.direction()));
+                    boolean directionalStock = !NewsRadarDTO.POLARITY_NEUTRAL.equals(row.stockPolarity());
+                    if (MacroCalendarRepository.STATUS_SETTLED.equals(row.monitorStatus())
+                            && row.importance() >= 3
+                            && (directionalStock || hasDirectionalEtf)) {
+                        worthy.add(row);
+                    }
+                });
+            }
+            if (worthy.isEmpty()) return 0;
+
+            List<PortfolioRepository.AccountRow> accounts = portfolioRepository.findPushEnabledAccounts();
+            if (accounts.isEmpty()) return 0;
+
+            int sentTotal = 0;
+            for (PortfolioRepository.AccountRow acc : accounts) {
+                if (PortfolioRules.isWithinQuietHours(now, acc.quietHoursEnabled(), acc.quietStartHour(), acc.quietEndHour())) {
+                    continue;
+                }
+                Long userId = acc.userId();
+                List<PortfolioRepository.HoldingRow> holdings = portfolioRepository.listHoldings(userId);
+                if (holdings.isEmpty()) continue;
+                Map<String, String> holdingMap = new LinkedHashMap<>();
+                for (PortfolioRepository.HoldingRow h : holdings) {
+                    holdingMap.put(h.rawCode(), h.name());
+                }
+                List<PushChannel> channels = resolvePushChannels(userId, acc.pushChannelIdsJson());
+                if (channels.isEmpty()) continue;
+
+                for (StoredCalendarRow row : worthy) {
+                    OccurredCalendarEvent view = MacroCalendarRuleEngine.toOccurredView(row, now, holdingMap);
+                    if (!view.hitsUserHolding()) continue;
+
+                    String title = "📌【重大事件落地 · " + view.stockPolarityLabel() + "】" + view.title();
+                    String md = buildSettledPushMarkdown(view);
+                    Report virtualReport = new Report();
+                    virtualReport.setId(0L);
+                    virtualReport.setEdition("macro_calendar_settled");
+                    virtualReport.setReportDate(now.toLocalDate());
+                    virtualReport.setDisplayTime(now.toLocalTime().withSecond(0).withNano(0));
+                    virtualReport.setTitle(title);
+                    virtualReport.setSummary(view.resultSummary());
+                    virtualReport.setContent(md);
+                    virtualReport.setCreatedAt(now);
+
+                    String keyShort = row.eventKey().length() > 36 ? row.eventKey().substring(0, 36) : row.eventKey();
+                    for (PushChannel ch : channels) {
+                        Long logId = null;
+                        if (pushLogService != null) {
+                            String dispatchKey = "cal-settled:" + keyShort + ":" + userId + ":" + ch.getId();
+                            logId = pushLogService.claimScheduled(
+                                    userId, null, ch.getId(), ch.getChannelType(), dispatchKey);
+                            if (logId == null) continue;
+                        }
+                        try {
+                            pushDispatcher.sendOne(ch, virtualReport);
+                            if (pushLogService != null && logId != null) pushLogService.markSuccess(logId);
+                            sentTotal++;
+                        } catch (Exception e) {
+                            if (pushLogService != null && logId != null) pushLogService.markFailed(logId, e.getMessage());
+                        }
+                    }
+                }
+            }
+            return sentTotal;
+        } catch (Exception e) {
+            log.debug("重大事件落地持仓推送跳过：{}", e.getMessage());
+            return 0;
+        }
+    }
+
+    private List<PushChannel> resolvePushChannels(Long userId, String channelIdsJson) {
+        List<PushChannel> enabledList = pushChannelService.listEnabledByUser(userId);
+        if (enabledList == null || enabledList.isEmpty()) return List.of();
+        if (channelIdsJson == null || channelIdsJson.isBlank()) return enabledList;
+        try {
+            List<Long> ids = MAPPER.readValue(channelIdsJson, new TypeReference<>() {});
+            if (ids == null || ids.isEmpty()) return enabledList;
+            List<PushChannel> matched = enabledList.stream().filter(c -> ids.contains(c.getId())).toList();
+            return matched.isEmpty() ? enabledList : matched;
+        } catch (Exception e) {
+            return enabledList;
+        }
+    }
+
+    private static String buildSettledPushMarkdown(OccurredCalendarEvent ev) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("### ").append(ev.title()).append("\n\n");
+        sb.append("- **发生时间**：").append(ev.eventTime()).append("（").append(ev.country()).append("）\n");
+        if (ev.actual() != null && !ev.actual().isBlank()) {
+            sb.append("- **官方公布值**：实际 **").append(ev.actual()).append(ev.unit() == null ? "" : ev.unit()).append("**");
+            if (ev.forecast() != null && !ev.forecast().isBlank()) sb.append("｜预期 ").append(ev.forecast()).append(ev.unit() == null ? "" : ev.unit());
+            if (ev.previous() != null && !ev.previous().isBlank()) sb.append("｜前值 ").append(ev.previous()).append(ev.unit() == null ? "" : ev.unit());
+            if (ev.surpriseLabel() != null && !ev.surpriseLabel().isBlank()) sb.append("（").append(ev.surpriseLabel()).append("）");
+            sb.append("\n");
+        }
+        sb.append("- **落地结果**：").append(ev.resultSummary()).append("\n");
+        sb.append("- **股市整体定性**：**").append(ev.stockPolarityLabel()).append("** — ").append(ev.stockImpactReason()).append("\n");
+        sb.append("- **命中您实盘持仓**：").append(String.join("、", ev.matchedHoldingNames())).append("\n");
+        if (ev.bullishEtfs() != null && !ev.bullishEtfs().isEmpty()) {
+            sb.append("- **▲ 偏利好 ETF**：");
+            for (ImpactTarget it : ev.bullishEtfs()) sb.append(it.name()).append("（").append(it.code()).append("）；");
+            sb.append("\n");
+        }
+        if (ev.bearishEtfs() != null && !ev.bearishEtfs().isEmpty()) {
+            sb.append("- **▼ 偏利空 ETF**：");
+            for (ImpactTarget it : ev.bearishEtfs()) sb.append(it.name()).append("（").append(it.code()).append("）；");
+            sb.append("\n");
+        }
+        sb.append("\n> ").append(PortfolioDTO.DISCLAIMER);
+        return sb.toString();
     }
 
     private int refineSettledBatchWithAi(LocalDateTime since, LocalDateTime now, int maxBatch) {

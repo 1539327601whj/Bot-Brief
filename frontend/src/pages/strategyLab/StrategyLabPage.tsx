@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import {
   deleteSavedStrategyApi,
   fetchBacktestBootstrap,
+  fetchPaperNavCurveApi,
   fetchPortfolioEtfs,
   generateStrategyWithAi,
   getBacktestRun,
@@ -20,12 +21,15 @@ import {
   type BacktestRunSummary,
   type EtfSearchCandidate,
   type FeeConfig,
+  type PaperNavCurveView,
   type PaperTradingStateView,
   type RecommendedEtfOption,
   type SavedStrategySummary,
   type StrategyTemplateItem,
   type ValidateStrategyResult,
 } from '../../api/strategyBacktest'
+import EChart, { type ChartColors } from '../../components/EChart'
+import { useTheme } from '../../context/ThemeContext'
 import { EquityDrawdownChart, SymbolTradeChart, YearlyReturnChart } from './BacktestCharts'
 import './StrategyLab.css'
 
@@ -77,6 +81,7 @@ const AI_IDEA_PRESETS = [
 ]
 
 export default function StrategyLabPage() {
+  const { theme } = useTheme()
   const [loadingInit, setLoadingInit] = useState(true)
   const [templates, setTemplates] = useState<StrategyTemplateItem[]>([])
   const [aiPromptSpec, setAiPromptSpec] = useState('')
@@ -133,6 +138,9 @@ export default function StrategyLabPage() {
   // 二期模拟盘跟踪交互状态
   const [paperBusyId, setPaperBusyId] = useState<number | null>(null)
   const [paperResultOverride, setPaperResultOverride] = useState<Record<number, PaperTradingStateView>>({})
+  const [openNavId, setOpenNavId] = useState<number | null>(null)
+  const [paperNavById, setPaperNavById] = useState<Record<number, PaperNavCurveView>>({})
+  const [paperNavLoadingId, setPaperNavLoadingId] = useState<number | null>(null)
 
   // 报告区 Tab 状态
   const [chartTab, setChartTab] = useState<'equity' | 'trades_on_price' | 'yearly'>('equity')
@@ -685,6 +693,25 @@ export default function StrategyLabPage() {
     }
   }
 
+  const handleTogglePaperNav = async (strategyId: number) => {
+    if (openNavId === strategyId) {
+      setOpenNavId(null)
+      return
+    }
+    setOpenNavId(strategyId)
+    setPaperNavLoadingId(strategyId)
+    try {
+      const res = await fetchPaperNavCurveApi(strategyId, 120)
+      if (res.code === 200 && res.data) {
+        setPaperNavById(prev => ({ ...prev, [strategyId]: res.data! }))
+      }
+    } catch {
+      // 容错不打断页面
+    } finally {
+      setPaperNavLoadingId(null)
+    }
+  }
+
   const handleTogglePaperTrading = async (id: number, nextEnabled: boolean, name: string) => {
     setPaperBusyId(id)
     try {
@@ -1165,7 +1192,102 @@ export default function StrategyLabPage() {
                     >
                       核算并推送
                     </button>
+                    <button
+                      type="button"
+                      className={`sl-mini-pill ${openNavId === s.id ? 'is-active' : ''}`}
+                      onClick={() => void handleTogglePaperNav(s.id)}
+                      title="查看该策略开启模拟盘以来每日样本外实盘跟踪净值曲线与超额收益"
+                    >
+                      {openNavId === s.id ? '收起样本外净值' : '样本外净值曲线'}
+                    </button>
                   </div>
+
+                  {openNavId === s.id && (
+                    <div className="sl-paper-nav-panel">
+                      {paperNavLoadingId === s.id ? (
+                        <div className="sl-field-hint">正在加载样本外每日跟踪净值账本…</div>
+                      ) : paperNavById[s.id] && paperNavById[s.id].trackedDays > 0 ? (
+                        <>
+                          <div className="sl-paper-nav-head tabular-nums">
+                            <span>已跟踪 {paperNavById[s.id].trackedDays} 个交易日</span>
+                            <span>
+                              策略累计{' '}
+                              <b className={paperNavById[s.id].latestReturnPct >= 0 ? 'sl-up' : 'sl-down'}>
+                                {paperNavById[s.id].latestReturnPct >= 0 ? '+' : ''}
+                                {paperNavById[s.id].latestReturnPct.toFixed(2)}%
+                              </b>
+                            </span>
+                            <span>
+                              基准({paperNavById[s.id].benchmarkCode}){' '}
+                              {paperNavById[s.id].latestBenchmarkReturnPct >= 0 ? '+' : ''}
+                              {paperNavById[s.id].latestBenchmarkReturnPct.toFixed(2)}%
+                            </span>
+                            <span>
+                              样本外超额{' '}
+                              <b className={paperNavById[s.id].latestExcessReturnPct >= 0 ? 'sl-up' : 'sl-down'}>
+                                {paperNavById[s.id].latestExcessReturnPct >= 0 ? '+' : ''}
+                                {paperNavById[s.id].latestExcessReturnPct.toFixed(2)}%
+                              </b>
+                            </span>
+                          </div>
+                          {paperNavById[s.id].points.length >= 2 ? (
+                            <EChart
+                              height={180}
+                              theme={theme}
+                              buildOption={(colors: ChartColors) => {
+                                const pts = paperNavById[s.id].points
+                                return {
+                                  tooltip: { trigger: 'axis' as const },
+                                  legend: {
+                                    data: ['样本外模拟盘(%)', `基准 ${paperNavById[s.id].benchmarkCode}(%)`],
+                                    bottom: 0,
+                                    textStyle: { color: colors.muted, fontSize: 11 },
+                                  },
+                                  grid: { left: 42, right: 16, top: 14, bottom: 30 },
+                                  xAxis: {
+                                    type: 'category' as const,
+                                    data: pts.map(p => p.tradeDate.slice(5)),
+                                    axisLabel: { color: colors.muted, fontSize: 10 },
+                                  },
+                                  yAxis: {
+                                    type: 'value' as const,
+                                    axisLabel: { formatter: '{value}%', color: colors.muted, fontSize: 10 },
+                                    splitLine: { lineStyle: { color: colors.border, opacity: 0.4 } },
+                                  },
+                                  series: [
+                                    {
+                                      name: '样本外模拟盘(%)',
+                                      type: 'line' as const,
+                                      smooth: true,
+                                      data: pts.map(p => p.cumReturnPct),
+                                      lineStyle: { width: 2.2, color: colors.up },
+                                      itemStyle: { color: colors.up },
+                                    },
+                                    {
+                                      name: `基准 ${paperNavById[s.id].benchmarkCode}(%)`,
+                                      type: 'line' as const,
+                                      smooth: true,
+                                      data: pts.map(p => p.benchmarkReturnPct),
+                                      lineStyle: { width: 1.6, type: 'dashed' as const, color: colors.muted },
+                                      itemStyle: { color: colors.muted },
+                                    },
+                                  ],
+                                }
+                              }}
+                            />
+                          ) : (
+                            <div className="sl-field-hint">
+                              已记录第 1 天基准快照（{paperNavById[s.id].points[0].tradeDate}），累计 2 个交易日后自动绘制样本外净值折线图。
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="sl-field-hint">
+                          暂无样本外跟踪记录，点击「立即算今日信号」或等待交易日 15:25 自动收盘核算后开始累计样本外净值。
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )
             })}

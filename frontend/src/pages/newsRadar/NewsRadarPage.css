@@ -2385,3 +2385,94 @@
   background: rgba(var(--teal-rgb), 0.16);
   color: var(--teal);
 }
+
+/* ADR-034: 自定义主题关键词雷达条 */
+.nr-kw-watch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.nr-kw-watch-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+}
+
+.nr-kw-watch-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(var(--surface-2-rgb), 0.72);
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.nr-kw-watch-chip.active {
+  border-color: rgba(var(--teal-rgb), 0.65);
+  background: rgba(var(--teal-rgb), 0.14);
+  color: var(--teal);
+}
+
+.nr-kw-watch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 3px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.nr-kw-watch-btn em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(var(--surface-1-rgb), 0.85);
+}
+
+.nr-kw-watch-del {
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-subtle);
+  padding: 3px 7px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.nr-kw-watch-del:hover {
+  color: var(--up-red);
+}
+
+.nr-kw-watch-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nr-kw-watch-input {
+  width: 205px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: rgba(var(--input-bg-rgb), 0.85);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.nr-kw-watch-input:focus {
+  border-color: rgba(var(--teal-rgb), 0.65);
+}

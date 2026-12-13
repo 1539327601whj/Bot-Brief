@@ -118,12 +118,16 @@ public class ChatServiceImpl implements ChatService {
         List<String> topics = ReportPersonalizationService.matchingTopics(question);
         List<Passage> passages = new ArrayList<>();
 
-        if (marketFactsRetriever != null && intent != ChatReportRanker.Intent.TECH && SecurityUtils.canReadPublicDigest()) {
-            for (ChatMarketFactsRetriever.FactPassage fact : marketFactsRetriever.retrieve(question)) {
+        boolean portfolioAsked = ChatMarketFactsRetriever.isPortfolioRelatedQuery(question);
+        if (marketFactsRetriever != null
+                && (intent != ChatReportRanker.Intent.TECH || portfolioAsked)
+                && SecurityUtils.canReadPublicDigest()) {
+            Long privateUserId = (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) ? null : userId;
+            for (ChatMarketFactsRetriever.FactPassage fact : marketFactsRetriever.retrieve(question, privateUserId)) {
                 passages.add(new Passage(
                         null,
                         fact.title(),
-                        "code_lookup",
+                        "PORTFOLIO".equals(fact.lookupCode()) ? "portfolio" : "code_lookup",
                         fact.asOf(),
                         fact.heading(),
                         fact.body(),
