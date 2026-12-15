@@ -56,6 +56,8 @@ final class MarketProviders {
             case "news.10jqka.com.cn" -> "ths-7x24";
             case "api-one-wscn.awtmt.com" -> "wscn-7x24";
             case "q.stock.sohu.com" -> MarketPulseClient.PROVIDER_SOHU_INDEX;
+            case "query.sse.com.cn" -> "sse-official";
+            case "www.szse.cn" -> "szse-official";
             case "www.csindex.com.cn", "csindex.com.cn" -> IndexFundPool.SOURCE_CSINDEX;
             case "danjuanfunds.com", "www.danjuanfunds.com" -> IndexFundPool.SOURCE_DANJUAN;
             default -> host;

@@ -494,6 +494,19 @@ export function IconNewsRadar(props: IconProps) {
   )
 }
 
+/** 成交与资金 - 成交柱与真实资金流向 */
+export function IconMarketFlow(props: IconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M4 19h16" />
+      <rect x="5" y="12" width="3" height="7" rx="0.8" />
+      <rect x="10.5" y="8" width="3" height="11" rx="0.8" />
+      <rect x="16" y="10" width="3" height="9" rx="0.8" />
+      <path d="M5 7l4-2.5 5 2 5-3" />
+    </SvgBase>
+  )
+}
+
 /** 根据简报版次返回统一的精致 SVG 图标 */
 export function EditionSvgIcon({ edition, size = 18 }: { edition?: string; size?: number }) {
   if (edition === 'morning') return <IconSunrise size={size} />

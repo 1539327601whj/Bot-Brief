@@ -741,6 +741,14 @@ export default function MarketWatch() {
             <span>盘中自动刷新</span>
           </label>
 
+          <Link
+            to="/market-flow"
+            className="mp-btn mp-btn-secondary"
+            title="查看每日成交量温度计、ETF 份额净申赎、行业拥挤度与两融南向账本"
+          >
+            成交与资金账本 →
+          </Link>
+
           <button
             type="button"
             className="mp-btn mp-btn-primary"

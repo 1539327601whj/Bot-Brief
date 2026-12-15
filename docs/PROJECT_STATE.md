@@ -1,16 +1,22 @@
 # 项目状态
 
-> 最后更新：2026-12-13
+> 最后更新：2026-12-15
 
 ## 当前阶段
 
-2026-12-13 · ETF 研究首版（ADR-036）。本地已完成 ETF 专用筛选、同指数对比、收盘折溢价与份额记录、日度净申赎本地导入、轮动简报、跨资产定投与再平衡模拟及回测稳健性对照。已修正收盘记账、基准取价、持仓穿透覆盖、复盘截止日与条件收益中位数。
-- 后端 Maven 离线全量 1,271 项通过，前端类型检查、6 项计算测试、生产构建与分包循环检测通过。使用模拟数据对同指数对比、轮动和定投进行了组件交互检查，未连接生产环境。
-- 上线核对 V25 表、基金档案可用性、收盘时点和首批归档。历史分位需要 60 / 250 个有效观测，份额变化需要至少两期。没有接入逐日自动申赎数据。后续优先核对真实样本覆盖和券商逐笔流水。
-
-已完成全站耗时任务后台化与跨页无感保活中心（ADR-035）、投研全链路 9 项闭环增强与实盘护城河升级（ADR-034）、实时资讯高信噪比提纯与五源智能节流升级（ADR-033）、「事前预警」财经日历闭环监督与已发生重大事件复盘功能（ADR-032），以及全站 12 项精修加固与体验跃迁升级（ADR-030 / ADR-031）。
+2026-12-15 · 每日成交量与真实资金流账本（ADR-037）。全栈新增「成交与资金（`/market-flow`）」研究工作台与交易日自动化日度账本，覆盖沪深两市及北证50成交量/成交额与 1 年分位温度计、上交所/深交所官方每日 ETF 份额与自动估算净申赎（同步反哺 `etf_observation.fund_units`）、100% 零外呼 A 股细分行业与核心 ETF 赛道成交拥挤度，以及沪深两融余额/融资净流入与港股通南向资金（港元口径）。
+- 后端 `MarketFlowSchemaRepairTest`、`MarketFlowClientAndRulesTest`、`MarketFlowServiceAndControllerTest`、`SecurityConfigTest` 与前端 `tsc` / 6 项计算测试 / `vite build` / `check-chunk-cycles` 及数据源探针 `verify_market_flow_sources.py` 全部通过；新增 CSS 硬编码色值与投研合规禁止词扫描均为 0 命中。
+- 首次上线后管理员可在 `/market-flow` 点击「回补近 1 年历史」一键拉取近 1 年两市成交额、两融、南向及上交所近 10 日 ETF 份额；深交所每日官方份额随工作日 09:05 / 19:30 调度持续沉淀。
 
 ## 已完成
+
+- 2026-12-15：完成「每日成交量与真实资金流账本（`/market-flow`）」全栈落地（ADR-037）：
+  - **数据源探针先行验证**：新增 `automation/scripts/verify_market_flow_sources.py`（关闭系统代理 `trust_env=False`、不碰东财 `clist`），实测校验搜狐指数日线（268 交易日）、上交所官方 ETF 份额（全量 943 只 + 支持按 `STAT_DATE` 回溯）、深交所官方 ETF 份额（元数据精确披露日 + 36KB XLSX 全量 781 只精确到份）、东财数据中心两融汇总（`RPTA_RZRQ_LSHJ`）与港股通南向资金（`RPT_MUTUAL_DEAL_HISTORY`，百万港元）全部返回 200 且通过算术等式核验。
+  - **V26 账本表结构与启动自愈**：新增 `backend/sql/V26__market_flow_ledger.sql`（同步 `init.sql`）与 `MarketFlowSchemaRepair` / `MarketFlowSchemaRepairRunner`，幂等补建 `market_flow_daily`、`etf_share_flow_daily` 与 `market_sector_flow_daily`，缺失一律留 `NULL`、分源独立 `COALESCE` 合并。
+  - **后端采集、零外呼聚合与自动调度**：新增 `com.ai.daily.marketflow` 包（`MarketFlowDTO`、`MarketFlowRules`、`MarketFlowClient`、`MarketFlowRepository`、`MarketFlowService`、`MarketFlowScheduler`、`MarketFlowController`），在 `MarketProviders` 新增 `sse-official` / `szse-official` 独立限流冷却桶，在 `SecurityConfig` 接入 `/api/market-flow/**` 鉴权（只读接口 100% 零外呼开放给管理员与公开 Demo，同步/回补限定仅管理员）；实现纯 JDK 防 XXE 深交所 XLSX 解析、大规模 ETF 拆分跳变拦截、本地零外呼行业/ETF 赛道成交拥挤度聚合及工作日 09:05 / 15:40 / 19:30 自动调度。
+  - **前端四页签研究看板**：新增 `frontend/src/api/marketFlow.ts` 与 `frontend/src/pages/marketFlow/`（`MarketFlowPage.tsx`、`MarketFlowPage.css`，100% 复用 `index.css` 语义 Token、0 硬编码色值），接入侧边栏「投研与行情 → 成交与资金」、`CommandPalette`（`Ctrl+K`）、「市场观察」快捷入口及全局后台任务中心（`backgroundTasks.ts`），提供全市场成交额/量能温度计与 CSV 总账导出、ETF 资产类别净申赎/Top 12 申赎榜与单只 ETF 份额走势下钻、A股行业/ETF 赛道拥挤度与单行业占比曲线、两融余额/融资净流入与港股通南向双图分析。
+
+- 2026-12-13：ETF 研究首版（ADR-036）。本地已完成 ETF 专用筛选、同指数对比、收盘折溢价与份额记录、日度净申赎本地导入、轮动简报、跨资产定投与再平衡模拟及回测稳健性对照。已修正收盘记账、基准取价、持仓穿透覆盖、复盘截止日与条件收益中位数。
 
 - 2026-12-13：完成全站耗时任务后台化与跨页无感保活中心（ADR-035）：
   - **全局后台任务底座**：新增 `frontend/src/utils/backgroundTasks.ts`（`useSyncExternalStore` 全局任务表 + 在途 Promise 防重复点击去重 + 用户作用域页面状态缓存 `pageStateCaches` + 账号切换/登出自动隔离清空）。

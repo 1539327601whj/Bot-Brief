@@ -490,3 +490,19 @@
 - 轮动简报按最近完整收盘日展示，未同步最新日线的产品不参与排名。定投最多 8 只，以同日可用的前复权收盘价格对齐，采用比例费用和可分割份额。季度再平衡在季度首月的首个共同收盘日执行，偏离触发后在下个共同收盘日执行。沙箱稳健性检查复用单次回测接口，各场景单独记录历史。
 - 实盘分析页只读。收盘记录需要交易日、有效收盘报价和全部持仓成功定价。调仓缺少真实逐笔数据时从该日重设基线，断档后只呈现最近连续区间。行情来源时间替代页面获取时间，基准按 510300 读取，缺失不计算超额。穿透区分有数据的市值和已识别成分权重。
 - 回退时可关闭归档并恢复旧前后端。V25 为独立增量表，不必删除。历史快照未批量改写。
+
+## ADR-037 每日市场成交量、真实资金流（ETF 份额净申赎 / 两融 / 港股通南向）与行业拥挤度账本
+
+- 日期：2026-12-15
+- 状态：已采纳
+- 背景：此前系统仅有单只个股按需查询的东财主力资金流（`md_moneyflow_daily`）与需要手动粘贴 CSV 估算的 ETF 份额净申赎，缺少市场级、交易所官方 ETF 级、行业拥挤度级与真实杠杆/跨境资金的日度持久化账本；同时传统大单“主力净流入”受算法拆单干扰明显，需要把“真增量资金流”与“大单辅助口径”分列沉淀。
+- 决策：
+  1. **三张增量日度账本表 + 启动自愈**：新增 `V26__market_flow_ledger.sql`（同步 `init.sql`）与 `MarketFlowSchemaRepair` / `MarketFlowSchemaRepairRunner`，幂等补建 `market_flow_daily`（沪深两市/北证50 成交额与成交量、涨跌宽度、两融余额与融资净流入、港股通南向净流入、东财大单主力辅助口径，按源独立 `COALESCE` 合并且缺失严格留 `NULL`）、`etf_share_flow_daily`（上交所/深交所官方每日披露 ETF 份额与估算净申赎）及 `market_sector_flow_daily`（零外呼本地聚合的 A 股细分行业与核心 ETF 赛道成交占比）。
+  2. **先探针再接入的免费官方/数据中心源**：新增 `automation/scripts/verify_market_flow_sources.py` 自校验探针；后端新增 `com.ai.daily.marketflow` 包（`MarketFlowClient`、`MarketFlowRepository`、`MarketFlowRules`、`MarketFlowService`、`MarketFlowScheduler`、`MarketFlowController`），在 `MarketProviders` 增设 `sse-official` / `szse-official` 独立限流与冷却桶：
+     - 搜狐指数日线（`zs_000001,zs_399001,zs_899050`）单次拉取近 1 年两市与北证50 成交量/成交额；
+     - 上交所官方 `COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L`（单次全量且支持按 `STAT_DATE` 回溯近 10 日）与深交所官方 `CATALOGID=1945`（JSON 元数据提取精确披露日 + 纯 JDK 安全 XLSX 解析全量精确到份的规模），自动同步核心 ETF 份额至 `etf_observation.fund_units`，并对大规模 ETF 拆分/合并造成的份额跳变做保护过滤；
+     - 东财数据中心 `RPTA_RZRQ_LSHJ`（两融，元）与 `RPT_MUTUAL_DEAL_HISTORY`（港股通南向 `002/004`，明确按港元存储与展示，非 `clist`）；
+     - 行业/赛道成交拥挤度 100% 零外呼从本地 `screener_universe_stock` 与 `md_price_daily` 聚合。
+  3. **读写分离、交易日双时点自动归档与前端独立工作台**：`/api/market-flow/dashboard`、`/etf/{code}/history`、`/sector/trend` 100% 零外呼（管理员与公开 Demo 只读），`POST /api/market-flow/sync` 仅限管理员并接入全局后台任务中心；交易日 `09:05`（T-1 终值份额与两融）、`15:40`（当日成交量、宽度、南向与行业拥挤度）、`19:30` 自动归档；前端新增 `/market-flow`（「成交与资金」）四页签研究看板及 CSV 总账导出（0 硬编码色值、0 合规禁止词）。
+- 取舍：ETF 每日份额追踪范围聚焦核心指数池 + 持仓/自选 + 沪深规模前 80 大主力 ETF，兼顾市场资金代表性与 MySQL 存储轻量；港股通南向资金保持原币种港元单独标注，不与人民币金额混加。
+- 回退：设置 `market-flow.scheduler.enabled=false` 即可关闭自动调度；V26 为完全独立增量表，不影响任何既有行情、筛选与持仓链路。

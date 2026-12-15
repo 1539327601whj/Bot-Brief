@@ -18,6 +18,7 @@ const PAGE_COMMANDS: PageCommand[] = [
   { path: '/portfolio', title: '我的持仓 · 同花顺同步 / 净值复盘 / 周报', keywords: '持仓 portfolio 同花顺 银河 净值 预警 沙盘 周报', badge: '投研' },
   { path: '/news-radar', title: '实时资讯 · 7×24 多源利好利空与财经日历', keywords: '实时资讯 news radar 新闻 快讯 利好 利空 日历', badge: '投研' },
   { path: '/market-watch', title: '市场观察 · 大盘指数与 ETF 消息面四象限', keywords: '市场观察 market watch 大盘 资金 溢价', badge: '投研', publicOnly: true },
+  { path: '/market-flow', title: '成交与资金 · 成交量温度计 / ETF 净申赎 / 拥挤度 / 两融南向', keywords: '成交量 成交额 资金流 净申赎 份额 拥挤度 两融 南向 港股通 market flow', badge: '投研', publicOnly: true },
   { path: '/stock-pick', title: '低估精选 · 防夕阳筛股与 DeepSeek 横向排雷', keywords: '低估精选 stock pick 选股 排雷 估值', badge: '投研', publicOnly: true },
   { path: '/code-lookup', title: '代码查询 · 六维体检与参考区间诊断', keywords: '代码查询 code lookup 体检 估值 分位', badge: '投研', publicOnly: true },
   { path: '/strategy-lab', title: '策略回测 · Python 沙箱与模拟盘自动信号', keywords: '策略回测 strategy lab 量化 模拟盘 回测', badge: '投研', publicOnly: true },

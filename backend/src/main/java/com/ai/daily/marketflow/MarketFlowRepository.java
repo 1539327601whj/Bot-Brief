@@ -1,0 +1,674 @@
+package com.ai.daily.marketflow;
+
+import com.ai.daily.marketflow.MarketFlowClient.DailyMarginBar;
+import com.ai.daily.marketflow.MarketFlowClient.DailySouthboundBar;
+import com.ai.daily.marketflow.MarketFlowClient.DailyTurnoverBar;
+import com.ai.daily.marketflow.MarketFlowClient.ExchangeEtfShareRow;
+import com.ai.daily.marketflow.MarketFlowDTO.EtfShareFlowRow;
+import com.ai.daily.marketflow.MarketFlowDTO.MarketFlowRow;
+import com.ai.daily.marketflow.MarketFlowDTO.SectorFlowRecord;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.lang.Nullable;
+import org.springframework.stereotype.Repository;
+
+import java.math.BigDecimal;
+import java.sql.Date;
+import java.sql.Timestamp;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 「每日成交量与真实资金流账本」持久层。
+ *
+ * <p>写侧严格采用 {@code COALESCE(VALUES(col), col)} 幂等合并：各独立数据源按各自节奏落库，
+ * 互不抹除其他口径列；所有缺失值保持 {@code NULL}。
+ */
+@Slf4j
+@Repository
+@RequiredArgsConstructor
+public class MarketFlowRepository {
+
+    private static final int BATCH_SIZE = 200;
+
+    private final JdbcTemplate jdbc;
+
+    // =========================================================================
+    // 1. market_flow_daily 读写
+    // =========================================================================
+
+    public int upsertTurnoverBars(List<DailyTurnoverBar> bars, String source) {
+        if (bars == null || bars.isEmpty()) return 0;
+        String sql = """
+                INSERT INTO market_flow_daily (
+                    trade_date, sh_amount, sz_amount, bj_amount, total_amount,
+                    sh_volume, sz_volume, total_volume,
+                    sh_close, sh_pct_change, sz_close, sz_pct_change, turnover_source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    sh_amount = COALESCE(VALUES(sh_amount), sh_amount),
+                    sz_amount = COALESCE(VALUES(sz_amount), sz_amount),
+                    bj_amount = COALESCE(VALUES(bj_amount), bj_amount),
+                    total_amount = COALESCE(VALUES(total_amount), total_amount),
+                    sh_volume = COALESCE(VALUES(sh_volume), sh_volume),
+                    sz_volume = COALESCE(VALUES(sz_volume), sz_volume),
+                    total_volume = COALESCE(VALUES(total_volume), total_volume),
+                    sh_close = COALESCE(VALUES(sh_close), sh_close),
+                    sh_pct_change = COALESCE(VALUES(sh_pct_change), sh_pct_change),
+                    sz_close = COALESCE(VALUES(sz_close), sz_close),
+                    sz_pct_change = COALESCE(VALUES(sz_pct_change), sz_pct_change),
+                    turnover_source = COALESCE(VALUES(turnover_source), turnover_source)
+                """;
+        List<Object[]> args = new ArrayList<>(bars.size());
+        for (DailyTurnoverBar b : bars) {
+            args.add(new Object[]{
+                    Date.valueOf(b.tradeDate()),
+                    b.shAmount(), b.szAmount(), b.bjAmount(), b.totalAmount(),
+                    b.shVolume(), b.szVolume(), b.totalVolume(),
+                    b.shClose(), b.shPctChange(), b.szClose(), b.szPctChange(),
+                    source
+            });
+        }
+        batchExecute(sql, args);
+        return bars.size();
+    }
+
+    public void upsertBreadth(
+            LocalDate tradeDate,
+            @Nullable Integer upCount,
+            @Nullable Integer downCount,
+            @Nullable Integer flatCount,
+            @Nullable BigDecimal mainNetInflow,
+            String source) {
+        if (tradeDate == null) return;
+        if (upCount == null && downCount == null && flatCount == null && mainNetInflow == null) return;
+        jdbc.update("""
+                INSERT INTO market_flow_daily (
+                    trade_date, up_count, down_count, flat_count, main_net_inflow, breadth_source
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    up_count = COALESCE(VALUES(up_count), up_count),
+                    down_count = COALESCE(VALUES(down_count), down_count),
+                    flat_count = COALESCE(VALUES(flat_count), flat_count),
+                    main_net_inflow = COALESCE(VALUES(main_net_inflow), main_net_inflow),
+                    breadth_source = COALESCE(VALUES(breadth_source), breadth_source)
+                """, Date.valueOf(tradeDate), upCount, downCount, flatCount, mainNetInflow, source);
+    }
+
+    public int upsertMarginBars(List<DailyMarginBar> bars, String source) {
+        if (bars == null || bars.isEmpty()) return 0;
+        String sql = """
+                INSERT INTO market_flow_daily (
+                    trade_date, margin_balance, margin_finance_balance, margin_short_balance,
+                    margin_buy_amount, margin_repay_amount, margin_net_buy, margin_source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    margin_balance = COALESCE(VALUES(margin_balance), margin_balance),
+                    margin_finance_balance = COALESCE(VALUES(margin_finance_balance), margin_finance_balance),
+                    margin_short_balance = COALESCE(VALUES(margin_short_balance), margin_short_balance),
+                    margin_buy_amount = COALESCE(VALUES(margin_buy_amount), margin_buy_amount),
+                    margin_repay_amount = COALESCE(VALUES(margin_repay_amount), margin_repay_amount),
+                    margin_net_buy = COALESCE(VALUES(margin_net_buy), margin_net_buy),
+                    margin_source = COALESCE(VALUES(margin_source), margin_source)
+                """;
+        List<Object[]> args = new ArrayList<>(bars.size());
+        for (DailyMarginBar b : bars) {
+            args.add(new Object[]{
+                    Date.valueOf(b.tradeDate()),
+                    b.marginBalance(), b.financeBalance(), b.shortBalance(),
+                    b.buyAmount(), b.repayAmount(), b.netBuy(),
+                    source
+            });
+        }
+        batchExecute(sql, args);
+        return bars.size();
+    }
+
+    public int upsertSouthboundBars(List<DailySouthboundBar> bars, String source) {
+        if (bars == null || bars.isEmpty()) return 0;
+        String sql = """
+                INSERT INTO market_flow_daily (
+                    trade_date, southbound_net_inflow, southbound_sh_net,
+                    southbound_sz_net, southbound_deal_amount, southbound_source
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    southbound_net_inflow = COALESCE(VALUES(southbound_net_inflow), southbound_net_inflow),
+                    southbound_sh_net = COALESCE(VALUES(southbound_sh_net), southbound_sh_net),
+                    southbound_sz_net = COALESCE(VALUES(southbound_sz_net), southbound_sz_net),
+                    southbound_deal_amount = COALESCE(VALUES(southbound_deal_amount), southbound_deal_amount),
+                    southbound_source = COALESCE(VALUES(southbound_source), southbound_source)
+                """;
+        List<Object[]> args = new ArrayList<>(bars.size());
+        for (DailySouthboundBar b : bars) {
+            args.add(new Object[]{
+                    Date.valueOf(b.tradeDate()),
+                    b.totalNetHkd(), b.shNetHkd(), b.szNetHkd(), b.totalDealHkd(),
+                    source
+            });
+        }
+        batchExecute(sql, args);
+        return bars.size();
+    }
+
+    public List<MarketFlowRow> findRecentMarketDays(int limit) {
+        int safe = Math.max(1, Math.min(limit, 800));
+        List<MarketFlowRow> desc = jdbc.query("""
+                SELECT trade_date, sh_amount, sz_amount, bj_amount, total_amount,
+                       sh_volume, sz_volume, total_volume,
+                       sh_close, sh_pct_change, sz_close, sz_pct_change,
+                       up_count, down_count, flat_count, main_net_inflow,
+                       margin_balance, margin_finance_balance, margin_short_balance,
+                       margin_buy_amount, margin_repay_amount, margin_net_buy,
+                       southbound_net_inflow, southbound_sh_net, southbound_sz_net, southbound_deal_amount,
+                       turnover_source, breadth_source, margin_source, southbound_source
+                FROM market_flow_daily
+                ORDER BY trade_date DESC
+                LIMIT ?
+                """, (rs, i) -> new MarketFlowRow(
+                rs.getObject("trade_date", LocalDate.class),
+                rs.getBigDecimal("sh_amount"),
+                rs.getBigDecimal("sz_amount"),
+                rs.getBigDecimal("bj_amount"),
+                rs.getBigDecimal("total_amount"),
+                rs.getBigDecimal("sh_volume"),
+                rs.getBigDecimal("sz_volume"),
+                rs.getBigDecimal("total_volume"),
+                rs.getBigDecimal("sh_close"),
+                rs.getBigDecimal("sh_pct_change"),
+                rs.getBigDecimal("sz_close"),
+                rs.getBigDecimal("sz_pct_change"),
+                getNullableInt(rs, "up_count"),
+                getNullableInt(rs, "down_count"),
+                getNullableInt(rs, "flat_count"),
+                rs.getBigDecimal("main_net_inflow"),
+                rs.getBigDecimal("margin_balance"),
+                rs.getBigDecimal("margin_finance_balance"),
+                rs.getBigDecimal("margin_short_balance"),
+                rs.getBigDecimal("margin_buy_amount"),
+                rs.getBigDecimal("margin_repay_amount"),
+                rs.getBigDecimal("margin_net_buy"),
+                rs.getBigDecimal("southbound_net_inflow"),
+                rs.getBigDecimal("southbound_sh_net"),
+                rs.getBigDecimal("southbound_sz_net"),
+                rs.getBigDecimal("southbound_deal_amount"),
+                rs.getString("turnover_source"),
+                rs.getString("breadth_source"),
+                rs.getString("margin_source"),
+                rs.getString("southbound_source")
+        ), safe);
+        Collections.reverse(desc);
+        return desc;
+    }
+
+    public int countMarketDaysWithTurnover() {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM market_flow_daily WHERE total_amount IS NOT NULL", Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    public int countMarketDaysWithMargin() {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM market_flow_daily WHERE margin_balance IS NOT NULL", Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    public int countMarketDaysWithSouthbound() {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM market_flow_daily WHERE southbound_net_inflow IS NOT NULL", Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    // =========================================================================
+    // 2. etf_share_flow_daily 读写与 etf_observation 联动
+    // =========================================================================
+
+    public int upsertExchangeEtfShares(List<ExchangeEtfShareRow> rows, LocalDateTime fetchedAt) {
+        if (rows == null || rows.isEmpty()) return 0;
+        String sql = """
+                INSERT INTO etf_share_flow_daily (
+                    etf_code, trade_date, exchange, etf_name, total_units, source, fetched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    exchange = VALUES(exchange),
+                    etf_name = COALESCE(VALUES(etf_name), etf_name),
+                    total_units = VALUES(total_units),
+                    source = VALUES(source),
+                    fetched_at = VALUES(fetched_at)
+                """;
+        Timestamp ts = Timestamp.valueOf(fetchedAt);
+        List<Object[]> args = new ArrayList<>(rows.size());
+        for (ExchangeEtfShareRow r : rows) {
+            args.add(new Object[]{
+                    r.etfCode(), Date.valueOf(r.tradeDate()), r.exchange(),
+                    r.etfName(), r.totalUnits(), r.source(), ts
+            });
+        }
+        batchExecute(sql, args);
+        return rows.size();
+    }
+
+    /**
+     * 将交易所官方每日份额同步写入 {@code etf_observation.fund_units}，使原有同指数 ETF 对比页自动受益。
+     */
+    public void mirrorUnitsToEtfObservation(List<ExchangeEtfShareRow> rows, Set<String> allowedCodes) {
+        if (rows == null || rows.isEmpty() || allowedCodes == null || allowedCodes.isEmpty()) return;
+        List<Object[]> args = new ArrayList<>();
+        for (ExchangeEtfShareRow r : rows) {
+            if (!allowedCodes.contains(r.etfCode())) continue;
+            args.add(new Object[]{r.etfCode(), Date.valueOf(r.tradeDate()), r.totalUnits()});
+        }
+        if (args.isEmpty()) return;
+        try {
+            batchExecute("""
+                    INSERT INTO etf_observation (etf_code, as_of, fund_units) VALUES (?, ?, ?)
+                    ON DUPLICATE KEY UPDATE fund_units = VALUES(fund_units)
+                    """, args);
+        } catch (Exception e) {
+            log.debug("同步 ETF 份额至 etf_observation 跳过：{}", e.getMessage());
+        }
+    }
+
+    public List<EtfShareFlowRow> findEtfShareFlowsSince(LocalDate fromDate) {
+        return jdbc.query("""
+                SELECT etf_code, trade_date, exchange, etf_name, total_units,
+                       units_delta, ref_price, est_net_flow, turnover_amount, source
+                FROM etf_share_flow_daily
+                WHERE trade_date >= ?
+                ORDER BY etf_code ASC, trade_date ASC
+                """, (rs, i) -> mapEtfFlowRow(rs), Date.valueOf(fromDate));
+    }
+
+    public List<EtfShareFlowRow> findEtfShareFlowHistory(String etfCode, int limit) {
+        int safe = Math.max(5, Math.min(limit, 365));
+        List<EtfShareFlowRow> desc = jdbc.query("""
+                SELECT etf_code, trade_date, exchange, etf_name, total_units,
+                       units_delta, ref_price, est_net_flow, turnover_amount, source
+                FROM etf_share_flow_daily
+                WHERE etf_code = ?
+                ORDER BY trade_date DESC
+                LIMIT ?
+                """, (rs, i) -> mapEtfFlowRow(rs), etfCode, safe);
+        Collections.reverse(desc);
+        return desc;
+    }
+
+    public int updateComputedEtfFlows(List<Object[]> updates) {
+        if (updates == null || updates.isEmpty()) return 0;
+        String sql = """
+                UPDATE etf_share_flow_daily
+                SET units_delta = ?, ref_price = ?, est_net_flow = ?, turnover_amount = COALESCE(?, turnover_amount)
+                WHERE etf_code = ? AND trade_date = ?
+                """;
+        batchExecute(sql, updates);
+        return updates.size();
+    }
+
+    public int countEtfFlowDatesByExchange(String exchange) {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(DISTINCT trade_date) FROM etf_share_flow_daily WHERE exchange = ?",
+                Integer.class, exchange);
+        return n == null ? 0 : n;
+    }
+
+    public int countEtfFlowDates() {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(DISTINCT trade_date) FROM etf_share_flow_daily", Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    public record EtfPriceRef(BigDecimal refPrice, BigDecimal turnoverAmount) {
+    }
+
+    /**
+     * 批量读取本地 ETF 参考价格与成交额（优先 {@code etf_observation.iopv/close_price}，兜底 {@code md_price_daily}）。
+     */
+    public Map<String, Map<LocalDate, EtfPriceRef>> loadEtfPriceRefs(Collection<String> codes, LocalDate fromDate) {
+        Map<String, Map<LocalDate, EtfPriceRef>> out = new HashMap<>();
+        if (codes == null || codes.isEmpty()) return out;
+
+        List<String> codeList = new ArrayList<>(new HashSet<>(codes));
+        for (int i = 0; i < codeList.size(); i += 100) {
+            List<String> chunk = codeList.subList(i, Math.min(i + 100, codeList.size()));
+            String ph = String.join(",", Collections.nCopies(chunk.size(), "?"));
+
+            // 1. 先加载 md_price_daily（支持收盘价与成交额）
+            try {
+                List<Object> params = new ArrayList<>(chunk.size() + 1);
+                for (String c : chunk) params.add("ETF:" + c);
+                params.add(Date.valueOf(fromDate));
+                jdbc.query("SELECT instrument_code, trade_date, close_price, amount "
+                                + "FROM md_price_daily WHERE instrument_code IN (" + ph + ") "
+                                + "AND adj_type = 'QFQ' AND trade_date >= ? ORDER BY trade_date ASC",
+                        rs -> {
+                            String inst = rs.getString("instrument_code");
+                            if (inst == null || inst.length() <= 4) return;
+                            String code = inst.substring(4);
+                            LocalDate d = rs.getObject("trade_date", LocalDate.class);
+                            BigDecimal close = rs.getBigDecimal("close_price");
+                            BigDecimal amt = rs.getBigDecimal("amount");
+                            if (d != null && close != null && close.signum() > 0) {
+                                out.computeIfAbsent(code, k -> new HashMap<>())
+                                        .putIfAbsent(d, new EtfPriceRef(close, amt));
+                            }
+                        }, params.toArray());
+            } catch (Exception e) {
+                log.debug("读取 md_price_daily ETF 价格参考跳过：{}", e.getMessage());
+            }
+
+            // 2. 用 etf_observation 的未复权收盘价/IOPV 覆盖参考价（保留已取到的成交额）
+            try {
+                List<Object> params = new ArrayList<>(chunk.size() + 1);
+                params.addAll(chunk);
+                params.add(Date.valueOf(fromDate));
+                jdbc.query("SELECT etf_code, as_of, iopv, close_price "
+                                + "FROM etf_observation WHERE etf_code IN (" + ph + ") AND as_of >= ?",
+                        rs -> {
+                            String code = rs.getString("etf_code");
+                            LocalDate d = rs.getObject("as_of", LocalDate.class);
+                            BigDecimal iopv = rs.getBigDecimal("iopv");
+                            BigDecimal close = rs.getBigDecimal("close_price");
+                            BigDecimal best = (iopv != null && iopv.signum() > 0) ? iopv : close;
+                            if (code != null && d != null && best != null && best.signum() > 0) {
+                                Map<LocalDate, EtfPriceRef> byDate = out.computeIfAbsent(code, k -> new HashMap<>());
+                                EtfPriceRef existing = byDate.get(d);
+                                byDate.put(d, new EtfPriceRef(best, existing == null ? null : existing.turnoverAmount()));
+                            }
+                        }, params.toArray());
+            } catch (Exception e) {
+                log.debug("读取 etf_observation 参考净值跳过：{}", e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 收集用户持仓、自选和本地观测表中已关注的 ETF 代码，确保这些标的无论规模大小都被每日纳入份额追踪。
+     */
+    public Set<String> loadTrackedExtraEtfCodes() {
+        Set<String> codes = new HashSet<>();
+        collectCodesQuietly(codes, "SELECT DISTINCT etf_code FROM etf_observation");
+        collectCodesQuietly(codes, "SELECT DISTINCT raw_code FROM md_instrument WHERE asset_type = 'ETF' AND tracking_index_code IS NOT NULL");
+        collectCodesQuietly(codes, "SELECT DISTINCT code FROM user_portfolio_holding WHERE code REGEXP '^[15][0-9]{5}$'");
+        collectCodesQuietly(codes, "SELECT DISTINCT code FROM user_watchlist_item WHERE code REGEXP '^[15][0-9]{5}$'");
+        return codes;
+    }
+
+    // =========================================================================
+    // 3. market_sector_flow_daily 读写与零外呼聚合查询
+    // =========================================================================
+
+    public int upsertSectorFlows(List<SectorFlowRecord> rows) {
+        if (rows == null || rows.isEmpty()) return 0;
+        String sql = """
+                INSERT INTO market_sector_flow_daily (
+                    trade_date, scope, sector_name, constituent_count, total_amount, amount_share_pct,
+                    avg_turnover_rate, avg_pct_change, up_count, down_count, total_market_cap, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    constituent_count = VALUES(constituent_count),
+                    total_amount = VALUES(total_amount),
+                    amount_share_pct = VALUES(amount_share_pct),
+                    avg_turnover_rate = VALUES(avg_turnover_rate),
+                    avg_pct_change = VALUES(avg_pct_change),
+                    up_count = VALUES(up_count),
+                    down_count = VALUES(down_count),
+                    total_market_cap = VALUES(total_market_cap),
+                    source = VALUES(source)
+                """;
+        List<Object[]> args = new ArrayList<>(rows.size());
+        for (SectorFlowRecord r : rows) {
+            args.add(new Object[]{
+                    Date.valueOf(r.tradeDate()), r.scope(), r.sectorName(), r.constituentCount(),
+                    r.totalAmount(), r.amountSharePct(), r.avgTurnoverRate(), r.avgPctChange(),
+                    r.upCount(), r.downCount(), r.totalMarketCap(), r.source()
+            });
+        }
+        batchExecute(sql, args);
+        return rows.size();
+    }
+
+    public List<SectorFlowRecord> findSectorFlowsSince(String scope, LocalDate fromDate) {
+        return jdbc.query("""
+                SELECT trade_date, scope, sector_name, constituent_count, total_amount, amount_share_pct,
+                       avg_turnover_rate, avg_pct_change, up_count, down_count, total_market_cap, source
+                FROM market_sector_flow_daily
+                WHERE scope = ? AND trade_date >= ?
+                ORDER BY trade_date ASC, amount_share_pct DESC
+                """, (rs, i) -> new SectorFlowRecord(
+                rs.getObject("trade_date", LocalDate.class),
+                rs.getString("scope"),
+                rs.getString("sector_name"),
+                rs.getInt("constituent_count"),
+                rs.getBigDecimal("total_amount"),
+                rs.getBigDecimal("amount_share_pct"),
+                rs.getBigDecimal("avg_turnover_rate"),
+                rs.getBigDecimal("avg_pct_change"),
+                getNullableInt(rs, "up_count"),
+                getNullableInt(rs, "down_count"),
+                rs.getBigDecimal("total_market_cap"),
+                rs.getString("source")
+        ), scope, Date.valueOf(fromDate));
+    }
+
+    public List<SectorFlowRecord> findSectorTrend(String scope, String sectorName, int limit) {
+        int safe = Math.max(5, Math.min(limit, 365));
+        List<SectorFlowRecord> desc = jdbc.query("""
+                SELECT trade_date, scope, sector_name, constituent_count, total_amount, amount_share_pct,
+                       avg_turnover_rate, avg_pct_change, up_count, down_count, total_market_cap, source
+                FROM market_sector_flow_daily
+                WHERE scope = ? AND sector_name = ?
+                ORDER BY trade_date DESC
+                LIMIT ?
+                """, (rs, i) -> new SectorFlowRecord(
+                rs.getObject("trade_date", LocalDate.class),
+                rs.getString("scope"),
+                rs.getString("sector_name"),
+                rs.getInt("constituent_count"),
+                rs.getBigDecimal("total_amount"),
+                rs.getBigDecimal("amount_share_pct"),
+                rs.getBigDecimal("avg_turnover_rate"),
+                rs.getBigDecimal("avg_pct_change"),
+                getNullableInt(rs, "up_count"),
+                getNullableInt(rs, "down_count"),
+                rs.getBigDecimal("total_market_cap"),
+                rs.getString("source")
+        ), scope, sectorName, safe);
+        Collections.reverse(desc);
+        return desc;
+    }
+
+    public int countSectorDates(String scope) {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(DISTINCT trade_date) FROM market_sector_flow_daily WHERE scope = ?",
+                Integer.class, scope);
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * 零外呼从本地 {@code screener_universe_stock} 聚合每日东财行业成交额占比与涨跌统计。
+     */
+    public List<SectorFlowRecord> aggregateIndustryFlowsFromPrefetch(LocalDate fromDate) {
+        try {
+            List<SectorFlowRecord> raw = new ArrayList<>();
+            Map<LocalDate, BigDecimal> dayTotals = new HashMap<>();
+            record RawInd(LocalDate d, String ind, int cnt, BigDecimal amt, BigDecimal turn,
+                          BigDecimal pct, int up, int down, BigDecimal mcap) {}
+            List<RawInd> rows = jdbc.query("""
+                    SELECT snapshot_trade_date AS trade_date,
+                           TRIM(industry) AS sector_name,
+                           COUNT(*) AS cnt,
+                           SUM(amount) AS total_amt,
+                           AVG(turnover_rate) AS avg_turn,
+                           AVG(pct_change) AS avg_pct,
+                           SUM(CASE WHEN pct_change > 0 THEN 1 ELSE 0 END) AS up_cnt,
+                           SUM(CASE WHEN pct_change < 0 THEN 1 ELSE 0 END) AS down_cnt,
+                           SUM(total_market_cap) AS sum_mcap
+                    FROM screener_universe_stock
+                    WHERE snapshot_trade_date >= ?
+                      AND is_etf = 0
+                      AND industry IS NOT NULL AND TRIM(industry) <> ''
+                      AND amount IS NOT NULL AND amount > 0
+                    GROUP BY snapshot_trade_date, TRIM(industry)
+                    ORDER BY snapshot_trade_date ASC
+                    """, (rs, i) -> new RawInd(
+                    rs.getObject("trade_date", LocalDate.class),
+                    rs.getString("sector_name"),
+                    rs.getInt("cnt"),
+                    rs.getBigDecimal("total_amt"),
+                    rs.getBigDecimal("avg_turn"),
+                    rs.getBigDecimal("avg_pct"),
+                    rs.getInt("up_cnt"),
+                    rs.getInt("down_cnt"),
+                    rs.getBigDecimal("sum_mcap")
+            ), Date.valueOf(fromDate));
+
+            for (RawInd r : rows) {
+                if (r.d() == null || r.amt() == null || r.amt().signum() <= 0) continue;
+                dayTotals.merge(r.d(), r.amt(), BigDecimal::add);
+            }
+            for (RawInd r : rows) {
+                BigDecimal total = dayTotals.get(r.d());
+                if (total == null || total.signum() <= 0) continue;
+                BigDecimal share = r.amt().multiply(BigDecimal.valueOf(100))
+                        .divide(total, 4, java.math.RoundingMode.HALF_UP);
+                raw.add(new SectorFlowRecord(
+                        r.d(),
+                        MarketFlowRules.SCOPE_A_INDUSTRY,
+                        r.ind(),
+                        r.cnt(),
+                        r.amt(),
+                        share,
+                        r.turn(),
+                        r.pct(),
+                        r.up(),
+                        r.down(),
+                        r.mcap(),
+                        "screener-prefetch"
+                ));
+            }
+            return raw;
+        } catch (Exception e) {
+            log.debug("从 screener_universe_stock 聚合行业成交占比跳过：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 零外呼从本地 {@code screener_universe_stock} 提取指定日期的涨跌平家数（作为东财冷却期兜底）。
+     */
+    public Map<LocalDate, int[]> loadBreadthFromPrefetch(LocalDate fromDate) {
+        Map<LocalDate, int[]> out = new LinkedHashMap<>();
+        try {
+            jdbc.query("""
+                    SELECT snapshot_trade_date AS trade_date,
+                           SUM(CASE WHEN pct_change > 0 THEN 1 ELSE 0 END) AS up_cnt,
+                           SUM(CASE WHEN pct_change < 0 THEN 1 ELSE 0 END) AS down_cnt,
+                           SUM(CASE WHEN pct_change = 0 THEN 1 ELSE 0 END) AS flat_cnt
+                    FROM screener_universe_stock
+                    WHERE snapshot_trade_date >= ? AND is_etf = 0 AND pct_change IS NOT NULL
+                    GROUP BY snapshot_trade_date
+                    """, rs -> {
+                LocalDate d = rs.getObject("trade_date", LocalDate.class);
+                if (d != null) {
+                    out.put(d, new int[]{rs.getInt("up_cnt"), rs.getInt("down_cnt"), rs.getInt("flat_cnt")});
+                }
+            }, Date.valueOf(fromDate));
+        } catch (Exception e) {
+            log.debug("读取本地预取涨跌家数跳过：{}", e.getMessage());
+        }
+        return out;
+    }
+
+    /**
+     * 零外呼从本地 {@code md_price_daily} 加载指定 ETF 集合的历史日线成交额与涨跌幅，供 ETF 赛道拥挤度聚合使用。
+     */
+    public record EtfDailyAmountBar(String etfCode, LocalDate tradeDate, BigDecimal amount, BigDecimal pctChange) {
+    }
+
+    public List<EtfDailyAmountBar> loadEtfDailyAmounts(Collection<String> etfCodes, LocalDate fromDate) {
+        if (etfCodes == null || etfCodes.isEmpty()) return List.of();
+        List<EtfDailyAmountBar> out = new ArrayList<>();
+        List<String> codeList = new ArrayList<>(new HashSet<>(etfCodes));
+        for (int i = 0; i < codeList.size(); i += 100) {
+            List<String> chunk = codeList.subList(i, Math.min(i + 100, codeList.size()));
+            String ph = String.join(",", Collections.nCopies(chunk.size(), "?"));
+            List<Object> params = new ArrayList<>(chunk.size() + 1);
+            for (String c : chunk) params.add("ETF:" + c);
+            params.add(Date.valueOf(fromDate));
+            try {
+                // 同一标的同一天若存在多源，按最大有效成交额去重聚合
+                jdbc.query("SELECT instrument_code, trade_date, MAX(amount) AS amt, AVG(pct_change) AS pct "
+                                + "FROM md_price_daily "
+                                + "WHERE instrument_code IN (" + ph + ") AND adj_type = 'QFQ' "
+                                + "AND trade_date >= ? AND amount IS NOT NULL AND amount > 0 "
+                                + "GROUP BY instrument_code, trade_date "
+                                + "ORDER BY trade_date ASC",
+                        rs -> {
+                            String inst = rs.getString("instrument_code");
+                            LocalDate d = rs.getObject("trade_date", LocalDate.class);
+                            BigDecimal amt = rs.getBigDecimal("amt");
+                            BigDecimal pct = rs.getBigDecimal("pct");
+                            if (inst != null && inst.length() > 4 && d != null && amt != null && amt.signum() > 0) {
+                                out.add(new EtfDailyAmountBar(inst.substring(4), d, amt, pct));
+                            }
+                        }, params.toArray());
+            } catch (Exception e) {
+                log.debug("读取本地 ETF 日成交额用于赛道拥挤度跳过：{}", e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    // =========================================================================
+    // 内部工具
+    // =========================================================================
+
+    private void batchExecute(String sql, List<Object[]> args) {
+        for (int i = 0; i < args.size(); i += BATCH_SIZE) {
+            List<Object[]> chunk = args.subList(i, Math.min(i + BATCH_SIZE, args.size()));
+            jdbc.batchUpdate(sql, chunk);
+        }
+    }
+
+    private void collectCodesQuietly(Set<String> target, String sql) {
+        try {
+            List<String> list = jdbc.queryForList(sql, String.class);
+            for (String code : list) {
+                if (code != null && code.trim().matches("[0-9]{6}")) {
+                    target.add(code.trim());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static EtfShareFlowRow mapEtfFlowRow(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new EtfShareFlowRow(
+                rs.getString("etf_code"),
+                rs.getObject("trade_date", LocalDate.class),
+                rs.getString("exchange"),
+                rs.getString("etf_name"),
+                rs.getBigDecimal("total_units"),
+                rs.getBigDecimal("units_delta"),
+                rs.getBigDecimal("ref_price"),
+                rs.getBigDecimal("est_net_flow"),
+                rs.getBigDecimal("turnover_amount"),
+                rs.getString("source")
+        );
+    }
+
+    private static Integer getNullableInt(java.sql.ResultSet rs, String col) throws java.sql.SQLException {
+        int val = rs.getInt(col);
+        return rs.wasNull() ? null : val;
+    }
+}

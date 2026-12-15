@@ -1,0 +1,242 @@
+import api from '../utils/api'
+
+export interface MarketFlowPoint {
+  tradeDate: string
+  shAmount: number | null
+  szAmount: number | null
+  bjAmount: number | null
+  totalAmount: number | null
+  totalAmountMa20: number | null
+  totalVolume: number | null
+  shClose: number | null
+  shPctChange: number | null
+  szClose: number | null
+  szPctChange: number | null
+  upCount: number | null
+  downCount: number | null
+  flatCount: number | null
+  mainNetInflow: number | null
+  marginBalance: number | null
+  marginFinanceBalance: number | null
+  marginNetBuy: number | null
+  southboundNetInflow: number | null
+  southboundShNet: number | null
+  southboundSzNet: number | null
+  southboundDealAmount: number | null
+}
+
+export interface MarketOverview {
+  latestTurnoverDate: string | null
+  latestTotalAmount: number | null
+  prevTotalAmount: number | null
+  amountDelta: number | null
+  amountDeltaPct: number | null
+  totalAmountMa20: number | null
+  vsMa20Ratio: number | null
+  turnoverPercentile1Y: number | null
+  turnoverHistoryDays: number
+  temperatureCode: string
+  temperatureLabel: string
+  latestTotalVolume: number | null
+  latestBjAmount: number | null
+  upCount: number | null
+  downCount: number | null
+  flatCount: number | null
+  mainNetInflow: number | null
+  latestMarginDate: string | null
+  latestMarginBalance: number | null
+  latestMarginFinanceBalance: number | null
+  latestMarginNetBuy: number | null
+  marginNetBuy5D: number | null
+  marginNetBuy20D: number | null
+  latestSouthboundDate: string | null
+  latestSouthboundNet: number | null
+  southboundNet5D: number | null
+  southboundNet20D: number | null
+  series: MarketFlowPoint[]
+}
+
+export interface EtfFlowItem {
+  etfCode: string
+  etfName: string | null
+  exchange: string
+  category: string
+  categoryLabel: string
+  indexName: string | null
+  inCorePool: boolean
+  tradeDate: string
+  totalUnits: number
+  unitsDelta1D: number | null
+  refPrice: number | null
+  estNetFlow1D: number | null
+  estNetFlow5D: number | null
+  estNetFlow20D: number | null
+  streakDays: number
+  turnoverAmount: number | null
+  historyDays: number
+  source: string
+}
+
+export interface EtfCategoryFlowSummary {
+  category: string
+  categoryLabel: string
+  etfCount: number
+  estNetFlow1D: number | null
+  estNetFlow5D: number | null
+  estNetFlow20D: number | null
+  totalTurnover1D: number | null
+}
+
+export interface EtfFlowOverview {
+  latestTradeDate: string | null
+  sseLatestDate: string | null
+  szseLatestDate: string | null
+  trackedCount: number
+  validFlowCount1D: number
+  totalEstNetFlow1D: number | null
+  totalEstNetFlow5D: number | null
+  categorySummaries: EtfCategoryFlowSummary[]
+  topInflows: EtfFlowItem[]
+  topOutflows: EtfFlowItem[]
+  items: EtfFlowItem[]
+}
+
+export interface EtfFlowHistoryPoint {
+  tradeDate: string
+  totalUnits: number
+  unitsDelta: number | null
+  refPrice: number | null
+  estNetFlow: number | null
+  turnoverAmount: number | null
+  source: string
+}
+
+export interface EtfFlowHistoryView {
+  etfCode: string
+  etfName: string | null
+  exchange: string
+  points: EtfFlowHistoryPoint[]
+}
+
+export interface SectorCrowdingItem {
+  scope: string
+  sectorName: string
+  tradeDate: string
+  constituentCount: number
+  totalAmount: number
+  amountSharePct: number
+  shareMa20Pct: number | null
+  shareDeltaVsMa20: number | null
+  sharePercentile: number | null
+  historyDays: number
+  crowdingCode: string
+  crowdingLabel: string
+  avgTurnoverRate: number | null
+  avgPctChange: number | null
+  upCount: number | null
+  downCount: number | null
+}
+
+export interface SectorCrowdingOverview {
+  scope: string
+  scopeLabel: string
+  latestTradeDate: string | null
+  historyDays: number
+  topCrowded: SectorCrowdingItem[]
+  topCold: SectorCrowdingItem[]
+  items: SectorCrowdingItem[]
+}
+
+export interface SectorTrendPoint {
+  tradeDate: string
+  totalAmount: number
+  amountSharePct: number
+  avgPctChange: number | null
+  constituentCount: number
+}
+
+export interface SectorTrendView {
+  scope: string
+  sectorName: string
+  points: SectorTrendPoint[]
+}
+
+export interface LedgerStatus {
+  generatedAt: string
+  marketDaysCount: number
+  etfFlowDaysCount: number
+  industrySectorDaysCount: number
+  etfCategoryDaysCount: number
+  hasAnyData: boolean
+  notes: string[]
+}
+
+export interface LedgerDashboard {
+  market: MarketOverview
+  etfFlows: EtfFlowOverview
+  industryCrowding: SectorCrowdingOverview
+  etfCategoryCrowding: SectorCrowdingOverview
+  status: LedgerStatus
+  disclaimer: string
+}
+
+export interface SyncReport {
+  runAt: string
+  backfill: boolean
+  turnoverDaysWritten: number
+  breadthUpdated: boolean
+  marginDaysWritten: number
+  southboundDaysWritten: number
+  sseEtfRowsWritten: number
+  szseEtfRowsWritten: number
+  etfFlowRecomputed: number
+  industrySectorRowsWritten: number
+  etfCategorySectorRowsWritten: number
+  notes: string[]
+}
+
+export async function fetchMarketFlowDashboard(days = 120): Promise<LedgerDashboard> {
+  const res = await api.get<{ code: number; message: string; data: LedgerDashboard }>('/market-flow/dashboard', {
+    params: { days },
+  })
+  if (res.data.code !== 200 || !res.data.data) {
+    throw new Error(res.data.message || '读取成交与资金流账本失败')
+  }
+  return res.data.data
+}
+
+export async function fetchEtfFlowHistory(code: string, days = 90): Promise<EtfFlowHistoryView> {
+  const res = await api.get<{ code: number; message: string; data: EtfFlowHistoryView }>(
+    `/market-flow/etf/${encodeURIComponent(code)}/history`,
+    { params: { days } },
+  )
+  if (res.data.code !== 200 || !res.data.data) {
+    throw new Error(res.data.message || '读取 ETF 净申赎历史失败')
+  }
+  return res.data.data
+}
+
+export async function fetchSectorCrowdingTrend(
+  scope: string,
+  sector: string,
+  days = 120,
+): Promise<SectorTrendView> {
+  const res = await api.get<{ code: number; message: string; data: SectorTrendView }>('/market-flow/sector/trend', {
+    params: { scope, sector, days },
+  })
+  if (res.data.code !== 200 || !res.data.data) {
+    throw new Error(res.data.message || '读取行业成交占比走势失败')
+  }
+  return res.data.data
+}
+
+export async function syncMarketFlow(backfill = false): Promise<SyncReport> {
+  const res = await api.post<{ code: number; message: string; data: SyncReport }>('/market-flow/sync', null, {
+    params: { backfill },
+    timeout: 120000,
+  })
+  if (res.data.code !== 200 || !res.data.data) {
+    throw new Error(res.data.message || '同步成交与资金流账本失败')
+  }
+  return res.data.data
+}
