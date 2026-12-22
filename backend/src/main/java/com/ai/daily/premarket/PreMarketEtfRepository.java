@@ -159,14 +159,14 @@ public class PreMarketEtfRepository {
     public void upsertTrack(TrackRow row) {
         jdbcTemplate.update("""
                 INSERT INTO pre_market_etf_pick_track
-                    (trade_date, etf_code, etf_name, horizon, action_stance, signal, prev_close,
+                    (trade_date, etf_code, etf_name, horizon, action_stance, signal_type, prev_close,
                      auction_open_price, auction_gap_pct, auction_premium_pct, auction_verdict)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?)
                 ON DUPLICATE KEY UPDATE
                     etf_name = VALUES(etf_name),
                     horizon = VALUES(horizon),
                     action_stance = VALUES(action_stance),
-                    signal = VALUES(signal),
+                    signal_type = VALUES(signal_type),
                     prev_close = COALESCE(VALUES(prev_close), prev_close),
                     auction_open_price = COALESCE(VALUES(auction_open_price), auction_open_price),
                     auction_gap_pct = COALESCE(VALUES(auction_gap_pct), auction_gap_pct),
@@ -221,7 +221,7 @@ public class PreMarketEtfRepository {
 
     public List<TrackRow> findUnsettledTracks(LocalDate fromDate, LocalDate toDate) {
         return jdbcTemplate.query("""
-                SELECT trade_date, etf_code, etf_name, horizon, action_stance, signal, prev_close,
+                SELECT trade_date, etf_code, etf_name, horizon, action_stance, signal_type, prev_close,
                        auction_open_price, auction_gap_pct, auction_premium_pct, auction_verdict,
                        t0_close_return_pct, t0_intraday_return_pct, t3_return_pct, t5_return_pct, settled_at
                 FROM pre_market_etf_pick_track
@@ -235,7 +235,7 @@ public class PreMarketEtfRepository {
     public List<PickTrackItem> findRecentTrackItems(LocalDate fromDate, int limit) {
         int safe = Math.max(10, Math.min(limit, 500));
         return jdbcTemplate.query("""
-                SELECT trade_date, etf_code, etf_name, horizon, action_stance, signal, prev_close,
+                SELECT trade_date, etf_code, etf_name, horizon, action_stance, signal_type, prev_close,
                        auction_open_price, auction_gap_pct, auction_premium_pct, auction_verdict,
                        t0_close_return_pct, t0_intraday_return_pct, t3_return_pct, t5_return_pct, settled_at
                 FROM pre_market_etf_pick_track
@@ -291,7 +291,7 @@ public class PreMarketEtfRepository {
                 rs.getString("etf_name"),
                 rs.getString("horizon"),
                 rs.getString("action_stance"),
-                rs.getString("signal"),
+                rs.getString("signal_type"),
                 rs.getBigDecimal("prev_close"),
                 rs.getBigDecimal("auction_open_price"),
                 rs.getBigDecimal("auction_gap_pct"),

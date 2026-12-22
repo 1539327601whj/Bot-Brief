@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS pre_market_etf_pick_track (
     etf_name VARCHAR(100) NOT NULL COMMENT 'ETF 简称',
     horizon VARCHAR(24) NOT NULL COMMENT '分档：RESONANCE / SHORT_TERM / LONG_TERM / AVOID',
     action_stance VARCHAR(80) NOT NULL COMMENT '盘前进场节奏结论',
-    signal VARCHAR(16) NOT NULL COMMENT 'BULLISH / BEARISH / WAIT',
+    signal_type VARCHAR(16) NOT NULL COMMENT 'BULLISH / BEARISH / WAIT',
     prev_close DECIMAL(12, 4) DEFAULT NULL COMMENT '上一交易日收盘价',
     auction_open_price DECIMAL(12, 4) DEFAULT NULL COMMENT '09:26 集合竞价开盘参考价',
     auction_gap_pct DECIMAL(10, 4) DEFAULT NULL COMMENT '集合竞价高开/低开幅度 %',
