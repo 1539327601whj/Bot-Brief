@@ -1,14 +1,20 @@
 # 项目状态
 
-> 最后更新：2026-12-15
+> 最后更新：2026-12-22
 
 ## 当前阶段
 
-2026-12-15 · 每日成交量与真实资金流账本（ADR-037）。全栈新增「成交与资金（`/market-flow`）」研究工作台与交易日自动化日度账本，覆盖沪深两市及北证50成交量/成交额与 1 年分位温度计、上交所/深交所官方每日 ETF 份额与自动估算净申赎（同步反哺 `etf_observation.fund_units`）、100% 零外呼 A 股细分行业与核心 ETF 赛道成交拥挤度，以及沪深两融余额/融资净流入与港股通南向资金（港元口径）。
-- 后端 `MarketFlowSchemaRepairTest`、`MarketFlowClientAndRulesTest`、`MarketFlowServiceAndControllerTest`、`SecurityConfigTest` 与前端 `tsc` / 6 项计算测试 / `vite build` / `check-chunk-cycles` 及数据源探针 `verify_market_flow_sources.py` 全部通过；新增 CSS 硬编码色值与投研合规禁止词扫描均为 0 命中。
-- 首次上线后管理员可在 `/market-flow` 点击「回补近 1 年历史」一键拉取近 1 年两市成交额、两融、南向及上交所近 10 日 ETF 份额；深交所每日官方份额随工作日 09:05 / 19:30 调度持续沉淀。
+2026-12-22 · 交易日盘前 ETF 作战简报与市场观察全链路升级（ADR-038）。打通五源降噪持久化资讯库、修复周一/节后隔夜时间窗与误匹配缺陷、落地零持仓门槛的全市场盘前 ETF 短线/长线作战决策引擎（含反夕阳长线护栏）、昨日真实资金流佐证、09:26 集合竞价防追高哨兵、企微 4096 字节防截断紧凑推送与 T+0/T+3/T+5 事后验证胜率账本。
+- 后端 `PreMarketSchemaRepairTest`、`PreMarketEtfEngineTest`、`PreMarketEtfControllerTest`、`MarketPulseRuleEngineTest`（含线上真实误匹配样本回归）、`MarketPulseAdvancedFeaturesTest`、`MarketPulseServiceAndControllerTest`、`PortfolioBriefingEngineTest`、`NewsRadarRuleEngineTest` 与 `SecurityConfigTest` 共 35 项核心单测全绿；新增 CSS 硬编码色值与合规禁止词扫描均为 0 命中。
+- 交易日自动闭环：`08:32` 资金流预同步 → `08:35` 隔夜重磅 AI 补精标 → `08:40` 盘前 ETF 作战简报自动归档与紧凑推送 → `09:26` 集合竞价防追高哨兵 → `15:35` 零外呼结算盘前建议 T+0/T+3/T+5 事后验证账本。
 
 ## 已完成
+
+- 2026-12-22：完成交易日「盘前 ETF 作战简报」与市场观察精准度全栈升级（ADR-038）：
+  - **市场观察五源降噪打通与误匹配根治**：`MarketPulseService` 接入 `NewsRadarRepository` 优先消费五源去重/硬噪音拦截/AI 精标后的逐 ETF 映射；`MarketPulseRuleEngine` 复用 `NewsRadarRuleEngine` 的硬噪音门禁（新增体育局假赌黑/饭圈/科普杂讯）、纯海外主体隔离（杜绝菲律宾证监会误贴券商 ETF）、ASCII 词边界与标题优先门槛，禁止泛收评倒灌非宽基 ETF，并在 `PRE_OPEN` 盘前时段停止用昨日收盘跌幅/上影线误杀隔夜新利好；`PortfolioBriefingService` 与 `PortfolioBriefingEngine` 同步修复盘前窗口为 `ChinaTradingCalendar.previousTradingDay(targetDate) 15:00` 区间查询并完整保留 `impacts` 映射。
+  - **纯 ETF 盘前决策引擎、V27 归档表与反夕阳护栏**：新增 `backend/sql/V27__pre_market_etf_briefing.sql`（同步 `init.sql`）与 `PreMarketSchemaRepair` / `PreMarketSchemaRepairRunner` 幂等补建 `pre_market_etf_briefing` 与 `pre_market_etf_pick_track`；新增 `com.ai.daily.premarket` 包（`PreMarketEtfDTO`、`PreMarketEtfEngine`、`PreMarketEtfRepository`、`PreMarketEtfService`、`PreMarketEtfScheduler`、`PreMarketEtfController`）并在 `SecurityConfig` 接入 `/api/pre-market/**`；零持仓门槛覆盖全市场 30 只主流 ETF，融合隔夜五源精标资讯、隔夜外盘、`/market-flow` 昨日真实资金流与官方 ETF 份额净申赎、今日高星宏观日程、本地估值/3 年 CAGR 与实时 IOPV 溢价，清晰输出「长短共振 / 短线波段催化（1–2 周）/ 长线低估配置（6–24 月）/ 今日避坑防守」，并落实周期/弱势赛道长线熔断护栏与企微 4096 字节防截断紧凑推送。
+  - **09:26 集合竞价防追高哨兵 & 15:35 T+0/T+3/T+5 事后验证账本**：交易日 `09:26` 对今早进入关注榜的 ETF 拉取单次腾讯批量报价核验高开幅度与实时溢价并回写前端卡片（仅竞价透支/高溢价时发预警）；交易日 `15:35` 零外呼结算 T+0/T+3/T+5 实际涨跌幅与胜率统计。
+  - **盘前作战台前端与体验修复**：新增 `frontend/src/api/preMarket.ts`、`PreMarketBriefingPanel.tsx` 与 `PreMarketBriefingPanel.css`（100% 复用 `index.css` 语义 Token、0 硬编码色值）嵌入 `/market-watch` 顶部，并在首页 `InvestmentCockpitStrip.tsx` 增加盘前直达摘要条；修复 `/market-watch` 卡片中部留白（`align-items: start` + 移除 `margin-top: auto`）、将截断新闻标题 `#标签` 改为结构化研判因子标签，并打通云端实盘持仓与云端自选池联动。
 
 - 2026-12-15：完成「每日成交量与真实资金流账本（`/market-flow`）」全栈落地（ADR-037）：
   - **数据源探针先行验证**：新增 `automation/scripts/verify_market_flow_sources.py`（关闭系统代理 `trust_env=False`、不碰东财 `clist`），实测校验搜狐指数日线（268 交易日）、上交所官方 ETF 份额（全量 943 只 + 支持按 `STAT_DATE` 回溯）、深交所官方 ETF 份额（元数据精确披露日 + 36KB XLSX 全量 781 只精确到份）、东财数据中心两融汇总（`RPTA_RZRQ_LSHJ`）与港股通南向资金（`RPT_MUTUAL_DEAL_HISTORY`，百万港元）全部返回 200 且通过算术等式核验。

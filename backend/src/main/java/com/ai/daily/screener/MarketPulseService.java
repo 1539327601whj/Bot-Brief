@@ -2,6 +2,9 @@ package com.ai.daily.screener;
 
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
+import com.ai.daily.newsradar.NewsRadarDTO;
+import com.ai.daily.newsradar.NewsRadarRepository;
+import com.ai.daily.newsradar.NewsRadarRuleEngine;
 import com.ai.daily.screener.MarketPulseDTO.EtfPulseCard;
 import com.ai.daily.screener.MarketPulseDTO.GlobalBenchmarkCard;
 import com.ai.daily.screener.MarketPulseDTO.IndexCard;
@@ -31,6 +34,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -39,6 +43,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -69,6 +74,7 @@ public class MarketPulseService {
 
     public static final String EDITION_MARKET_PULSE = "market_watch_pulse";
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final DateTimeFormatter PULSE_DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final int MAX_CUSTOM_CODES = 15;
     private static final int MAX_SUPPLEMENT_NEWS_ETFS = 3;
     private static final int MAX_CACHE_KEYS = 16;
@@ -80,6 +86,8 @@ public class MarketPulseService {
     private final EtfResearch etfResearch;
     private final MarketPulseJournalService journalService;
     private final MarketPulseAlertSentinel alertSentinel;
+    @Nullable
+    private final NewsRadarRepository newsRadarRepository;
     private final AiClientService aiClientService;
     private final ReportService reportService;
     private final Clock clock;
@@ -104,6 +112,7 @@ public class MarketPulseService {
             EtfResearch etfResearch,
             MarketPulseJournalService journalService,
             MarketPulseAlertSentinel alertSentinel,
+            @Nullable NewsRadarRepository newsRadarRepository,
             AiClientService aiClientService,
             ReportService reportService,
             @Value("${market.pulse.intraday-ttl-minutes:3}") long intradayTtlMinutes,
@@ -111,7 +120,7 @@ public class MarketPulseService {
             @Value("${market.pulse.ai-timeout-ms:18000}") int aiTimeoutMs,
             @Value("${market.pulse.daily-enabled:true}") boolean dailyArchiveEnabled) {
         this(pulseClient, indexFundPool, valuationHistoryService, etfPriceHistoryService,
-                etfResearch, journalService, alertSentinel, aiClientService, reportService,
+                etfResearch, journalService, alertSentinel, newsRadarRepository, aiClientService, reportService,
                 intradayTtlMinutes, offHoursTtlMinutes, aiTimeoutMs, dailyArchiveEnabled,
                 Clock.system(SHANGHAI));
     }
@@ -127,7 +136,7 @@ public class MarketPulseService {
             int aiTimeoutMs,
             boolean dailyArchiveEnabled,
             Clock clock) {
-        this(pulseClient, indexFundPool, null, null, null, null, null,
+        this(pulseClient, indexFundPool, null, null, null, null, null, null,
                 aiClientService, reportService,
                 intradayTtlMinutes, offHoursTtlMinutes, aiTimeoutMs, dailyArchiveEnabled, clock);
     }
@@ -140,6 +149,7 @@ public class MarketPulseService {
             EtfResearch etfResearch,
             MarketPulseJournalService journalService,
             MarketPulseAlertSentinel alertSentinel,
+            @Nullable NewsRadarRepository newsRadarRepository,
             AiClientService aiClientService,
             ReportService reportService,
             long intradayTtlMinutes,
@@ -154,6 +164,7 @@ public class MarketPulseService {
         this.etfResearch = etfResearch;
         this.journalService = journalService;
         this.alertSentinel = alertSentinel;
+        this.newsRadarRepository = newsRadarRepository;
         this.aiClientService = aiClientService;
         this.reportService = reportService;
         this.intradayTtlMinutes = Math.max(1, intradayTtlMinutes);
@@ -229,12 +240,18 @@ public class MarketPulseService {
             if (sym != null) symbols.add(sym);
         }
 
-        // 1. 抓取实时报价（含 IOPV、折溢价率、量比、日内开高低）、全球隔夜风向、成交额历史、涨跌家数与 7x24 快讯
+        // 1. 抓取实时报价（含 IOPV、折溢价率、量比、日内开高低）、全球隔夜风向、成交额历史、涨跌家数
         Map<String, RawQuote> quotes = pulseClient.fetchQuotes(List.copyOf(symbols), degradations);
         Map<String, GlobalBenchmarkCard> globals = pulseClient.fetchGlobalBenchmarks();
         RawTurnoverHistory turnoverHistory = pulseClient.fetchTurnoverHistory(now.toLocalDate(), degradations);
         RawBreadthFlow breadthFlow = pulseClient.fetchMarketBreadthAndFlow(degradations);
-        List<RawNews> rawFeed = pulseClient.fetchSina7x24Feed(degradations);
+
+        // 1.5 优先复用五源持久化降噪资讯库（含跨源印证 + AI 精标 + 精准逐 ETF 方向映射），仅库不足时回退新浪瞬时流
+        RadarNewsBundle radarBundle = loadPersistedRadarNews(now);
+        List<RawNews> rawFeed = new ArrayList<>(radarBundle.rawFeed());
+        if (rawFeed.size() < 8) {
+            rawFeed.addAll(pulseClient.fetchSina7x24Feed(degradations));
+        }
 
         // 2. 组装全量 ETF 评估规格（默认 15 只 + 自选）
         List<EtfSpec> allSpecs = new ArrayList<>(MarketPulseRuleEngine.DEFAULT_ETFS);
@@ -250,18 +267,19 @@ public class MarketPulseService {
         }
 
         List<String> allEtfCodes = allSpecs.stream().map(EtfSpec::code).toList();
+        Map<String, List<PulseNewsItem>> preMappedByEtf = mapRadarImpactsToSpecs(allSpecs, radarBundle.byCanonicalCode());
 
         // 3. 零外呼读取本地同源前复权日线序列 + 本地指数 PE 历史分位（供四象限共振与历史回测账本结算）
         Map<String, List<PricePositionCalculator.Bar>> localSeries = loadLocalEtfSeries(allEtfCodes, now.toLocalDate(), quotes);
         Map<String, EtfValuationContext> valuationContexts = buildValuationContexts(allSpecs, localSeries);
 
-        // 4. 对快讯流命中不足的 ETF 补充东财专项资讯（带正文摘要）
-        Map<String, List<RawNews>> extraNewsByEtf = fetchSupplementalEtfNews(allSpecs, rawFeed);
+        // 4. 对快讯流与五源映射均命中不足的 ETF 补充东财专项资讯（带正文摘要）
+        Map<String, List<RawNews>> extraNewsByEtf = fetchSupplementalEtfNews(allSpecs, rawFeed, preMappedByEtf);
 
         // 5. 运行纯函数规则引擎
         PulseSnapshot evaluated = MarketPulseRuleEngine.evaluate(
                 now, quotes, globals, valuationContexts, breadthFlow, turnoverHistory,
-                rawFeed, extraNewsByEtf, allSpecs, degradations, null);
+                rawFeed, extraNewsByEtf, preMappedByEtf, allSpecs, degradations, null);
 
         // 6. 可选：DeepSeek AI 结构化融合研判
         if (allowAi && !evaluated.liveFeed().isEmpty()) {
@@ -269,7 +287,7 @@ public class MarketPulseService {
             if (aiEnhancement != null) {
                 evaluated = MarketPulseRuleEngine.evaluate(
                         now, quotes, globals, valuationContexts, breadthFlow, turnoverHistory,
-                        rawFeed, extraNewsByEtf, allSpecs, degradations, aiEnhancement);
+                        rawFeed, extraNewsByEtf, preMappedByEtf, allSpecs, degradations, aiEnhancement);
             }
         }
 
@@ -411,8 +429,103 @@ public class MarketPulseService {
         return List.copyOf(out);
     }
 
+    private record RadarNewsBundle(
+            List<RawNews> rawFeed,
+            Map<String, List<PulseNewsItem>> byCanonicalCode) {
+    }
+
+    private RadarNewsBundle loadPersistedRadarNews(LocalDateTime now) {
+        if (newsRadarRepository == null) {
+            return new RadarNewsBundle(List.of(), Map.of());
+        }
+        try {
+            LocalDate prevTrading = ChinaTradingCalendar.previousTradingDay(now.toLocalDate());
+            LocalDateTime prevClose = prevTrading.atTime(15, 0);
+            LocalDateTime floorWindow = now.minusHours(36);
+            LocalDateTime since = prevClose.isBefore(floorWindow) ? prevClose : floorWindow;
+            List<NewsRadarRepository.StoredNewsRow> rows = newsRadarRepository.queryPublishedBetween(since, now, 160);
+            if (rows == null || rows.isEmpty()) {
+                return new RadarNewsBundle(List.of(), Map.of());
+            }
+            List<RawNews> rawList = new ArrayList<>(rows.size());
+            Map<String, List<PulseNewsItem>> byCode = new HashMap<>();
+            for (NewsRadarRepository.StoredNewsRow r : rows) {
+                NewsRadarRuleEngine.AnalyzedNews n = r.news();
+                if (n == null || NewsRadarRuleEngine.isHardNoise(n.title(), n.content())) continue;
+                String srcLabel = n.corroboratedSources() != null && n.corroboratedSources().size() >= 2
+                        ? String.join("/", n.corroboratedSources().subList(0, Math.min(2, n.corroboratedSources().size()))) + "·多源"
+                        : (n.source() == null ? "7×24 财经快讯" : n.source());
+                String body = n.aiRefined() && n.aiNote() != null && !n.aiNote().isBlank()
+                        ? ("【AI精标】" + n.aiNote() + "\n" + (n.content() == null ? "" : n.content()))
+                        : (n.content() == null ? n.title() : n.content());
+                rawList.add(new RawNews(n.title(), body, n.publishedAt(), srcLabel, n.url(), n.rawTags()));
+
+                if (n.impacts() != null && !n.impacts().isEmpty()) {
+                    String pubStr = n.publishedAt() == null ? "" : n.publishedAt().format(PULSE_DT_FMT);
+                    boolean imp = NewsRadarDTO.TIER_L1.equals(n.tier()) || n.sourceImportant() || n.importanceScore() >= 60;
+                    for (NewsRadarDTO.ImpactTarget it : n.impacts()) {
+                        if (it.code() == null || it.relevanceScore() < 74) continue;
+                        String pol = switch (it.direction() == null ? "" : it.direction()) {
+                            case NewsRadarDTO.POLARITY_BULLISH -> MarketPulseDTO.SIGNAL_BULLISH;
+                            case NewsRadarDTO.POLARITY_BEARISH -> MarketPulseDTO.SIGNAL_BEARISH;
+                            default -> "NEUTRAL";
+                        };
+                        String polLabel = switch (pol) {
+                            case MarketPulseDTO.SIGNAL_BULLISH -> "偏利好";
+                            case MarketPulseDTO.SIGNAL_BEARISH -> "偏利空";
+                            default -> "中性";
+                        };
+                        String note = (n.aiRefined() && n.aiNote() != null && !n.aiNote().isBlank())
+                                ? ("AI精标：" + n.aiNote())
+                                : (it.reason() != null ? it.reason() : n.polarityReason());
+                        PulseNewsItem pItem = new PulseNewsItem(
+                                "radar-" + n.fingerprint() + "-" + it.code(),
+                                n.title(),
+                                body,
+                                pubStr,
+                                srcLabel,
+                                n.url(),
+                                n.rawTags() == null ? List.of() : n.rawTags(),
+                                pol,
+                                polLabel,
+                                n.tier() == null ? MarketPulseDTO.TIER_L3 : n.tier(),
+                                n.tierLabel() == null ? "L3 快讯" : n.tierLabel(),
+                                imp,
+                                note
+                        );
+                        byCode.computeIfAbsent(it.code(), k -> new ArrayList<>()).add(pItem);
+                    }
+                }
+            }
+            return new RadarNewsBundle(rawList, byCode);
+        } catch (Exception e) {
+            log.debug("市场观察读取五源资讯库跳过，将回退实时流：{}", e.getMessage());
+            return new RadarNewsBundle(List.of(), Map.of());
+        }
+    }
+
+    private static Map<String, List<PulseNewsItem>> mapRadarImpactsToSpecs(
+            List<EtfSpec> allSpecs, Map<String, List<PulseNewsItem>> byCanonical) {
+        if (byCanonical == null || byCanonical.isEmpty()) return Map.of();
+        Map<String, List<PulseNewsItem>> out = new HashMap<>();
+        for (EtfSpec spec : allSpecs) {
+            List<PulseNewsItem> direct = byCanonical.get(spec.code());
+            if (direct != null && !direct.isEmpty()) {
+                out.put(spec.code(), direct);
+                continue;
+            }
+            String canon = NewsRadarRuleEngine.canonicalTargetCode(spec.code(), spec.name());
+            if (canon != null && byCanonical.containsKey(canon)) {
+                out.put(spec.code(), byCanonical.get(canon));
+            }
+        }
+        return out;
+    }
+
     private Map<String, List<RawNews>> fetchSupplementalEtfNews(
-            List<EtfSpec> allSpecs, List<RawNews> globalRawFeed) {
+            List<EtfSpec> allSpecs,
+            List<RawNews> globalRawFeed,
+            Map<String, List<PulseNewsItem>> preMappedByEtf) {
         Map<String, List<RawNews>> extra = new LinkedHashMap<>();
         List<PulseNewsItem> cleanedGlobal = MarketPulseRuleEngine.cleanAndDeduplicateNews(globalRawFeed, false);
 
@@ -427,6 +540,8 @@ public class MarketPulseService {
         int fetchedCount = 0;
         for (EtfSpec spec : prioritized) {
             if (fetchedCount >= MAX_SUPPLEMENT_NEWS_ETFS) break;
+            List<PulseNewsItem> alreadyMapped = preMappedByEtf.get(spec.code());
+            if (alreadyMapped != null && !alreadyMapped.isEmpty()) continue;
             if (hasDirectHit(cleanedGlobal, spec.keywords())) continue;
             String keyword = spec.keywords().isEmpty() ? spec.name() : spec.keywords().get(0);
             List<RawNews> found = pulseClient.fetchEastMoneyNewsWithContent(keyword, 4);

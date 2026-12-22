@@ -1,5 +1,6 @@
 package com.ai.daily.portfolio;
 
+import com.ai.daily.newsradar.NewsRadarRuleEngine;
 import com.ai.daily.portfolio.PortfolioBriefingDTO.BriefingEventItem;
 import com.ai.daily.portfolio.PortfolioBriefingDTO.BriefingHistorySlot;
 import com.ai.daily.portfolio.PortfolioBriefingDTO.BriefingReportView;
@@ -157,28 +158,45 @@ public final class PortfolioBriefingEngine {
         for (BriefingEventItem ev : rawEvents) {
             String normTitle = ev.title().trim();
             if (!seenTitles.add(normTitle)) continue;
+            if (!"GLOBAL".equals(ev.tier()) && NewsRadarRuleEngine.isHardNoise(normTitle, "")) continue;
 
             List<String> hitCodes = new ArrayList<>();
             List<String> hitNames = new ArrayList<>();
             boolean isBroadL1 = MarketPulseDTO.TIER_L1.equals(ev.tier())
                     && containsAny(normTitle, BROAD_MACRO_KEYWORDS);
+            boolean hasPreMapped = ev.affectedCodes() != null && !ev.affectedCodes().isEmpty();
+            boolean foreignDomestic = !"GLOBAL".equals(ev.tier())
+                    && NewsRadarRuleEngine.isForeignDomesticContext(normTitle, "");
 
             for (HoldingView h : holdings) {
                 boolean matched = false;
+                BriefingEventItem matchedEv = ev;
                 if ("GLOBAL".equals(ev.tier())) {
                     matched = matchesGlobalToHolding(ev.id(), h);
+                } else if (hasPreMapped) {
+                    String canon = NewsRadarRuleEngine.canonicalTargetCode(h.rawCode(), h.name());
+                    int idx = findMappedIndex(ev.affectedCodes(), h.rawCode(), canon);
+                    if (idx >= 0) {
+                        matched = true;
+                        matchedEv = overridePolarityFromMappedName(ev, idx);
+                    } else if (isBroadL1 && !foreignDomestic && !"bond".equals(h.assetGroup()) && !"gold".equals(h.assetGroup())) {
+                        matched = true;
+                    }
                 } else {
-                    List<String> kws = holdingKeywords.getOrDefault(h.rawCode(), List.of());
-                    if (containsAny(normTitle, kws)) {
-                        matched = true;
-                    } else if (isBroadL1 && !"bond".equals(h.assetGroup()) && !"gold".equals(h.assetGroup())) {
-                        matched = true;
+                    boolean globalPriced = "gold".equals(h.assetGroup()) || "overseas".equals(h.assetGroup());
+                    if (!foreignDomestic || globalPriced) {
+                        List<String> kws = holdingKeywords.getOrDefault(h.rawCode(), List.of());
+                        if (containsAny(normTitle, kws)) {
+                            matched = true;
+                        } else if (isBroadL1 && !"bond".equals(h.assetGroup()) && !"gold".equals(h.assetGroup())) {
+                            matched = true;
+                        }
                     }
                 }
                 if (matched) {
                     hitCodes.add(h.rawCode());
                     hitNames.add(h.name());
-                    matchedByCode.get(h.rawCode()).add(ev);
+                    matchedByCode.get(h.rawCode()).add(matchedEv);
                 }
             }
 
@@ -775,6 +793,33 @@ public final class PortfolioBriefingEngine {
             return !"gold".equals(h.assetGroup()) && !"bond".equals(h.assetGroup());
         }
         return false;
+    }
+
+    private static int findMappedIndex(List<String> codes, String rawCode, String canonCode) {
+        if (codes == null || codes.isEmpty()) return -1;
+        for (int i = 0; i < codes.size(); i++) {
+            String c = codes.get(i);
+            if (c == null) continue;
+            if (c.equals(rawCode) || (canonCode != null && c.equals(canonCode))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static BriefingEventItem overridePolarityFromMappedName(BriefingEventItem ev, int idx) {
+        if (ev.affectedNames() == null || idx < 0 || idx >= ev.affectedNames().size()) return ev;
+        String label = ev.affectedNames().get(idx);
+        if (label == null) return ev;
+        if (label.contains("(利好)")) {
+            return new BriefingEventItem(ev.id(), ev.title(), ev.source(), ev.publishedAt(),
+                    ev.tier(), ev.tierLabel(), "POSITIVE", "偏利好", ev.affectedCodes(), ev.affectedNames(), ev.url());
+        }
+        if (label.contains("(利空)")) {
+            return new BriefingEventItem(ev.id(), ev.title(), ev.source(), ev.publishedAt(),
+                    ev.tier(), ev.tierLabel(), "NEGATIVE", "偏利空", ev.affectedCodes(), ev.affectedNames(), ev.url());
+        }
+        return ev;
     }
 
     private static int tierPriority(BriefingEventItem e) {

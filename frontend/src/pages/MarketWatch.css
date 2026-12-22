@@ -960,11 +960,12 @@
   color: var(--teal);
 }
 
-/* ETF 消息面卡片网格 */
+/* ETF 消息面卡片网格（顶部对齐，彻底消除左右卡片因消息条数不同造成的中部留白） */
 .mp-etf-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+  align-items: start;
 }
 
 .mp-etf-card {
@@ -1388,7 +1389,7 @@
 
 /* 关联新闻列表 */
 .mp-etf-news-box {
-  margin-top: auto;
+  margin-top: 2px;
   padding-top: 10px;
   border-top: 1px dashed var(--border-strong);
 }

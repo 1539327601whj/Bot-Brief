@@ -1491,6 +1491,46 @@
   font-weight: 700;
 }
 
+.cockpit-premarket-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 13px;
+  border: 1px solid rgba(var(--teal-rgb), 0.34);
+  background: rgba(var(--teal-rgb), 0.08);
+  text-decoration: none;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.cockpit-premarket-bar:hover {
+  border-color: rgba(var(--teal-rgb), 0.58);
+  background: rgba(var(--teal-rgb), 0.13);
+}
+
+.cockpit-pm-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.cockpit-pm-date {
+  color: var(--text);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cockpit-pm-summary {
+  color: var(--text-body-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
 .cockpit-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

@@ -506,3 +506,16 @@
   3. **读写分离、交易日双时点自动归档与前端独立工作台**：`/api/market-flow/dashboard`、`/etf/{code}/history`、`/sector/trend` 100% 零外呼（管理员与公开 Demo 只读），`POST /api/market-flow/sync` 仅限管理员并接入全局后台任务中心；交易日 `09:05`（T-1 终值份额与两融）、`15:40`（当日成交量、宽度、南向与行业拥挤度）、`19:30` 自动归档；前端新增 `/market-flow`（「成交与资金」）四页签研究看板及 CSV 总账导出（0 硬编码色值、0 合规禁止词）。
 - 取舍：ETF 每日份额追踪范围聚焦核心指数池 + 持仓/自选 + 沪深规模前 80 大主力 ETF，兼顾市场资金代表性与 MySQL 存储轻量；港股通南向资金保持原币种港元单独标注，不与人民币金额混加。
 - 回退：设置 `market-flow.scheduler.enabled=false` 即可关闭自动调度；V26 为完全独立增量表，不影响任何既有行情、筛选与持仓链路。
+
+
+## ADR-038 交易日盘前 ETF 作战简报、五源降噪打通、集合竞价防追高哨兵与 T+N 事后验证账本
+
+- 日期：2026-12-22
+- 状态：已采纳
+- 背景：用户专注 ETF 投资，核心诉求是每个交易日开盘前一眼看清「上一交易日收盘至今最重要的消息面」以及「今天哪些 ETF 利好、能不能进场、适合短线还是长线」。此前系统虽已建成五源资讯库（ADR-033）、持仓三时段研判（ADR-025）与真实资金流账本（ADR-037），但存在四大断层：（1）`/market-watch` 仍走单一新浪瞬时流 + 暴力子串匹配，导致海外新闻/社会噪音误贴到 A 股券商与消费 ETF；（2）盘前隔夜窗口写死 `minusDays(1)`，周一与节后首日漏掉整个周末/假期消息，且丢弃了 `market_news_item` 已精标的逐 ETF 方向映射；（3）盘前研判硬绑定云端持仓且开盘前错拿昨日涨跌否决隔夜新利好；（4）缺乏 09:26 集合竞价防追高核验与盘前建议事后胜率账本。
+- 决策：
+  1. **打通五源降噪持久化库与盘前语义保护**：`MarketPulseService` 优先读取 `NewsRadarRepository` 的持久化五源降噪/AI 精标资讯与逐标的 `ImpactTarget`，仅库不足时回退新浪瞬时流；`MarketPulseRuleEngine` 复用 `NewsRadarRuleEngine` 的硬噪音拦截、海外本土主体隔离与词边界匹配，移除非宽基 ETF 的大盘泛收评倒灌，并在 `PRE_OPEN` 时段停止用昨日收盘跌幅/上影线否决隔夜新利好；`PortfolioBriefingService` 同步修复盘前隔夜窗为 `ChinaTradingCalendar.previousTradingDay(targetDate) 15:00` 并保留 `impacts` 映射。
+  2. **独立「纯 ETF 盘前作战决策引擎」与 V27 归档表**：新增 `V27__pre_market_etf_briefing.sql`（同步 `init.sql`）与启动自愈 `PreMarketSchemaRepair` / `PreMarketSchemaRepairRunner` 幂等补建 `pre_market_etf_briefing` 与 `pre_market_etf_pick_track`；新增 `com.ai.daily.premarket` 包（`PreMarketEtfDTO`、`PreMarketEtfEngine`、`PreMarketEtfRepository`、`PreMarketEtfService`、`PreMarketEtfScheduler`、`PreMarketEtfController`），零持仓门槛覆盖全市场 30 只主流 ETF 赛道，融合隔夜五源精标资讯、隔夜外盘、昨日真实资金流（`/market-flow` 零外呼读库）、今日高星财经日历、指数 PE/1 年价位分位、实时 IOPV 溢价灯与 3 年 CAGR，清晰分档为「长短共振」「短线波段催化（1–2 周）」「长线低估配置（6–24 月）」「今日避坑防守」与「中性观察」。
+  3. **落地反夕阳长线护栏、09:26 集合竞价哨兵与 15:35 事后验证账本**：明确区分长线底仓白名单与纯周期/高波动波段赛道（地产、煤炭、能化、有色、养殖、券商、传媒游戏等仅入短线催化，不误导为长线底仓；3 年年化深跌且空头趋势同样熔断长线推荐）；交易日 `08:32` 预同步昨日官方资金流、`08:35` 补精标隔夜 L1 重磅、`08:40` 自动生成并按企微 4096 字节防截断紧凑版推送、`09:26` 单次腾讯批量核验今早看好 ETF 集合竞价高开/溢价（仅透支预警）、`15:35` 零外呼结算 T+0/T+3/T+5 胜率账本。
+  4. **统一盘前入口与体验精修**：在 `/market-watch` 顶部新增 `PreMarketBriefingPanel`（100% 复用语义 Token、0 硬编码色值），首页 `InvestmentCockpitStrip` 增加盘前作战简报直达条；修复 `/market-watch` 卡片中部留白（`align-items: start`）、将截断新闻标题 `#标签` 升级为结构化因子标签，并打通云端实盘持仓与云端自选联动。
+- 回退：设置 `pre-market.scheduler.enabled=false` 即可关闭盘前自动调度；V27 为独立增量表，零破坏既有持仓与行情接口。

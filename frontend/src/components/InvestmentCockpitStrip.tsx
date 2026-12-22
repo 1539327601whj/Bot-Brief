@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { fetchPortfolioOverview, type PortfolioOverviewView } from '../api/portfolio'
 import { fetchMacroCalendar, fetchNewsRadarFeed, type MacroCalendarEvent, type NewsItemView } from '../api/newsRadar'
+import { fetchPreMarketBriefing, type PreMarketBriefingView } from '../api/preMarket'
 import { listSavedStrategies, type SavedStrategySummary } from '../api/strategyBacktest'
 import { IconArrowRight } from './Icons'
 
@@ -29,6 +30,7 @@ function fmtMoney(v: number | null | undefined): string {
 
 export default function InvestmentCockpitStrip({ isAdmin, isDemo }: Props) {
   const [portfolio, setPortfolio] = useState<PortfolioOverviewView | null>(null)
+  const [preMarket, setPreMarket] = useState<PreMarketBriefingView | null>(null)
   const [topNews, setTopNews] = useState<NewsItemView[]>([])
   const [calEvents, setCalEvents] = useState<MacroCalendarEvent[]>([])
   const [calHoldingHits, setCalHoldingHits] = useState(0)
@@ -38,16 +40,20 @@ export default function InvestmentCockpitStrip({ isAdmin, isDemo }: Props) {
   useEffect(() => {
     let cancelled = false
     async function load() {
-      const [pfRes, newsRes, calRes, stratRes] = await Promise.allSettled([
+      const [pfRes, newsRes, calRes, stratRes, pmRes] = await Promise.allSettled([
         fetchPortfolioOverview(),
         fetchNewsRadarFeed({ range: '3d', limit: 10 }),
         fetchMacroCalendar(7),
         isAdmin && !isDemo ? listSavedStrategies() : Promise.resolve(null),
+        isAdmin || isDemo ? fetchPreMarketBriefing() : Promise.resolve(null),
       ])
       if (cancelled) return
 
       if (pfRes.status === 'fulfilled' && pfRes.value) {
         setPortfolio(pfRes.value)
+      }
+      if (pmRes.status === 'fulfilled' && pmRes.value?.code === 200 && pmRes.value.data) {
+        setPreMarket(pmRes.value.data)
       }
       if (newsRes.status === 'fulfilled' && newsRes.value) {
         const pool = newsRes.value.importantEffective.length > 0
@@ -101,6 +107,27 @@ export default function InvestmentCockpitStrip({ isAdmin, isDemo }: Props) {
           按 <kbd>Ctrl</kbd> + <kbd>K</kbd> 全局秒查标的
         </span>
       </div>
+
+      {(isAdmin || isDemo) && (
+        <Link to="/market-watch" className="cockpit-premarket-bar">
+          <div className="cockpit-pm-left">
+            <span className="cockpit-tag is-teal">🌅 盘前 ETF 作战简报</span>
+            {preMarket?.available ? (
+              <>
+                <strong className="cockpit-pm-date">{preMarket.tradeDate}</strong>
+                <span className="cockpit-pm-summary">{preMarket.marketSummary}</span>
+              </>
+            ) : (
+              <span className="cockpit-pm-summary">
+                交易日 08:40 自动汇聚昨收至今重磅消息与隔夜外盘，区分短线催化与长线低估 ETF 进场节奏
+              </span>
+            )}
+          </div>
+          <span className="cockpit-go">
+            {preMarket?.available ? '查看短/长线清单' : '前往盘前作战台'} <IconArrowRight size={12} />
+          </span>
+        </Link>
+      )}
 
       <div className="cockpit-grid">
         {/* 1. 实盘持仓概览 */}

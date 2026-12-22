@@ -74,6 +74,7 @@ public final class NewsRadarRuleEngine {
             "大桥主体", "主体结构贯通", "隧道贯通", "全线贯通", "高速公路通车", "正式通车", "合武高铁",
             "黎曼猜想", "数学猜想", "哥德巴赫", "论文手稿", "学术论文",
             "诺贝尔文学", "奥斯卡奖", "金球奖", "世界杯", "奥运会", "英超", "意甲", "NBA", "CBA",
+            "体育局长", "假赌黑", "饭圈", "科普要闻", "今日科普",
             "地方选举", "竞选活动", "阿玛尼", "路易威登", "古驰", "香奈儿", "依视路",
             "警方通报", "刑事拘留", "交通事故", "火灾事故", "涉嫌严重违纪违法", "接受纪律审查", "监察调查"
     );
@@ -1154,7 +1155,7 @@ public final class NewsRadarRuleEngine {
     private record BodyHit(String firstKeyword, int signalStrength) {}
 
     /** 检测是否为纯海外本土非中资事件（标题含具体外国地名/主体且全文无任何中国/中资锚点）。 */
-    private static boolean isForeignDomesticContext(String title, String content) {
+    public static boolean isForeignDomesticContext(String title, String content) {
         if (!containsAny(title, FOREIGN_COUNTRY_WORDS)) {
             return false;
         }
@@ -1163,8 +1164,8 @@ public final class NewsRadarRuleEngine {
     }
 
     /** 针对易误伤 ETF 的专项场景排除。 */
-    private static boolean isExcludedForTarget(String targetCode, String title, String content) {
-        String combined = title + "\n" + content;
+    public static boolean isExcludedForTarget(String targetCode, String title, String content) {
+        String combined = (title == null ? "" : title) + "\n" + (content == null ? "" : content);
         return switch (targetCode) {
             case "159206" -> // 国际海缆/气象/电视新闻顺带提了“卫星”，标题非航天卫星主角时排除
                     containsAny(title, "海缆", "海底光缆", "气象", "广播电视", "导航失灵")
@@ -1172,8 +1173,8 @@ public final class NewsRadarRuleEngine {
             case "515070" -> // 纯数学猜想/学术手稿非商业化算力事件排除
                     containsAny(combined, "黎曼猜想", "数学猜想", "手稿")
                             && !containsAny(combined, "算力", "芯片", "融资", "上市", "商业化", "业绩", "订单");
-            case "159672" -> // 消费者投诉/信息泄露非消费基本面排除
-                    containsAny(combined, "消费者信息", "消费投诉", "会员信息")
+            case "159672" -> // 消费者投诉/信息泄露/体育整顿非消费基本面排除
+                    containsAny(combined, "消费者信息", "消费投诉", "会员信息", "体育局", "假赌黑", "饭圈", "科普要闻")
                             && !containsAny(combined, "促消费", "扩内需", "社零", "白酒", "以旧换新", "消费股");
             case "159869" -> // 政治/博弈类“游戏规则/零和游戏”排除
                     containsAny(combined, "零和游戏", "政治游戏", "数字游戏")
@@ -1214,7 +1215,7 @@ public final class NewsRadarRuleEngine {
         return null;
     }
 
-    private static int countKeywordMatches(String text, String keyword) {
+    public static int countKeywordMatches(String text, String keyword) {
         if (text == null || keyword == null || keyword.isEmpty()) return 0;
         boolean asciiWord = isAsciiAlphaNum(keyword);
         int count = 0;

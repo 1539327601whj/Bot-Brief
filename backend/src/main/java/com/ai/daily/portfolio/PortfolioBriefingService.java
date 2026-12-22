@@ -17,6 +17,7 @@ import com.ai.daily.portfolio.PortfolioDTO.HoldingView;
 import com.ai.daily.portfolio.PortfolioDTO.PortfolioOverviewView;
 import com.ai.daily.portfolio.PortfolioDTO.PushReportResponse;
 import com.ai.daily.screener.AltQuoteSource;
+import com.ai.daily.screener.ChinaTradingCalendar;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
 import com.ai.daily.screener.IndexFundPool;
 import com.ai.daily.screener.MarketDataClient;
@@ -228,8 +229,8 @@ public class PortfolioBriefingService {
         // 2. 零东财外呼构建 47 池候选 ETF 事实（1 次腾讯批量报价 + 本地批量估值与日线）
         List<PortfolioBriefingEngine.EtfCandidateFacts> candidates = buildEtfCandidates(pulse, targetDate);
 
-        // 2.5 接通多源实时资讯库（新浪 + 同花顺 + 华尔街见闻持久化完整隔夜/当日流）+ 未来 48h 财经日历前瞻
-        List<BriefingEventItem> radarAndCalendarEvents = loadNewsRadarAndCalendarEvents(session, now, overview);
+        // 2.5 接通多源实时资讯库（新浪 + 同花顺 + 华尔街见闻 + 人民财讯 + 东财 7x24 持久化完整隔夜/当日流）+ 未来 48h 财经日历前瞻
+        List<BriefingEventItem> radarAndCalendarEvents = loadNewsRadarAndCalendarEvents(session, targetDate, now, overview);
 
         // 3. 规则引擎完成新闻匹配、逐只利好/利空与短长线底座 + 未持有 ETF 精选
         PortfolioBriefingEngine.ComputedBriefing computed = PortfolioBriefingEngine.compute(
@@ -536,20 +537,31 @@ public class PortfolioBriefingService {
     }
 
     private List<BriefingEventItem> loadNewsRadarAndCalendarEvents(
-            String session, LocalDateTime now, PortfolioOverviewView overview) {
+            String session, LocalDate targetDate, LocalDateTime now, PortfolioOverviewView overview) {
         List<BriefingEventItem> out = new ArrayList<>();
 
-        // 1. 拉取对应时段窗口的持久化多源实时资讯（隔夜 15:00 至早盘 / 午间半日 / 全天）
+        // 1. 拉取对应时段窗口的持久化多源实时资讯（盘前严格按上一交易日 15:00 至今日开盘前，覆盖周末与节假日）
         if (newsRadarRepository != null) {
             try {
-                LocalDateTime since = switch (session) {
-                    case PortfolioBriefingDTO.SESSION_PRE_MARKET -> now.toLocalDate().minusDays(1).atTime(15, 0);
-                    case PortfolioBriefingDTO.SESSION_MIDDAY -> now.toLocalDate().atTime(8, 30);
-                    default -> now.toLocalDate().atStartOfDay();
-                };
-                List<NewsRadarRepository.StoredNewsRow> rows = newsRadarRepository.queryPublishedSince(since, 80);
+                LocalDate effectiveDate = targetDate != null ? targetDate : now.toLocalDate();
+                LocalDateTime since;
+                LocalDateTime until;
+                if (PortfolioBriefingDTO.SESSION_PRE_MARKET.equals(session)) {
+                    LocalDate prevTradingDay = ChinaTradingCalendar.previousTradingDay(effectiveDate);
+                    since = prevTradingDay.atTime(15, 0);
+                    LocalDateTime preOpenCut = effectiveDate.atTime(9, 25);
+                    until = effectiveDate.equals(now.toLocalDate()) && now.isBefore(preOpenCut) ? now : preOpenCut;
+                } else if (PortfolioBriefingDTO.SESSION_MIDDAY.equals(session)) {
+                    since = effectiveDate.atTime(8, 30);
+                    until = effectiveDate.equals(now.toLocalDate()) ? now : effectiveDate.atTime(13, 0);
+                } else {
+                    since = effectiveDate.atStartOfDay();
+                    until = effectiveDate.equals(now.toLocalDate()) ? now : effectiveDate.atTime(23, 59, 59);
+                }
+                List<NewsRadarRepository.StoredNewsRow> rows = newsRadarRepository.queryPublishedBetween(since, until, 120);
                 for (NewsRadarRepository.StoredNewsRow r : rows) {
                     NewsRadarRuleEngine.AnalyzedNews n = r.news();
+                    if (n == null || NewsRadarRuleEngine.isHardNoise(n.title(), n.content())) continue;
                     String pol = switch (n.polarity()) {
                         case NewsRadarDTO.POLARITY_BULLISH -> "POSITIVE";
                         case NewsRadarDTO.POLARITY_BEARISH -> "NEGATIVE";
@@ -567,6 +579,17 @@ public class PortfolioBriefingService {
                     String src = n.corroboratedSources().size() >= 2
                             ? String.join("/", n.corroboratedSources()) + "（多源印证）"
                             : n.source();
+                    // 完整保留已精标的逐 ETF 传导映射，杜绝丢失 AI 语义精标与跨资产正反传导结论
+                    List<String> mappedCodes = new ArrayList<>();
+                    List<String> mappedNames = new ArrayList<>();
+                    if (n.impacts() != null) {
+                        for (NewsRadarDTO.ImpactTarget it : n.impacts()) {
+                            if (it.code() != null && it.relevanceScore() >= 74) {
+                                mappedCodes.add(it.code());
+                                mappedNames.add(it.name() + "(" + it.directionLabel() + ")");
+                            }
+                        }
+                    }
                     out.add(new BriefingEventItem(
                             "RADAR:" + n.fingerprint(),
                             title,
@@ -576,8 +599,8 @@ public class PortfolioBriefingService {
                             n.tierLabel(),
                             pol,
                             polLabel,
-                            List.of(),
-                            List.of(),
+                            List.copyOf(mappedCodes),
+                            List.copyOf(mappedNames),
                             n.url()));
                 }
             } catch (Exception e) {

@@ -1,5 +1,6 @@
 package com.ai.daily.screener;
 
+import com.ai.daily.newsradar.NewsRadarRuleEngine;
 import com.ai.daily.screener.MarketPulseDTO.BreadthView;
 import com.ai.daily.screener.MarketPulseDTO.EtfPulseCard;
 import com.ai.daily.screener.MarketPulseDTO.GlobalBenchmarkCard;
@@ -115,9 +116,9 @@ public final class MarketPulseRuleEngine {
             new EtfSpec("159847", "sz159847", "医疗ETF", CAT_SECTOR, "行业主题", null, false, false,
                     List.of("医疗", "医药", "创新药", "集采", "医保", "医疗器械", "CXO", "临床", "药监局", "生物医药")),
             new EtfSpec("159672", "sz159672", "主要消费ETF", CAT_SECTOR, "行业主题", null, false, false,
-                    List.of("消费", "白酒", "食品饮料", "促消费", "内需", "茅台", "社零", "乳品", "零售", "免税", "扩内需")),
+                    List.of("促消费", "扩内需", "内需", "社零", "社会消费品零售", "消费品零售", "消费板块", "大消费", "居民消费", "消费复苏", "白酒", "茅台", "五粮液", "食品饮料", "乳品", "零售额", "免税", "家电", "以旧换新")),
             new EtfSpec("512000", "sh512000", "券商ETF", CAT_SECTOR, "行业主题", null, false, false,
-                    List.of("券商", "证券", "资本市场", "证监会", "并购重组", "两市成交", "印花税", "互换便利", "投行", "两融")),
+                    List.of("券商", "证券公司", "证券板块", "资本市场", "证监会", "并购重组", "印花税", "互换便利", "投行", "两融")),
             new EtfSpec("512890", "sh512890", "红利低波ETF", CAT_DIVIDEND, "红利防御", "dividend", false, false,
                     List.of("红利", "高股息", "分红", "央企", "国企改革", "市值管理", "险资举牌", "银行", "煤炭", "公用事业", "长线资金")),
             new EtfSpec("518880", "sh518880", "黄金ETF", CAT_OVERSEAS_GOLD, "海外与黄金", "gold", false, true,
@@ -389,7 +390,7 @@ public final class MarketPulseRuleEngine {
     }
 
     /**
-     * 全量纯函数评估入口。
+     * 全量纯函数评估入口（兼容未传预映射资讯的旧调用）。
      */
     public static PulseSnapshot evaluate(
             LocalDateTime now,
@@ -404,13 +405,36 @@ public final class MarketPulseRuleEngine {
             List<String> degradations,
             AiEnhancement aiEnhancement
     ) {
+        return evaluate(now, quotesBySymbol, globalBySymbol, valuationByEtfCode, breadthFlow,
+                turnoverHistory, rawNewsList, extraNewsByEtfCode, Map.of(), etfSpecs, degradations, aiEnhancement);
+    }
+
+    /**
+     * 全量纯函数评估入口（支持直接消费五源持久化资讯库预映射与 AI 精标结果）。
+     */
+    public static PulseSnapshot evaluate(
+            LocalDateTime now,
+            Map<String, RawQuote> quotesBySymbol,
+            Map<String, GlobalBenchmarkCard> globalBySymbol,
+            Map<String, EtfValuationContext> valuationByEtfCode,
+            RawBreadthFlow breadthFlow,
+            RawTurnoverHistory turnoverHistory,
+            List<RawNews> rawNewsList,
+            Map<String, List<RawNews>> extraNewsByEtfCode,
+            Map<String, List<PulseNewsItem>> preMappedNewsByEtfCode,
+            List<EtfSpec> etfSpecs,
+            List<String> degradations,
+            AiEnhancement aiEnhancement
+    ) {
         Map<String, RawQuote> quotes = quotesBySymbol == null ? Map.of() : quotesBySymbol;
         Map<String, GlobalBenchmarkCard> globals = globalBySymbol == null ? Map.of() : globalBySymbol;
         Map<String, EtfValuationContext> valuations = valuationByEtfCode == null ? Map.of() : valuationByEtfCode;
+        Map<String, List<PulseNewsItem>> preMapped = preMappedNewsByEtfCode == null ? Map.of() : preMappedNewsByEtfCode;
         List<String> notes = new ArrayList<>(degradations == null ? List.of() : degradations);
 
         LocalDate marketDate = resolveMarketDate(now, quotes);
         MarketStatusInfo statusInfo = resolveMarketStatus(now, marketDate);
+        boolean preOpenSession = isPreOpenSession(now, marketDate, statusInfo.status());
 
         // 大盘核心指数点位
         List<IndexCard> indexCards = new ArrayList<>();
@@ -463,11 +487,12 @@ public final class MarketPulseRuleEngine {
                     ? List.of()
                     : extraNewsByEtfCode.getOrDefault(spec.code(), List.of());
             List<PulseNewsItem> extraCleaned = cleanAndDeduplicateNews(extraRaw, spec.gold());
+            List<PulseNewsItem> preMappedForEtf = preMapped.getOrDefault(spec.code(), List.of());
             EtfValuationContext valCtx = valuations.get(spec.code());
 
             EtfPulseCard ruleCard = evaluateOneEtf(
-                    now, spec, !defaultCodes.contains(spec.code()), q, valCtx,
-                    marketPct, cleanedFeed, extraCleaned);
+                    now, preOpenSession, spec, !defaultCodes.contains(spec.code()), q, valCtx,
+                    marketPct, cleanedFeed, extraCleaned, preMappedForEtf);
 
             AiEtfOpinion aiOp = (aiEnhancement != null && aiEnhancement.etfOpinions() != null)
                     ? aiEnhancement.etfOpinions().get(spec.code())
@@ -551,6 +576,9 @@ public final class MarketPulseRuleEngine {
         for (RawNews raw : ordered) {
             TitleAndBody tb = extractTitleAndContent(raw.rawTitle(), raw.rawContent());
             if (tb.title().length() < 5) continue;
+            if (NewsRadarRuleEngine.isHardNoise(tb.title(), tb.content())) {
+                continue;
+            }
 
             String urlKey = NewsDigestService.normalizeUrl(raw.url());
             if (!urlKey.isEmpty() && seenUrls.contains(urlKey)) {
@@ -772,19 +800,35 @@ public final class MarketPulseRuleEngine {
 
     private static EtfPulseCard evaluateOneEtf(
             LocalDateTime now,
+            boolean preOpenSession,
             EtfSpec spec,
             boolean isCustom,
             RawQuote quote,
             EtfValuationContext valCtx,
             BigDecimal marketPct,
             List<PulseNewsItem> globalFeed,
-            List<PulseNewsItem> extraSpecificNews
+            List<PulseNewsItem> extraSpecificNews,
+            List<PulseNewsItem> preMappedNews
     ) {
         List<PulseNewsItem> matched = new ArrayList<>();
         Set<String> seenKeys = new LinkedHashSet<>();
 
+        // 1. 优先采纳五源资讯雷达 + DeepSeek 语义精标已精确映射的逐标的新闻（零误贴）
+        if (preMappedNews != null) {
+            for (PulseNewsItem item : preMappedNews) {
+                if (item == null || NewsRadarRuleEngine.isHardNoise(item.title(), item.content())) continue;
+                if (!isEligibleForEtf(spec, item)) continue;
+                String k = NewsDigestService.normalizeTitle(item.title());
+                if (seenKeys.add(k)) {
+                    matched.add(item);
+                }
+            }
+        }
+
+        // 2. 补充全局快讯流中的高置信匹配（强制国别主体隔离、场景排除、标题优先与非宽基屏蔽泛收评）
         for (PulseNewsItem item : globalFeed) {
-            if (matchesKeywords(item, spec.keywords())) {
+            if (!isEligibleForEtf(spec, item)) continue;
+            if (matchesKeywordsPrecisely(item, spec.keywords())) {
                 PulseNewsItem contextual = spec.gold() ? reevaluateForGold(item) : item;
                 String k = NewsDigestService.normalizeTitle(contextual.title());
                 if (seenKeys.add(k)) {
@@ -793,7 +837,8 @@ public final class MarketPulseRuleEngine {
             }
         }
         for (PulseNewsItem item : extraSpecificNews) {
-            if (matchesKeywords(item, spec.keywords()) || matchesNameLoosely(item, spec.name())) {
+            if (!isEligibleForEtf(spec, item)) continue;
+            if (matchesKeywordsPrecisely(item, spec.keywords()) || matchesNameLoosely(item, spec.name())) {
                 String k = NewsDigestService.normalizeTitle(item.title());
                 if (seenKeys.add(k)) {
                     matched.add(item);
@@ -801,10 +846,14 @@ public final class MarketPulseRuleEngine {
             }
         }
 
+        // 仅宽基 ETF 允许用国家级 L1 宏观政策（排除日常收评/午评/科普）兜底；行业/红利/海外无专属新闻时留空，杜绝凑数误导
         boolean usedMacroFallback = false;
-        if (matched.isEmpty() && !spec.qdii() && !spec.gold()) {
+        if (matched.isEmpty() && CAT_BROAD.equals(spec.category())) {
             for (PulseNewsItem item : globalFeed) {
-                if (item.important() && matchesKeywords(item, MACRO_ANCHOR_WORDS)) {
+                if (MarketPulseDTO.TIER_L1.equals(item.tier())
+                        && !isBroadMarketRecapNoise(item.title())
+                        && !NewsRadarRuleEngine.isForeignDomesticContext(item.title(), item.content())
+                        && matchesKeywordsPrecisely(item, MACRO_ANCHOR_WORDS)) {
                     matched.add(item);
                     usedMacroFallback = true;
                     if (matched.size() >= 2) break;
@@ -823,7 +872,6 @@ public final class MarketPulseRuleEngine {
         int bullishNews = 0;
         int bearishNews = 0;
         int l1BullishCount = 0;
-        List<String> catalysts = new ArrayList<>();
 
         for (PulseNewsItem n : topNews) {
             double tierMul = switch (n.tier()) {
@@ -844,27 +892,29 @@ public final class MarketPulseRuleEngine {
                 newsScore -= weight;
                 bearishNews++;
             }
-            if (catalysts.size() < 3) {
-                catalysts.add(shortCatalystLabel(n.title()));
-            }
         }
 
-        // 量价真伪成色校验（识别放量真认 vs 冲高回落一日游利好兑现）
-        PriceVolumeVerifyView tapeVerify = evaluateTapeVerify(quote, newsScore);
+        // 量价真伪成色校验（盘前时段行情为上一交易日收盘，不误标为当日盘面量价）
+        PriceVolumeVerifyView tapeVerify = preOpenSession
+                ? new PriceVolumeVerifyView("UNAVAILABLE", "盘前·待开盘确认", null, null,
+                        "当前处于开盘前窗口，行情展示上一交易日收盘价，量价成色待 09:30 开盘后验证")
+                : evaluateTapeVerify(quote, newsScore);
 
         // 实时 IOPV 溢价率风控熔断灯
         PremiumRiskView premiumRisk = evaluatePremiumRisk(quote, spec.qdii());
 
         BigDecimal pct = quote == null ? null : quote.pctChange();
         double priceScore = 0.0;
-        if (pct != null) {
+        if (!preOpenSession && pct != null) {
             double p = pct.doubleValue();
             priceScore = Math.max(-28.0, Math.min(28.0, p * 14.0));
         }
-        if ("CONFIRMED_STRONG".equals(tapeVerify.verifyCode())) {
-            priceScore += 8.0;
-        } else if ("FADE_WARNING".equals(tapeVerify.verifyCode())) {
-            priceScore -= 12.0;
+        if (!preOpenSession) {
+            if ("CONFIRMED_STRONG".equals(tapeVerify.verifyCode())) {
+                priceScore += 8.0;
+            } else if ("FADE_WARNING".equals(tapeVerify.verifyCode())) {
+                priceScore -= 12.0;
+            }
         }
 
         int totalScore = (int) Math.round(Math.max(-100.0, Math.min(100.0, newsScore + priceScore)));
@@ -874,11 +924,12 @@ public final class MarketPulseRuleEngine {
         String rationale;
 
         double pctVal = pct == null ? 0.0 : pct.doubleValue();
-        boolean conflictPositiveNewsDropPrice = newsScore >= 12.0 && pct != null && pctVal <= -1.6;
-        boolean conflictNegativeNewsStrongPrice = newsScore <= -12.0 && pct != null && pctVal >= 1.6;
-        boolean intradayFadeTrap = "FADE_WARNING".equals(tapeVerify.verifyCode()) && l1BullishCount == 0;
+        // 盘前不拿上一交易日涨跌或昨日冲高回落去否决昨夜今晨新出的利好/利空消息
+        boolean conflictPositiveNewsDropPrice = !preOpenSession && newsScore >= 12.0 && pct != null && pctVal <= -1.6;
+        boolean conflictNegativeNewsStrongPrice = !preOpenSession && newsScore <= -12.0 && pct != null && pctVal >= 1.6;
+        boolean intradayFadeTrap = !preOpenSession && "FADE_WARNING".equals(tapeVerify.verifyCode()) && l1BullishCount == 0;
 
-        if (usedMacroFallback && Math.abs(pctVal) < 1.5) {
+        if (usedMacroFallback && (preOpenSession || Math.abs(pctVal) < 1.5)) {
             signal = MarketPulseDTO.SIGNAL_WAIT;
             headline = "行业专属催化平淡，随大盘缩量/震荡整理";
             rationale = buildFallbackRationale(spec, pct, marketPct, topNews);
@@ -897,24 +948,24 @@ public final class MarketPulseRuleEngine {
             headline = "消息面存在扰动但盘面抗跌，多空分歧观察";
             rationale = String.format("资讯端有 %d 条偏空扰动，但 %s 当日逆势上涨 %s%%，显示资金存在承接分歧，暂按震荡等待观察持续性。",
                     bearishNews, spec.name(), scale2(pct));
-        } else if (totalScore >= 20 && (bullishNews > 0 || pctVal >= 1.3)) {
+        } else if (totalScore >= 20 && (bullishNews > 0 || (!preOpenSession && pctVal >= 1.3))) {
             signal = MarketPulseDTO.SIGNAL_BULLISH;
             headline = l1BullishCount > 0
-                    ? "L1 硬核利好催化，情绪与盘面偏积极"
+                    ? "L1 硬核利好催化，情绪与预期偏积极"
                     : (bullishNews > 0 ? "政策/产业正向消息催化，短线情绪偏暖" : "盘面资金表现活跃，情绪偏暖支撑");
-            rationale = buildSignalRationale(spec, signal, bullishNews, bearishNews, pct, topNews);
-        } else if (totalScore <= -20 && (bearishNews > 0 || pctVal <= -1.3)) {
+            rationale = buildSignalRationale(spec, signal, bullishNews, bearishNews, preOpenSession ? null : pct, topNews);
+        } else if (totalScore <= -20 && (bearishNews > 0 || (!preOpenSession && pctVal <= -1.3))) {
             signal = MarketPulseDTO.SIGNAL_BEARISH;
             headline = bearishNews > 0
                     ? "负面消息或压制因素发酵，短线情绪承压"
                     : "消息面缺乏新催化且盘面走弱承压";
-            rationale = buildSignalRationale(spec, signal, bullishNews, bearishNews, pct, topNews);
+            rationale = buildSignalRationale(spec, signal, bullishNews, bearishNews, preOpenSession ? null : pct, topNews);
         } else {
             signal = MarketPulseDTO.SIGNAL_WAIT;
             headline = (bullishNews > 0 && bearishNews > 0)
                     ? "多空消息交织博弈，方向待进一步明朗"
                     : "暂无单边强催化，维持区间震荡等待";
-            rationale = buildSignalRationale(spec, signal, bullishNews, bearishNews, pct, topNews);
+            rationale = buildSignalRationale(spec, signal, bullishNews, bearishNews, preOpenSession ? null : pct, topNews);
         }
 
         // 高溢价风控提示自动前置写入理由
@@ -929,6 +980,10 @@ public final class MarketPulseRuleEngine {
 
         // 「消息面 × 估值分位」四象限共振评估
         ValuationQuadrantView quadrant = evaluateQuadrant(signal, valCtx, spec.gold());
+
+        // 结构化因子标签（替代旧版截断新闻标题的伪 hashtag，彻底消除与下方新闻列表重复）
+        List<String> catalysts = buildFactorCatalysts(signal, bullishNews, bearishNews, l1BullishCount,
+                topNews, quadrant, premiumRisk, tapeVerify, preOpenSession);
 
         return new EtfPulseCard(
                 spec.code(),
@@ -1309,8 +1364,7 @@ public final class MarketPulseRuleEngine {
     }
 
     private static MarketStatusInfo resolveMarketStatus(LocalDateTime now, LocalDate marketDate) {
-        DayOfWeek dow = now.getDayOfWeek();
-        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY || !marketDate.equals(now.toLocalDate())) {
+        if (!ChinaTradingCalendar.isTradingDay(now.toLocalDate())) {
             return new MarketStatusInfo("CLOSED", "已收盘");
         }
         LocalTime t = now.toLocalTime();
@@ -1319,6 +1373,9 @@ public final class MarketPulseRuleEngine {
         }
         if (t.isBefore(LocalTime.of(9, 30))) {
             return new MarketStatusInfo("CALL_AUCTION", "集合竞价");
+        }
+        if (!marketDate.equals(now.toLocalDate())) {
+            return new MarketStatusInfo("CLOSED", "已收盘");
         }
         if (!t.isAfter(LocalTime.of(11, 30))) {
             return new MarketStatusInfo("TRADING", "交易中");
@@ -1487,15 +1544,115 @@ public final class MarketPulseRuleEngine {
         return sb.isEmpty() ? "实时汇总大盘点位与主流 ETF 最新消息面动态" : sb.toString();
     }
 
-    private static boolean matchesKeywords(PulseNewsItem item, List<String> keywords) {
-        if (keywords == null || keywords.isEmpty()) return false;
-        String haystack = (item.title() + " " + item.content()).toLowerCase(Locale.ROOT);
+    private static boolean isPreOpenSession(LocalDateTime now, LocalDate marketDate, String status) {
+        if ("PRE_OPEN".equals(status) || "CALL_AUCTION".equals(status)) {
+            return true;
+        }
+        return now != null
+                && ChinaTradingCalendar.isTradingDay(now.toLocalDate())
+                && now.toLocalTime().isBefore(LocalTime.of(9, 30))
+                && (marketDate == null || !marketDate.equals(now.toLocalDate()));
+    }
+
+    private static boolean isBroadMarketRecapNoise(String title) {
+        if (title == null || title.isBlank()) return false;
+        return title.contains("收评") || title.contains("午评") || title.contains("早评")
+                || title.contains("ETF两市成交额") || title.contains("两市成交额报");
+    }
+
+    private static boolean isEligibleForEtf(EtfSpec spec, PulseNewsItem item) {
+        if (spec == null || item == null) return false;
+        String title = item.title() == null ? "" : item.title();
+        String content = item.content() == null ? "" : item.content();
+        if (NewsRadarRuleEngine.isHardNoise(title, content)) {
+            return false;
+        }
+        // 纯海外本土事件禁止误贴国内行业/宽基/红利 ETF（跨境/黄金/全球定价半导体除外）
+        boolean globalPriced = spec.qdii() || spec.gold() || "512480".equals(spec.code());
+        if (!globalPriced && NewsRadarRuleEngine.isForeignDomesticContext(title, content)) {
+            return false;
+        }
+        if (NewsRadarRuleEngine.isExcludedForTarget(spec.code(), title, content)) {
+            return false;
+        }
+        // 非宽基 ETF 屏蔽“A股收评/午评/ETF两市成交额”类大盘泛播报，避免冲淡行业专属消息
+        if (!CAT_BROAD.equals(spec.category()) && isBroadMarketRecapNoise(title)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean matchesKeywordsPrecisely(PulseNewsItem item, List<String> keywords) {
+        if (item == null || keywords == null || keywords.isEmpty()) return false;
+        String title = item.title() == null ? "" : item.title();
+        String content = item.content() == null ? "" : item.content();
+        // 1. 标题精准命中（带 ASCII 词边界校验，杜绝 AIRBUS/DETAIL 误中 AI）
         for (String kw : keywords) {
-            if (kw != null && !kw.isBlank() && haystack.contains(kw.toLowerCase(Locale.ROOT))) {
+            if (kw != null && !kw.isBlank() && NewsRadarRuleEngine.countKeywordMatches(title, kw) > 0) {
                 return true;
             }
         }
-        return false;
+        // 2. 正文命中需满足高信号强度（出现 >= 2 次或命中 >= 2 个不同关键词，或为 L1/L2 重磅），防止正文顺带一提误关联
+        int distinct = 0;
+        int total = 0;
+        for (String kw : keywords) {
+            if (kw == null || kw.isBlank()) continue;
+            int cnt = NewsRadarRuleEngine.countKeywordMatches(content, kw);
+            if (cnt > 0) {
+                distinct++;
+                total += cnt;
+            }
+        }
+        boolean strongTier = MarketPulseDTO.TIER_L1.equals(item.tier()) || MarketPulseDTO.TIER_L2.equals(item.tier());
+        return distinct >= 2 || total >= 2 || (strongTier && total >= 1);
+    }
+
+    private static List<String> buildFactorCatalysts(
+            String signal,
+            int bullishNews,
+            int bearishNews,
+            int l1BullishCount,
+            List<PulseNewsItem> topNews,
+            ValuationQuadrantView quadrant,
+            PremiumRiskView premiumRisk,
+            PriceVolumeVerifyView tapeVerify,
+            boolean preOpenSession) {
+        List<String> tags = new ArrayList<>();
+        if (l1BullishCount > 0) {
+            tags.add("L1硬核催化");
+        } else if (bullishNews > 0 && bearishNews == 0) {
+            tags.add("正向消息" + bullishNews + "条");
+        } else if (bearishNews > 0 && bullishNews == 0) {
+            tags.add("偏空扰动" + bearishNews + "条");
+        } else if (bullishNews > 0 && bearishNews > 0) {
+            tags.add("多空分歧" + bullishNews + "多/" + bearishNews + "空");
+        }
+        boolean hasMultiSource = topNews.stream().anyMatch(n -> n.source() != null && n.source().contains("多源"));
+        if (hasMultiSource && tags.size() < 3) {
+            tags.add("多源印证");
+        }
+        if (preOpenSession && tags.size() < 3) {
+            tags.add("盘前隔夜研判");
+        }
+        if (quadrant != null && tags.size() < 3) {
+            switch (quadrant.quadrantCode()) {
+                case "LOW_BULLISH" -> tags.add("长短共振关注");
+                case "LOW_ACCUMULATE" -> tags.add("长线低估区");
+                case "HIGH_HARVEST" -> tags.add("高位防兑现");
+                case "HIGH_DEFEND" -> tags.add("高位严防守");
+                default -> { /* skip */ }
+            }
+        }
+        if (premiumRisk != null && ("DANGER".equals(premiumRisk.level()) || "WARN".equals(premiumRisk.level())) && tags.size() < 3) {
+            tags.add("注意场内溢价");
+        }
+        if (!preOpenSession && tapeVerify != null && "CONFIRMED_STRONG".equals(tapeVerify.verifyCode()) && tags.size() < 3) {
+            tags.add("放量收强确认");
+        }
+        if (tags.isEmpty() && MarketPulseDTO.SIGNAL_WAIT.equals(signal)) {
+            tags.add("暂缺单边催化");
+        }
+        return tags.size() <= 3 ? List.copyOf(tags) : List.copyOf(tags.subList(0, 3));
     }
 
     private static boolean matchesNameLoosely(PulseNewsItem item, String etfName) {

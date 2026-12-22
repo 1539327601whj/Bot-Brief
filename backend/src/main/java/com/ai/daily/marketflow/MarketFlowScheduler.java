@@ -49,6 +49,19 @@ public class MarketFlowScheduler implements ApplicationRunner {
         }
     }
 
+    @Scheduled(cron = "${market-flow.scheduler.early-morning-cron:0 32 8 * * MON-FRI}", zone = "Asia/Shanghai")
+    public void runEarlyMorningOfficialSync() {
+        if (!enabled || !ChinaTradingCalendar.isTradingDay(LocalDate.now(CN))) return;
+        try {
+            var report = marketFlowService.syncMorningOfficial();
+            log.info("盘前 08:32 官方资金流预同步完成：两融={}天，上交所ETF={}行，深交所ETF={}行，重算净申赎={}行",
+                    report.marginDaysWritten(), report.sseEtfRowsWritten(),
+                    report.szseEtfRowsWritten(), report.etfFlowRecomputed());
+        } catch (Exception e) {
+            log.debug("盘前 08:32 官方资金流预同步跳过（将由 09:05 补采）：{}", e.getMessage());
+        }
+    }
+
     @Scheduled(cron = "${market-flow.scheduler.morning-cron:0 5 9 * * MON-FRI}", zone = "Asia/Shanghai")
     public void runMorningOfficialSync() {
         if (!enabled || !ChinaTradingCalendar.isTradingDay(LocalDate.now(CN))) return;

@@ -225,6 +225,73 @@ class MarketPulseRuleEngineTest {
         assertThat(snap.overview().turnover().changeLabel()).contains("较上日同期放量 +1500亿");
     }
 
+    @Test
+    void filtersRealWorldForeignNoiseSportsNoiseAndPreOpenDoesNotVetoWithYesterdayDrop() {
+        // 还原线上截图中的真实误匹配样本：
+        // 1. 菲律宾证监会 -> 不得误贴到 A 股券商 ETF (512000)
+        // 2. 全国体育局长会议整治假赌黑/饭圈 -> 不得误贴到主要消费 ETF (159672)
+        // 3. 今日科普要闻 / A股收评 -> 不得误贴到红利低波 ETF (512890)
+        // 4. 盘前 08:40 时段，半导体昨跌 -2.4% 但隔夜出 L1 利好 -> 不得拿昨日下跌否决今日盘前利好
+        LocalDateTime preOpenNow = LocalDateTime.of(2026, 12, 22, 8, 40, 0);
+        LocalDateTime prevCloseTime = LocalDateTime.of(2026, 12, 21, 15, 0, 0);
+        Map<String, RawQuote> quotes = Map.of(
+                "sh000001", new RawQuote("sh000001", "000001", "上证指数",
+                        new BigDecimal("3400.00"), new BigDecimal("3410.00"),
+                        new BigDecimal("-10.00"), new BigDecimal("-0.29"),
+                        new BigDecimal("600000000000"), null, prevCloseTime, "tencent"),
+                "sh512000", new RawQuote("sh512000", "512000", "券商ETF",
+                        new BigDecimal("0.459"), new BigDecimal("0.461"),
+                        new BigDecimal("-0.002"), new BigDecimal("-0.43"),
+                        new BigDecimal("350000000"), new BigDecimal("32170000000"), prevCloseTime, "tencent"),
+                "sz159672", new RawQuote("sz159672", "159672", "主要消费ETF",
+                        new BigDecimal("0.689"), new BigDecimal("0.683"),
+                        new BigDecimal("0.006"), new BigDecimal("0.88"),
+                        new BigDecimal("6000000"), new BigDecimal("70000000"), prevCloseTime, "tencent"),
+                "sh512890", new RawQuote("sh512890", "512890", "红利低波ETF",
+                        new BigDecimal("1.237"), new BigDecimal("1.226"),
+                        new BigDecimal("0.011"), new BigDecimal("0.90"),
+                        new BigDecimal("700000000"), new BigDecimal("29240000000"), prevCloseTime, "tencent"),
+                "sh512480", new RawQuote("sh512480", "512480", "半导体ETF",
+                        new BigDecimal("0.980"), new BigDecimal("1.005"),
+                        new BigDecimal("-0.025"), new BigDecimal("-2.49"),
+                        new BigDecimal("1800000000"), new BigDecimal("22000000000"), prevCloseTime, "tencent")
+        );
+
+        List<RawNews> rawNews = List.of(
+                new RawNews("", "【菲律宾证监会推出费用优惠 鼓励企业公开发行】菲律宾证券监管机构宣布新规。",
+                        LocalDateTime.of(2026, 12, 21, 14, 45), "新浪财经 7x24", "https://example.com/ph", List.of("国际")),
+                new RawNews("", "【全国体育局长会议召开：稳步整治“假赌黑”、“饭圈”等突出问题】推动体育消费健康发展。",
+                        LocalDateTime.of(2026, 12, 21, 14, 24), "新浪财经 7x24", "https://example.com/sport", List.of("宏观")),
+                new RawNews("", "【今日科普要闻】科普活动在多地举办，关注健康生活。",
+                        LocalDateTime.of(2026, 12, 21, 14, 0), "新浪财经 7x24", "https://example.com/sci", List.of("焦点")),
+                new RawNews("", "【A股收评：创业板指、科创50指数双双跌超3%】两市成交额缩量。",
+                        LocalDateTime.of(2026, 12, 21, 15, 2), "新浪财经 7x24", "https://example.com/close", List.of("A股", "焦点")),
+                new RawNews("", "【国务院印发半导体国产芯片千亿元专项补贴扶持方案】算力芯片国产替代超预期加速。",
+                        LocalDateTime.of(2026, 12, 21, 20, 30), "人民财讯", "https://example.com/semi-l1", List.of("宏观", "焦点"))
+        );
+
+        List<EtfSpec> specs = List.of(
+                MarketPulseRuleEngine.DEFAULT_ETFS.get(9),  // 512000 券商
+                MarketPulseRuleEngine.DEFAULT_ETFS.get(8),  // 159672 主要消费
+                MarketPulseRuleEngine.DEFAULT_ETFS.get(10), // 512890 红利低波
+                MarketPulseRuleEngine.DEFAULT_ETFS.get(4)   // 512480 半导体
+        );
+
+        PulseSnapshot snap = MarketPulseRuleEngine.evaluate(
+                preOpenNow, quotes, null, null, rawNews, Map.of(), specs, List.of(), null);
+
+        assertThat(snap.marketStatus()).isEqualTo("PRE_OPEN");
+        assertThat(findCard(snap, "512000").news()).isEmpty();
+        assertThat(findCard(snap, "159672").news()).isEmpty();
+        assertThat(findCard(snap, "159672").signal()).isEqualTo(MarketPulseDTO.SIGNAL_WAIT);
+        assertThat(findCard(snap, "512890").news()).isEmpty();
+
+        // 盘前时段，半导体虽昨跌 -2.49%，但昨晚获 L1 重磅利好 -> 仍应判 BULLISH，且量价标明「盘前·待开盘确认」
+        EtfPulseCard semi = findCard(snap, "512480");
+        assertThat(semi.signal()).isEqualTo(MarketPulseDTO.SIGNAL_BULLISH);
+        assertThat(semi.tapeVerify().verifyLabel()).contains("盘前");
+    }
+
     private static EtfPulseCard findCard(PulseSnapshot snap, String code) {
         return snap.etfs().stream()
                 .filter(c -> code.equals(c.code()))

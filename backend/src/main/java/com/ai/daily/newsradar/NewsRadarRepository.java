@@ -204,6 +204,21 @@ public class NewsRadarRepository {
                 lim);
     }
 
+    /** 按精确时间区间 [from, to] 拉取高权重多源资讯（专供盘前隔夜窗口 [上个交易日15:00, 今日09:25] 精准回看）。 */
+    public List<StoredNewsRow> queryPublishedBetween(LocalDateTime from, LocalDateTime to, int maxRows) {
+        int lim = Math.max(10, Math.min(500, maxRows));
+        if (to == null) {
+            return queryPublishedSince(from, lim);
+        }
+        return jdbcTemplate.query(
+                "SELECT " + SELECT_COLS + "FROM market_news_item WHERE published_at >= ? AND published_at <= ? "
+                        + "ORDER BY importance_score DESC, published_at DESC LIMIT ?",
+                (rs, i) -> mapRow(rs),
+                Timestamp.valueOf(from),
+                Timestamp.valueOf(to),
+                lim);
+    }
+
     /** 零外呼按标的/个股代码拉取近 N 天关联新闻（供代码查询、AI 对话与低估精选横向排雷调用）。 */
     public List<StoredNewsRow> queryRecentForCode(String canonicalCode, String rawCode, LocalDate fromDate, int limit) {
         int lim = Math.max(1, Math.min(40, limit));

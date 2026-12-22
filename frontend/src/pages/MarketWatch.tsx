@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
+import PreMarketBriefingPanel from '../components/PreMarketBriefingPanel'
 import TaskStatusBanner from '../components/TaskStatusBanner'
 import { useAuth } from '../context/AuthContext'
+import {
+  fetchPortfolioOverview,
+  fetchPortfolioWatchlist,
+  type HoldingView as CloudHoldingView,
+} from '../api/portfolio'
 import {
   getPageStateCache,
   runBackgroundTask,
@@ -355,11 +361,33 @@ export default function MarketWatch() {
   const portfolioStorageKey = `briefmind_etf_portfolio_v1_${user?.id ?? 0}`
 
   const [portfolio, setPortfolio] = useState<Portfolio>(() => readPortfolio(portfolioStorageKey))
+  const [cloudHoldings, setCloudHoldings] = useState<CloudHoldingView[]>([])
+  const [cloudWatchCodes, setCloudWatchCodes] = useState<string[]>([])
   const [customCodes, setCustomCodes] = useState<string[]>(() => {
     const saved = safeGetJson<unknown>(storageKey)
     if (!Array.isArray(saved)) return []
     return saved.filter((c): c is string => typeof c === 'string' && /^(5|1)\d{5}$/.test(c)).slice(0, 15)
   })
+
+  // 同步云端实盘持仓与云端自选池（ADR-024/034），消除与浏览器旧 localStorage 组合脱节
+  useEffect(() => {
+    if (!user || isDemo) return
+    let cancelled = false
+    Promise.allSettled([fetchPortfolioOverview(), fetchPortfolioWatchlist()]).then(([pfRes, wlRes]) => {
+      if (cancelled) return
+      if (pfRes.status === 'fulfilled' && pfRes.value?.holdings) {
+        setCloudHoldings(pfRes.value.holdings.filter(h => h.shares > 0))
+      }
+      if (wlRes.status === 'fulfilled' && Array.isArray(wlRes.value)) {
+        setCloudWatchCodes(
+          wlRes.value.map(w => w.rawCode).filter(c => /^(5|1)\d{5}$/.test(c)),
+        )
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [user, isDemo])
 
   // 监听跨标签页及站内跨模块的组合仓位与自选变更，实时同步
   const [, setCompareSyncTick] = useState(0)
@@ -387,9 +415,15 @@ export default function MarketWatch() {
     }
   }, [portfolioStorageKey, storageKey, user?.id])
 
-  // 将用户在组合持仓里录入的非默认池 ETF 代码一并带入请求，确保用户的每只持仓 ETF 都有消息面研判
+  // 将用户在云端持仓、云端自选及本地组合里录入的非默认池 ETF 代码一并带入请求，确保每只持仓 ETF 都有消息面研判
   const effectiveRequestCodes = useMemo(() => {
     const merged = new Set<string>(customCodes)
+    for (const ch of cloudHoldings) {
+      if (/^(5|1)\d{5}$/.test(ch.rawCode)) merged.add(ch.rawCode)
+    }
+    for (const wc of cloudWatchCodes) {
+      if (/^(5|1)\d{5}$/.test(wc)) merged.add(wc)
+    }
     for (const h of portfolio.holdings) {
       if (/^(5|1)\d{5}$/.test(h.code)) merged.add(h.code)
     }
@@ -398,7 +432,7 @@ export default function MarketWatch() {
       if (bm && /^(5|1)\d{5}$/.test(bm)) merged.add(bm)
     }
     return Array.from(merged).slice(0, 15)
-  }, [customCodes, portfolio])
+  }, [customCodes, cloudHoldings, cloudWatchCodes, portfolio])
 
   const [snapshot, setSnapshot] = useState<PulseSnapshot | null>(
     () => getPageStateCache<PulseSnapshot>(MARKET_WATCH_SNAPSHOT_CACHE) ?? null,
@@ -642,14 +676,41 @@ export default function MarketWatch() {
     }
   }
 
+  const cloudHoldingsByCode = useMemo(() => {
+    const map: Record<string, CloudHoldingView> = {}
+    for (const ch of cloudHoldings) {
+      map[ch.rawCode] = ch
+    }
+    return map
+  }, [cloudHoldings])
+
   const portfolioHintsByCode = useMemo(() => {
     const map: Record<string, PortfolioCardHint> = {}
     if (!snapshot) return map
     for (const c of snapshot.etfs) {
-      map[c.code] = computePortfolioHint(c, portfolio)
+      const ch = cloudHoldingsByCode[c.code]
+      if (ch) {
+        map[c.code] = {
+          inPortfolio: true,
+          holding: {
+            code: ch.rawCode,
+            name: ch.name,
+            group: (c.assetGroup ?? 'csi300') as AssetGroup,
+            shares: ch.shares,
+            cost: ch.totalCost,
+          },
+          groupLabel: ch.assetGroupLabel || null,
+          tranchesUsedText: ch.weightPct != null ? `占比 ${ch.weightPct.toFixed(1)}%` : null,
+          floorTarget: null,
+          pnlPct: ch.pnlPct,
+          positionNote: `云端实盘持有 ${ch.shares.toLocaleString('zh-CN')} 份（占比 ${ch.weightPct.toFixed(1)}%）`,
+        }
+      } else {
+        map[c.code] = computePortfolioHint(c, portfolio)
+      }
     }
     return map
-  }, [snapshot, portfolio])
+  }, [snapshot, portfolio, cloudHoldingsByCode])
 
   const portfolioMatchedCount = useMemo(() => {
     if (!snapshot) return 0
@@ -696,7 +757,7 @@ export default function MarketWatch() {
   const ov = snapshot?.overview
   const spotlights = ov?.spotlightNews || []
   const currentSpotlight = spotlights[spotlightIndex] || spotlights[0] || null
-  const hasUserPortfolio = portfolio.capital > 0 || portfolio.holdings.length > 0
+  const hasUserPortfolio = cloudHoldings.length > 0 || portfolio.capital > 0 || portfolio.holdings.length > 0
 
   return (
     <div className="market-watch-page">
@@ -774,6 +835,14 @@ export default function MarketWatch() {
       </header>
 
       <TaskStatusBanner tasks={[refreshTask, archiveTask]} showSuccess={true} showError={false} />
+
+      {/* 交易日盘前 ETF 作战简报（隔夜核心消息面 + 短/长线 ETF 进场分级 + 09:26 竞价校验 + 胜率账本） */}
+      <PreMarketBriefingPanel
+        isAdmin={isAdmin}
+        isDemo={isDemo}
+        onNotify={setToastMsg}
+        onError={setErrorMsg}
+      />
 
       {toastMsg && (
         <div className="mp-banner mp-banner-ok" role="status">
@@ -1022,14 +1091,23 @@ export default function MarketWatch() {
               <span className="mp-portfolio-badge">🎯 我的组合联动</span>
               {hasUserPortfolio ? (
                 <span className="mp-portfolio-desc">
-                  已同步本地 ETF 组合计划（总资金{' '}
-                  <strong>{portfolio.capital.toLocaleString('zh-CN')} 元</strong>，已录入持仓{' '}
-                  <strong>{portfolio.holdings.length} 只</strong>，当前看板命中{' '}
-                  <strong>{portfolioMatchedCount} 只</strong> 持仓/计划方向标的）
+                  {cloudHoldings.length > 0 ? (
+                    <>
+                      已同步云端实盘持仓（共 <strong>{cloudHoldings.length} 只</strong>，当前看板命中{' '}
+                      <strong>{portfolioMatchedCount} 只</strong> 持仓标的）
+                    </>
+                  ) : (
+                    <>
+                      已同步本地 ETF 组合计划（总资金{' '}
+                      <strong>{portfolio.capital.toLocaleString('zh-CN')} 元</strong>，已录入持仓{' '}
+                      <strong>{portfolio.holdings.length} 只</strong>，当前看板命中{' '}
+                      <strong>{portfolioMatchedCount} 只</strong> 持仓/计划方向标的）
+                    </>
+                  )}
                 </span>
               ) : (
                 <span className="mp-portfolio-desc">
-                  尚未配置 ETF 组合计划；前往「代码查询」录入计划资金与持仓后，本看板将自动联动提示底仓/波段成数。
+                  尚未导入实盘持仓；前往「我的持仓」导入后，本看板将自动联动标注持仓标的与浮盈亏。
                 </span>
               )}
             </div>
@@ -1043,8 +1121,8 @@ export default function MarketWatch() {
                   {categoryFilter === 'PORTFOLIO' ? '显示全部 ETF' : `只看我的持仓/组合 (${portfolioMatchedCount})`}
                 </button>
               )}
-              <Link to="/code-lookup?code=510300" className="mp-deep-link">
-                管理组合仓位 →
+              <Link to="/portfolio" className="mp-deep-link">
+                管理我的持仓 →
               </Link>
             </div>
           </section>
