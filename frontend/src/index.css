@@ -499,6 +499,83 @@ a {
 }
 .btn-ghost:hover { border-color: rgba(var(--teal-rgb), 0.4); color: var(--text); }
 
+/* —— 专业 K 线交易终端独立深/浅画布 Token（供跨市场等专业看盘弹窗独立切换）—— */
+[data-kterm='dark'] {
+  color-scheme: dark;
+  --kterm-bg: #0b0e14;
+  --kterm-bg-canvas: #090c11;
+  --kterm-sidebar-bg: #0d1118;
+  --kterm-surface: #121722;
+  --kterm-surface-2: #171e2b;
+  --kterm-surface-hover: #1c2434;
+  --kterm-active-bg: #1c2638;
+  --kterm-active-border: #3b82f6;
+  --kterm-border: #1e2636;
+  --kterm-border-strong: #2b3549;
+  --kterm-grid: rgba(148, 163, 184, 0.11);
+  --kterm-text: #eef2f8;
+  --kterm-text-2: #cbd5e1;
+  --kterm-muted: #7c899f;
+  --kterm-subtle: #56637a;
+  --kterm-up: #ef4444;
+  --kterm-up-soft: rgba(239, 68, 68, 0.16);
+  --kterm-down: #26a69a;
+  --kterm-down-soft: rgba(38, 166, 154, 0.16);
+  --kterm-amber: #e59a24;
+  --kterm-amber-bg: rgba(229, 154, 36, 0.18);
+  --kterm-amber-border: rgba(229, 154, 36, 0.55);
+  --kterm-live: #22c55e;
+  --kterm-live-bg: rgba(34, 197, 94, 0.16);
+  --kterm-ma5: #e5eaf2;
+  --kterm-ma10: #f0b90b;
+  --kterm-ma20: #26c281;
+  --kterm-ma40: #c084fc;
+  --kterm-ma60: #fb923c;
+  --kterm-zoom-fill: rgba(38, 166, 154, 0.18);
+  --kterm-zoom-line: #26a69a;
+  --kterm-crosshair: rgba(203, 213, 225, 0.45);
+  --kterm-axis-label-bg: #273244;
+  --kterm-on-vivid: #ffffff;
+}
+
+[data-kterm='light'] {
+  color-scheme: light;
+  --kterm-bg: #f8fafc;
+  --kterm-bg-canvas: #ffffff;
+  --kterm-sidebar-bg: #f1f5f9;
+  --kterm-surface: #ffffff;
+  --kterm-surface-2: #f1f5f9;
+  --kterm-surface-hover: #e2e8f0;
+  --kterm-active-bg: #e0ecff;
+  --kterm-active-border: #3b6fd8;
+  --kterm-border: #e2e8f0;
+  --kterm-border-strong: #cbd5e1;
+  --kterm-grid: rgba(15, 23, 42, 0.08);
+  --kterm-text: #0f172a;
+  --kterm-text-2: #334155;
+  --kterm-muted: #64748b;
+  --kterm-subtle: #94a3b8;
+  --kterm-up: #d9363e;
+  --kterm-up-soft: rgba(217, 54, 62, 0.12);
+  --kterm-down: #0f9d80;
+  --kterm-down-soft: rgba(15, 157, 128, 0.12);
+  --kterm-amber: #b4690e;
+  --kterm-amber-bg: rgba(217, 138, 24, 0.14);
+  --kterm-amber-border: rgba(180, 105, 14, 0.45);
+  --kterm-live: #15803d;
+  --kterm-live-bg: rgba(21, 128, 61, 0.12);
+  --kterm-ma5: #334155;
+  --kterm-ma10: #b7791f;
+  --kterm-ma20: #0f9d58;
+  --kterm-ma40: #7c3aed;
+  --kterm-ma60: #ea580c;
+  --kterm-zoom-fill: rgba(15, 157, 128, 0.15);
+  --kterm-zoom-line: #0f9d80;
+  --kterm-crosshair: rgba(51, 65, 85, 0.45);
+  --kterm-axis-label-bg: #334155;
+  --kterm-on-vivid: #ffffff;
+}
+
 /* —— 手机 / 平板基础规则 ——
  * 全部限定在媒体查询内，桌面端样式不变。
  */
