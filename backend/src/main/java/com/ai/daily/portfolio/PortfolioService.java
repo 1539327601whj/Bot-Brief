@@ -7,10 +7,12 @@ import com.ai.daily.entity.Report;
 import com.ai.daily.portfolio.PortfolioDTO.AccountSettingsView;
 import com.ai.daily.portfolio.PortfolioDTO.BackfillHistoryResponse;
 import com.ai.daily.portfolio.PortfolioDTO.HoldingView;
+import com.ai.daily.portfolio.PortfolioDTO.ImportCodeCandidate;
 import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmRequest;
 import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmResponse;
 import com.ai.daily.portfolio.PortfolioDTO.ImportConfirmRow;
 import com.ai.daily.portfolio.PortfolioDTO.ImportPreviewResponse;
+import com.ai.daily.portfolio.PortfolioDTO.ImportPreviewRow;
 import com.ai.daily.portfolio.PortfolioDTO.PortfolioAiDiagnosisResponse;
 import com.ai.daily.portfolio.PortfolioDTO.PortfolioAlertView;
 import com.ai.daily.portfolio.PortfolioDTO.PortfolioOverviewView;
@@ -367,16 +369,22 @@ public class PortfolioService {
     // ------------------------------------------------------------------
 
     public ImportPreviewResponse previewImportFile(byte[] bytes, String filename) {
-        return TonghuashunHoldingsParser.parseFile(bytes, filename, instrumentResolver, buildLocalNameLookup());
+        TonghuashunHoldingsParser.NameLookup lookup = buildLocalNameLookup();
+        ImportPreviewResponse raw = TonghuashunHoldingsParser.parseFile(bytes, filename, instrumentResolver, lookup);
+        return enrichAndDisambiguatePreview(raw, lookup);
     }
 
     public ImportPreviewResponse previewImportText(String text, String source) {
         String safeSource = (source == null || source.isBlank()) ? "THS_TEXT" : source.trim().toUpperCase(Locale.ROOT);
-        return TonghuashunHoldingsParser.parseText(text, safeSource, null, instrumentResolver, buildLocalNameLookup());
+        TonghuashunHoldingsParser.NameLookup lookup = buildLocalNameLookup();
+        ImportPreviewResponse raw = TonghuashunHoldingsParser.parseText(text, safeSource, null, instrumentResolver, lookup);
+        return enrichAndDisambiguatePreview(raw, lookup);
     }
 
     public ImportPreviewResponse previewImportScreenshot(byte[] imageBytes, String contentType, String filename) {
-        return visionOcrClient.parseScreenshot(imageBytes, contentType, filename, instrumentResolver, buildLocalNameLookup());
+        TonghuashunHoldingsParser.NameLookup lookup = buildLocalNameLookup();
+        ImportPreviewResponse raw = visionOcrClient.parseScreenshot(imageBytes, contentType, filename, instrumentResolver, lookup);
+        return enrichAndDisambiguatePreview(raw, lookup);
     }
 
     @Transactional
@@ -1081,27 +1089,97 @@ public class PortfolioService {
     }
 
     // ------------------------------------------------------------------
-    // 本地名称反查字典（供手机截图无代码文字解析使用）
+    // 本地名称反查字典 + 现价交叉消歧（彻底解决同花顺无代码截图同名 ETF 错配）
     // ------------------------------------------------------------------
+
+    private static final int MAX_CANDIDATES_PER_ROW = 15;
+    private static final int MAX_CANDIDATE_QUOTES_TOTAL = 120;
+    private static final int QUOTE_BATCH_SIZE = 50;
+    private static final BigDecimal PRICE_LOCK_TOLERANCE_PCT = new BigDecimal("3.00");
+    private static final BigDecimal PRICE_WARN_TOLERANCE_PCT = new BigDecimal("8.00");
+    private static final BigDecimal EXPLICIT_CODE_WARN_TOLERANCE_PCT = new BigDecimal("15.00");
+
+    /** 常见公募基金公司简称后缀（按长度降序，便于将「房地产ETF南方」归一化为「房地产ETF」做同名兄弟全召回）。 */
+    private static final List<String> FUND_HOUSE_SUFFIXES = List.of(
+            "华泰柏瑞", "景顺长城", "前海开源", "国投瑞银", "民生加银", "西藏东财", "兴证全球",
+            "国寿安保", "中信建投", "华泰紫金",
+            "易方达", "汇添富", "国联安", "海富通", "东方红", "申万菱",
+            "华夏", "南方", "广发", "嘉实", "博时", "国泰", "华宝", "天弘", "富国", "银华",
+            "鹏华", "招商", "工银", "平安", "永赢", "摩根", "大成", "景顺", "华安", "万家",
+            "兴业", "建信", "中银", "东财", "浦银", "申万", "东证", "浙商", "方正", "中金",
+            "财通", "华富", "泰康", "农银", "交银", "长城", "光大", "兴银", "融通", "诺安",
+            "中欧", "国联", "中融", "华商", "创金", "鑫元", "鹏扬", "国金", "银河", "西部");
+
+    /** 手机同花顺常见历史简称/缩写与全市场标准简称的等价扩展表。 */
+    private static final Map<String, List<String>> MOBILE_NAME_ALIASES = buildMobileNameAliases();
+
+    private static Map<String, List<String>> buildMobileNameAliases() {
+        Map<String, List<String>> map = new LinkedHashMap<>();
+        map.put("地产ETF", List.of("房地产ETF", "地产ETF", "房地产"));
+        map.put("房地产ETF", List.of("房地产ETF", "地产ETF"));
+        map.put("地产", List.of("房地产ETF", "地产ETF"));
+        map.put("恒指科技", List.of("恒生科技ETF", "恒指科技ETF", "恒生科技"));
+        map.put("恒生科技", List.of("恒生科技ETF", "恒指科技ETF"));
+        map.put("恒科", List.of("恒生科技ETF"));
+        map.put("中概互联", List.of("中概互联网ETF", "中概互联ETF", "中概互联50"));
+        map.put("中概互联网", List.of("中概互联网ETF", "中概互联ETF"));
+        map.put("300ETF", List.of("沪深300ETF", "300ETF"));
+        map.put("500ETF", List.of("中证500ETF", "500ETF"));
+        map.put("1000ETF", List.of("中证1000ETF", "1000ETF"));
+        map.put("A500", List.of("中证A500ETF", "A500ETF"));
+        map.put("A500ETF", List.of("中证A500ETF", "A500ETF"));
+        map.put("基建50", List.of("基建ETF", "基建50ETF", "基建工程ETF"));
+        map.put("基建ETF", List.of("基建ETF", "基建50ETF", "基建工程ETF"));
+        map.put("日经ETF", List.of("日经ETF", "日经225ETF"));
+        map.put("日经225", List.of("日经225ETF", "日经ETF"));
+        map.put("消费ETF", List.of("消费ETF", "主要消费ETF", "消费50ETF", "可选消费ETF"));
+        map.put("科创50", List.of("科创50ETF", "科创ETF"));
+        map.put("科创100", List.of("科创100ETF"));
+        map.put("创业板", List.of("创业板ETF"));
+        map.put("科创半导体", List.of("科创半导体ETF", "科创半导体设备ETF", "科创芯片ETF"));
+        map.put("纳指ETF", List.of("纳指ETF", "纳斯达克ETF", "纳指100ETF"));
+        map.put("纳指100", List.of("纳指100ETF", "纳指ETF", "纳斯达克ETF"));
+        map.put("标普500", List.of("标普500ETF", "标普ETF"));
+        map.put("养殖ETF", List.of("养殖ETF", "畜牧ETF"));
+        map.put("卫星ETF", List.of("卫星ETF", "卫星产业ETF"));
+        map.put("黄金ETF", List.of("黄金ETF", "上海金ETF"));
+        map.put("红利ETF", List.of("红利ETF", "红利低波ETF"));
+        return Collections.unmodifiableMap(map);
+    }
+
+    private record IndexedDictEntry(
+            TonghuashunHoldingsParser.DictEntry entry,
+            String normFull,
+            String normStripped,
+            int sourcePriority
+    ) {}
 
     TonghuashunHoldingsParser.NameLookup buildLocalNameLookup() {
         Map<String, TonghuashunHoldingsParser.DictEntry> byCode = new LinkedHashMap<>();
-        Map<String, TonghuashunHoldingsParser.DictEntry> byNormName = new LinkedHashMap<>();
+        List<IndexedDictEntry> allIndexed = new ArrayList<>();
+        Set<String> seenCodes = new LinkedHashSet<>();
 
-        // 1. 47 只核心指数 ETF 池优先级最高（涵盖常见同花顺简称）
+        // 1. 47 只核心指数 ETF 池（高优先序，但绝不丢弃同名的其他 ETF）
         for (IndexFundPool.Fund f : indexFundPool.funds()) {
             if (f.etfCode() == null || f.etfCode().isBlank()) continue;
+            String code = f.etfCode().trim();
+            String primaryName = (f.etfName() != null && !f.etfName().isBlank()) ? f.etfName().trim() : f.indexName();
             TonghuashunHoldingsParser.DictEntry entry = new TonghuashunHoldingsParser.DictEntry(
-                    f.etfCode(), f.etfName() != null ? f.etfName() : f.indexName(),
-                    InstrumentCode.ETF, InstrumentCode.guessMarket(f.etfCode()));
-            byCode.put(f.etfCode(), entry);
-            putNameKeys(byNormName, entry, f.etfName(), f.indexName());
+                    code, primaryName, InstrumentCode.ETF, InstrumentCode.guessMarket(code));
+            byCode.putIfAbsent(code, entry);
+            if (seenCodes.add(code)) {
+                allIndexed.add(indexEntry(entry, 0));
+            }
         }
 
-        // 2. 数仓母表 md_instrument
+        // 2. 数仓母表 md_instrument（含全市场 1,700+ ETF 与 5,500+ A 股，全量保留所有同名兄弟 ETF）
         for (TonghuashunHoldingsParser.DictEntry e : portfolioRepository.loadWarehouseInstrumentsForLookup()) {
-            byCode.putIfAbsent(e.rawCode(), e);
-            putNameKeys(byNormName, e, e.name());
+            if (e.rawCode() == null || e.rawCode().isBlank()) continue;
+            String code = e.rawCode().trim();
+            byCode.putIfAbsent(code, e);
+            if (seenCodes.add(code)) {
+                allIndexed.add(indexEntry(e, 1));
+            }
         }
 
         // 3. 预取快照 5000+ A 股（含最新简称）
@@ -1110,12 +1188,15 @@ public class PortfolioService {
                 prefetchService.latestSnapshotUpTo(LocalDate.now(clock), 60).ifPresent(snap -> {
                     for (StockRow r : snap.rows()) {
                         if (r.getCode() == null || r.getName() == null) continue;
+                        String code = r.getCode().trim();
                         String assetType = r.isEtf() ? InstrumentCode.ETF : InstrumentCode.STOCK;
-                        String market = r.getMarket() == 1 ? "SH" : InstrumentCode.guessMarket(r.getCode());
+                        String market = r.getMarket() == 1 ? "SH" : InstrumentCode.guessMarket(code);
                         TonghuashunHoldingsParser.DictEntry entry = new TonghuashunHoldingsParser.DictEntry(
-                                r.getCode(), r.getName(), assetType, market);
-                        byCode.putIfAbsent(r.getCode(), entry);
-                        putNameKeys(byNormName, entry, r.getName());
+                                code, r.getName().trim(), assetType, market);
+                        byCode.putIfAbsent(code, entry);
+                        if (seenCodes.add(code)) {
+                            allIndexed.add(indexEntry(entry, 2));
+                        }
                     }
                 });
             } catch (Exception ignored) {
@@ -1132,36 +1213,460 @@ public class PortfolioService {
 
             @Override
             public Optional<TonghuashunHoldingsParser.DictEntry> findByName(String rawName) {
-                String norm = normalizeLookupName(rawName);
-                if (norm.length() < 2) return Optional.empty();
-                TonghuashunHoldingsParser.DictEntry exact = byNormName.get(norm);
-                if (exact != null) return Optional.of(exact);
-                // 兼容同花顺手机端截断简称（例如 "沪深300ETF" 匹配 "沪深300ETF华泰柏瑞"）
-                TonghuashunHoldingsParser.DictEntry best = null;
-                int bestLenDiff = Integer.MAX_VALUE;
-                for (Map.Entry<String, TonghuashunHoldingsParser.DictEntry> e : byNormName.entrySet()) {
-                    String k = e.getKey();
-                    if (k.startsWith(norm) || (norm.length() >= 4 && norm.startsWith(k) && k.length() >= 4)) {
-                        int diff = Math.abs(k.length() - norm.length());
-                        if (diff < bestLenDiff) {
-                            bestLenDiff = diff;
-                            best = e.getValue();
-                        }
-                    }
-                }
-                return Optional.ofNullable(best);
+                List<TonghuashunHoldingsParser.DictEntry> cands = findCandidatesByName(rawName);
+                return cands.isEmpty() ? Optional.empty() : Optional.of(cands.get(0));
+            }
+
+            @Override
+            public List<TonghuashunHoldingsParser.DictEntry> findCandidatesByName(String rawName) {
+                return resolveNameCandidates(rawName, allIndexed);
             }
         };
     }
 
-    private static void putNameKeys(Map<String, TonghuashunHoldingsParser.DictEntry> map,
-                                    TonghuashunHoldingsParser.DictEntry entry, String... names) {
-        for (String n : names) {
-            String norm = normalizeLookupName(n);
-            if (norm.length() >= 2) {
-                map.putIfAbsent(norm, entry);
+    private static IndexedDictEntry indexEntry(TonghuashunHoldingsParser.DictEntry entry, int priority) {
+        String normFull = normalizeLookupName(entry.name());
+        String normStripped = stripFundHouseSuffix(normFull);
+        return new IndexedDictEntry(entry, normFull, normStripped, priority);
+    }
+
+    static List<TonghuashunHoldingsParser.DictEntry> resolveNameCandidates(
+            String rawName, List<IndexedDictEntry> allIndexed) {
+        String norm = normalizeLookupName(rawName);
+        if (norm.length() < 2 || allIndexed.isEmpty()) return List.of();
+
+        List<String> queries = expandNameQueries(norm);
+        boolean etfHint = looksLikeEtfQuery(norm, queries);
+
+        // 先检查是否精确命中唯一普通个股（如「贵州茅台」），避免混入不相关 ETF
+        List<TonghuashunHoldingsParser.DictEntry> exactStocks = new ArrayList<>();
+        if (!etfHint) {
+            for (IndexedDictEntry idx : allIndexed) {
+                if (InstrumentCode.STOCK.equals(idx.entry().assetType()) && idx.normFull().equals(norm)) {
+                    exactStocks.add(idx.entry());
+                }
+            }
+            if (exactStocks.size() == 1) {
+                return exactStocks;
             }
         }
+
+        Map<String, TonghuashunHoldingsParser.DictEntry> tier1 = new LinkedHashMap<>();
+        Map<String, TonghuashunHoldingsParser.DictEntry> tier2 = new LinkedHashMap<>();
+        Map<String, TonghuashunHoldingsParser.DictEntry> tier3 = new LinkedHashMap<>();
+
+        for (String q : queries) {
+            if (q.length() < 2) continue;
+            for (IndexedDictEntry idx : allIndexed) {
+                if (etfHint && !InstrumentCode.ETF.equals(idx.entry().assetType())) {
+                    continue;
+                }
+                String code = idx.entry().rawCode();
+                if (tier1.containsKey(code)) continue;
+                String full = idx.normFull();
+                String stripped = idx.normStripped();
+
+                if (full.equals(q) || stripped.equals(q)) {
+                    tier1.put(code, idx.entry());
+                } else if (full.startsWith(q) || stripped.startsWith(q)
+                        || (q.length() >= 4 && q.startsWith(stripped) && stripped.length() >= 4)) {
+                    tier2.putIfAbsent(code, idx.entry());
+                } else if (q.length() >= 3 && (full.contains(q) || stripped.contains(q))) {
+                    tier3.putIfAbsent(code, idx.entry());
+                }
+            }
+        }
+
+        LinkedHashMap<String, TonghuashunHoldingsParser.DictEntry> merged = new LinkedHashMap<>();
+        merged.putAll(tier1);
+        merged.putAll(tier2);
+        // 当精确/前缀召回不足，或属于容易被简称截断的 ETF 查询时，补充包含匹配（如 300ETF -> 沪深300ETF）
+        if (merged.size() < 6 || etfHint) {
+            for (Map.Entry<String, TonghuashunHoldingsParser.DictEntry> e : tier3.entrySet()) {
+                merged.putIfAbsent(e.getKey(), e.getValue());
+                if (merged.size() >= MAX_CANDIDATES_PER_ROW) break;
+            }
+        }
+
+        List<TonghuashunHoldingsParser.DictEntry> out = new ArrayList<>();
+        for (TonghuashunHoldingsParser.DictEntry e : merged.values()) {
+            out.add(e);
+            if (out.size() >= MAX_CANDIDATES_PER_ROW) break;
+        }
+        return out;
+    }
+
+    private static List<String> expandNameQueries(String norm) {
+        Set<String> out = new LinkedHashSet<>();
+        out.add(norm);
+
+        // 手机同花顺 4 字截断兼容（如「机器人E」「半导体E」「红利低波ET」）
+        if (norm.length() >= 3 && (norm.endsWith("ET") || (norm.endsWith("E") && !norm.endsWith("ETF")))) {
+            String stem = norm.endsWith("ET") ? norm.substring(0, norm.length() - 2) : norm.substring(0, norm.length() - 1);
+            if (!stem.isEmpty()) {
+                out.add(stem + "ETF");
+            }
+        }
+
+        String stripped = stripFundHouseSuffix(norm);
+        if (stripped.length() >= 2) {
+            out.add(stripped);
+        }
+
+        List<String> aliases = MOBILE_NAME_ALIASES.get(norm);
+        if (aliases != null) {
+            for (String a : aliases) {
+                String na = normalizeLookupName(a);
+                if (na.length() >= 2) out.add(na);
+            }
+        }
+        if (!stripped.equals(norm)) {
+            List<String> strippedAliases = MOBILE_NAME_ALIASES.get(stripped);
+            if (strippedAliases != null) {
+                for (String a : strippedAliases) {
+                    String na = normalizeLookupName(a);
+                    if (na.length() >= 2) out.add(na);
+                }
+            }
+        }
+
+        // 常见指数/板块简称若未带 ETF 后缀，补一条带 ETF 后缀的查询（如「科创50」->「科创50ETF」）
+        if (!norm.contains("ETF") && !norm.contains("LOF") && norm.length() >= 2) {
+            out.add(norm + "ETF");
+        }
+        return new ArrayList<>(out);
+    }
+
+    private static boolean looksLikeEtfQuery(String norm, List<String> expanded) {
+        if (norm.contains("ETF") || norm.contains("LOF") || norm.endsWith("E") || norm.endsWith("ET")) {
+            return true;
+        }
+        if (MOBILE_NAME_ALIASES.containsKey(norm)) {
+            return true;
+        }
+        for (String q : expanded) {
+            if (q.contains("ETF") && !q.equals(norm + "ETF")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String stripFundHouseSuffix(String norm) {
+        if (norm == null || norm.length() <= 3) return norm == null ? "" : norm;
+        for (String suffix : FUND_HOUSE_SUFFIXES) {
+            if (norm.endsWith(suffix) && norm.length() - suffix.length() >= 3) {
+                return norm.substring(0, norm.length() - suffix.length());
+            }
+        }
+        return norm;
+    }
+
+    /**
+     * 对导入预览结果执行「多候选现价交叉核验与代码消歧」：
+     * <ul>
+     *   <li>收集全部同名/近名候选代码，一次性批量拉取腾讯实时价（休市为最新收盘价，缺失回退本地数仓）；</li>
+     *   <li>将每个候选代码的现价与截图/文件中的「现价」或「参考市值 / 持仓份额」比对，自动锁定现价最贴合的 6 位代码；</li>
+     *   <li>若多只同名标的现价相近（均在 3% 内）或最优匹配仍偏差 > 8%，标为 WARNING 并返回候选列表供前端一键切换。</li>
+     * </ul>
+     */
+    ImportPreviewResponse enrichAndDisambiguatePreview(
+            ImportPreviewResponse raw, TonghuashunHoldingsParser.NameLookup lookup) {
+        if (raw == null || raw.rows() == null || raw.rows().isEmpty()) {
+            return raw;
+        }
+        TonghuashunHoldingsParser.NameLookup safeLookup = lookup != null ? lookup : TonghuashunHoldingsParser.EMPTY_LOOKUP;
+
+        // 1. 为每一行收集候选代码列表
+        List<List<TonghuashunHoldingsParser.DictEntry>> rowCandidates = new ArrayList<>(raw.rows().size());
+        Map<String, String> codeToMarket = new LinkedHashMap<>();
+
+        for (ImportPreviewRow r : raw.rows()) {
+            Map<String, TonghuashunHoldingsParser.DictEntry> cands = new LinkedHashMap<>();
+            if (r.nameResolvedByDict() || r.rawCode() == null || r.rawCode().isBlank()) {
+                for (TonghuashunHoldingsParser.DictEntry e : safeLookup.findCandidatesByName(r.name())) {
+                    cands.putIfAbsent(e.rawCode(), e);
+                }
+                if (r.rawCode() != null && !r.rawCode().isBlank() && !cands.containsKey(r.rawCode())) {
+                    TonghuashunHoldingsParser.DictEntry fallback = safeLookup.findByCode(r.rawCode())
+                            .orElse(new TonghuashunHoldingsParser.DictEntry(
+                                    r.rawCode(), r.name(),
+                                    r.assetType() != null ? r.assetType() : InstrumentCode.ETF,
+                                    r.market() != null ? r.market() : InstrumentCode.guessMarket(r.rawCode())));
+                    cands.put(r.rawCode(), fallback);
+                }
+            } else {
+                TonghuashunHoldingsParser.DictEntry exact = safeLookup.findByCode(r.rawCode())
+                        .orElse(new TonghuashunHoldingsParser.DictEntry(
+                                r.rawCode(), r.name(),
+                                r.assetType() != null ? r.assetType() : InstrumentCode.ETF,
+                                r.market() != null ? r.market() : InstrumentCode.guessMarket(r.rawCode())));
+                cands.put(r.rawCode(), exact);
+            }
+            List<TonghuashunHoldingsParser.DictEntry> list = new ArrayList<>(cands.values());
+            rowCandidates.add(list);
+            for (TonghuashunHoldingsParser.DictEntry e : list) {
+                if (codeToMarket.size() < MAX_CANDIDATE_QUOTES_TOTAL) {
+                    String m = (e.market() == null || e.market().isBlank())
+                            ? InstrumentCode.guessMarket(e.rawCode()) : e.market();
+                    codeToMarket.putIfAbsent(e.rawCode(), m);
+                }
+            }
+        }
+
+        // 2. 一次性批量获取候选代码实时/最新收盘价
+        Map<String, BigDecimal> candidatePrices = fetchCandidateLatestPrices(codeToMarket);
+
+        // 3. 逐行按现价贴近度重排消歧并生成核验提示
+        List<ImportPreviewRow> enrichedRows = new ArrayList<>(raw.rows().size());
+        int priceVerifiedCount = 0;
+        int mismatchWarnCount = 0;
+
+        for (int i = 0; i < raw.rows().size(); i++) {
+            ImportPreviewRow r = raw.rows().get(i);
+            List<TonghuashunHoldingsParser.DictEntry> cands = rowCandidates.get(i);
+            BigDecimal refPrice = r.screenshotPrice();
+            if (refPrice == null && r.brokerMarketValue() != null && r.brokerMarketValue().signum() > 0
+                    && r.shares() != null && r.shares() > 0) {
+                refPrice = r.brokerMarketValue().divide(BigDecimal.valueOf(r.shares()), 4, RoundingMode.HALF_UP);
+            }
+
+            if (cands.isEmpty()) {
+                enrichedRows.add(r);
+                continue;
+            }
+
+            record ScoredCandidate(
+                    TonghuashunHoldingsParser.DictEntry entry,
+                    BigDecimal livePrice,
+                    BigDecimal signedDiffPct,
+                    BigDecimal absDiffPct,
+                    int originalRank
+            ) {}
+
+            List<ScoredCandidate> scored = new ArrayList<>(cands.size());
+            for (int idx = 0; idx < cands.size(); idx++) {
+                TonghuashunHoldingsParser.DictEntry e = cands.get(idx);
+                BigDecimal lp = candidatePrices.get(e.rawCode());
+                BigDecimal signedDiff = null;
+                BigDecimal absDiff = null;
+                if (refPrice != null && refPrice.signum() > 0 && lp != null && lp.signum() > 0) {
+                    signedDiff = lp.subtract(refPrice)
+                            .multiply(BigDecimal.valueOf(100))
+                            .divide(refPrice, 2, RoundingMode.HALF_UP);
+                    absDiff = signedDiff.abs();
+                }
+                scored.add(new ScoredCandidate(e, lp, signedDiff, absDiff, idx));
+            }
+
+            boolean needDisambiguate = r.nameResolvedByDict() || r.rawCode() == null || r.rawCode().isBlank();
+            if (needDisambiguate && refPrice != null && refPrice.signum() > 0) {
+                scored.sort((a, b) -> {
+                    boolean aHas = a.absDiffPct() != null;
+                    boolean bHas = b.absDiffPct() != null;
+                    if (aHas != bHas) return aHas ? -1 : 1;
+                    if (aHas) {
+                        int cmp = a.absDiffPct().compareTo(b.absDiffPct());
+                        if (cmp != 0) return cmp;
+                    }
+                    return Integer.compare(a.originalRank(), b.originalRank());
+                });
+            }
+
+            ScoredCandidate best = scored.get(0);
+            List<ImportCodeCandidate> candidateViews = scored.stream()
+                    .limit(6)
+                    .map(sc -> new ImportCodeCandidate(
+                            sc.entry().rawCode(),
+                            sc.entry().name(),
+                            sc.entry().assetType(),
+                            sc.entry().market(),
+                            sc.livePrice() == null ? null : sc.livePrice().setScale(4, RoundingMode.HALF_UP),
+                            sc.signedDiffPct()))
+                    .toList();
+
+            String finalCode = needDisambiguate ? best.entry().rawCode() : r.rawCode();
+            String finalName = needDisambiguate ? best.entry().name() : r.name();
+            String finalInstrumentCode = r.instrumentCode();
+            String finalAssetType = r.assetType();
+            String finalMarket = r.market();
+            String finalGroup = r.assetGroup();
+
+            if (needDisambiguate && finalCode != null && !finalCode.isBlank()) {
+                InstrumentCode resolved = resolveTradeable(finalCode);
+                finalInstrumentCode = resolved.key();
+                finalAssetType = resolved.assetType();
+                finalMarket = resolved.market();
+                finalGroup = TonghuashunHoldingsParser.inferAssetGroup(finalAssetType, finalCode, finalName);
+            }
+
+            String finalStatus = r.status();
+            String finalMsg = r.message();
+
+            if (!"ERROR".equals(finalStatus)) {
+                if (needDisambiguate) {
+                    if (refPrice != null && best.livePrice() != null && best.absDiffPct() != null) {
+                        long otherCloseCount = scored.stream()
+                                .skip(1)
+                                .filter(sc -> sc.absDiffPct() != null
+                                        && sc.absDiffPct().compareTo(PRICE_LOCK_TOLERANCE_PCT) <= 0)
+                                .count();
+                        String refStr = refPrice.setScale(3, RoundingMode.HALF_UP).toPlainString();
+                        String liveStr = best.livePrice().setScale(3, RoundingMode.HALF_UP).toPlainString();
+                        String diffStr = formatSignedPct(best.signedDiffPct());
+
+                        if (best.absDiffPct().compareTo(PRICE_LOCK_TOLERANCE_PCT) <= 0) {
+                            priceVerifiedCount++;
+                            if (otherCloseCount == 0) {
+                                finalStatus = "READY";
+                                finalMsg = "已按名称与现价交叉核验锁定（截图 " + refStr + " / 实时 " + liveStr + "，偏差 " + diffStr + "）";
+                            } else {
+                                finalStatus = "WARNING";
+                                finalMsg = "已按现价优选最贴近标的（截图 " + refStr + " / 实时 " + liveStr + "），另有 "
+                                        + otherCloseCount + " 只近价同名标的，可在下拉框核对切换";
+                            }
+                        } else if (best.absDiffPct().compareTo(PRICE_WARN_TOLERANCE_PCT) <= 0) {
+                            priceVerifiedCount++;
+                            finalStatus = "WARNING";
+                            finalMsg = "已按现价匹配（截图 " + refStr + " / 实时 " + liveStr + "，偏差 " + diffStr + "），请核对代码无误后确认";
+                        } else {
+                            mismatchWarnCount++;
+                            finalStatus = "WARNING";
+                            finalMsg = "⚠️ 现价偏差过大（截图 " + refStr + " vs 实时 " + liveStr + "，偏差 " + diffStr
+                                    + "），疑似同名代码错配，请从下拉框切换或手动填 6 位代码";
+                        }
+                    } else if (scored.size() > 1) {
+                        mismatchWarnCount++;
+                        finalStatus = "WARNING";
+                        finalMsg = "存在 " + scored.size() + " 只同名/近名标的且缺少现价核验，请在下拉框确认正确的 6 位代码";
+                    }
+                } else if (refPrice != null && best.livePrice() != null && best.absDiffPct() != null
+                        && best.absDiffPct().compareTo(EXPLICIT_CODE_WARN_TOLERANCE_PCT) > 0) {
+                    mismatchWarnCount++;
+                    finalStatus = "WARNING";
+                    finalMsg = "⚠️ 实时价 " + best.livePrice().setScale(3, RoundingMode.HALF_UP)
+                            + " 与导入现价 " + refPrice.setScale(3, RoundingMode.HALF_UP)
+                            + " 偏差 " + formatSignedPct(best.signedDiffPct()) + "，请核对 6 位代码是否无误";
+                }
+            }
+
+            enrichedRows.add(new ImportPreviewRow(
+                    r.rowNo(),
+                    finalCode,
+                    finalInstrumentCode,
+                    finalAssetType,
+                    finalMarket,
+                    finalName,
+                    finalGroup,
+                    r.shares(),
+                    r.availableShares(),
+                    r.avgCost(),
+                    r.totalCost(),
+                    r.brokerMarketValue(),
+                    finalStatus,
+                    finalMsg,
+                    r.nameResolvedByDict(),
+                    refPrice == null ? null : refPrice.setScale(4, RoundingMode.HALF_UP),
+                    best.livePrice() == null ? null : best.livePrice().setScale(4, RoundingMode.HALF_UP),
+                    best.signedDiffPct(),
+                    candidateViews));
+        }
+
+        int ready = 0;
+        int warn = 0;
+        int err = 0;
+        for (ImportPreviewRow r : enrichedRows) {
+            if ("READY".equals(r.status())) ready++;
+            else if ("WARNING".equals(r.status())) warn++;
+            else err++;
+        }
+
+        List<String> notices = new ArrayList<>(raw.notices() == null ? List.of() : raw.notices());
+        if (priceVerifiedCount > 0) {
+            notices.add("已结合截图现价与腾讯实时行情完成 " + priceVerifiedCount + " 只标的的同名代码自动消歧核验。");
+        }
+        if (mismatchWarnCount > 0) {
+            notices.add("有 " + mismatchWarnCount + " 只标的现价偏差较大或存在多个同名候选，请优先在预览表的代码下拉框核对后再确认导入。");
+        }
+
+        return new ImportPreviewResponse(
+                raw.source(),
+                raw.detectedFormat(),
+                raw.detectedCashBalance(),
+                ready,
+                warn,
+                err,
+                raw.skippedZeroCount(),
+                notices,
+                enrichedRows);
+    }
+
+    private Map<String, BigDecimal> fetchCandidateLatestPrices(Map<String, String> codeToMarket) {
+        Map<String, BigDecimal> prices = new LinkedHashMap<>();
+        if (codeToMarket.isEmpty()) return prices;
+
+        // 1. 优先批量查腾讯实时/最新收盘价（每批 50 个，通常 1 次请求完成）
+        if (altQuoteSource != null) {
+            List<String> symbols = new ArrayList<>(codeToMarket.size());
+            for (Map.Entry<String, String> entry : codeToMarket.entrySet()) {
+                String sym = toTencentSymbol(entry.getKey(), entry.getValue());
+                if (sym != null) symbols.add(sym);
+            }
+            for (int start = 0; start < symbols.size(); start += QUOTE_BATCH_SIZE) {
+                List<String> batch = symbols.subList(start, Math.min(start + QUOTE_BATCH_SIZE, symbols.size()));
+                try {
+                    Map<String, MarketDataClient.EtfQuote> fetched = altQuoteSource.fetchTencentQuotesBySymbols(batch);
+                    if (fetched != null) {
+                        for (Map.Entry<String, MarketDataClient.EtfQuote> q : fetched.entrySet()) {
+                            if (q.getValue() != null && q.getValue().price() != null && q.getValue().price().signum() > 0) {
+                                prices.put(q.getKey(), q.getValue().price());
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    log.debug("导入预览批量拉取候选实时价降级: {}", e.getMessage());
+                }
+            }
+        }
+
+        // 2. 对未命中的候选回退本地数仓近 14 天最新收盘价（零外呼）
+        if (warehouseRepository != null && prices.size() < codeToMarket.size()) {
+            List<String> missingKeys = new ArrayList<>();
+            Map<String, String> keyToRaw = new HashMap<>();
+            for (String code : codeToMarket.keySet()) {
+                if (prices.containsKey(code)) continue;
+                InstrumentCode ic = resolveTradeable(code);
+                missingKeys.add(ic.key());
+                keyToRaw.put(ic.key(), code);
+            }
+            if (!missingKeys.isEmpty()) {
+                try {
+                    LocalDate from = LocalDate.now(clock).minusDays(14);
+                    Map<String, WarehouseRows.PriceBar> latestByRaw = new HashMap<>();
+                    for (WarehouseRows.PriceBar bar : warehouseRepository.pricesFromBatch(missingKeys, "QFQ", from)) {
+                        if (bar.closePrice() == null || bar.closePrice().signum() <= 0) continue;
+                        String rawCode = keyToRaw.get(bar.instrumentCode());
+                        if (rawCode == null) continue;
+                        WarehouseRows.PriceBar prev = latestByRaw.get(rawCode);
+                        if (prev == null || (bar.tradeDate() != null && (prev.tradeDate() == null || bar.tradeDate().isAfter(prev.tradeDate())))) {
+                            latestByRaw.put(rawCode, bar);
+                        }
+                    }
+                    for (Map.Entry<String, WarehouseRows.PriceBar> e : latestByRaw.entrySet()) {
+                        prices.putIfAbsent(e.getKey(), e.getValue().closePrice());
+                    }
+                } catch (Exception ignored) {
+                    // optional fallback
+                }
+            }
+        }
+        return prices;
+    }
+
+    private static String formatSignedPct(BigDecimal pct) {
+        if (pct == null) return "--";
+        String prefix = pct.signum() > 0 ? "+" : "";
+        return prefix + pct.setScale(2, RoundingMode.HALF_UP) + "%";
     }
 
     private static String normalizeLookupName(String raw) {

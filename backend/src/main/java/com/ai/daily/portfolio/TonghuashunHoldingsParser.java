@@ -53,6 +53,9 @@ public final class TonghuashunHoldingsParser {
     private static final Pattern SIX_DIGIT_CODE = Pattern.compile("(?<![\\d.,+-])(?:SH|SZ|BJ)?([0135689]\\d{5})(?![\\d.,%])", Pattern.CASE_INSENSITIVE);
     private static final Pattern CASH_PATTERN = Pattern.compile(
             "(?:可用金额|可用资金|资金余额|现金余额|可用余额)\\s*[:：=]?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)");
+    /** 手机同花顺顶部摘要常见简写「可用 逆回购 542.87」（仅用于表头/持仓列表之前的顶部摘要区，避免误命中表格「持仓/可用」）。 */
+    private static final Pattern MOBILE_SHORT_CASH_PATTERN = Pattern.compile(
+            "(?<![/／持仓])可用(?:\\s*逆回购[▸▶>]?)?\\s*[:：=]?\\s*([0-9][0-9,]*\\.[0-9]+)");
     private static final Pattern HTML_TR = Pattern.compile("(?is)<tr[^>]*>(.*?)</tr>");
     private static final Pattern HTML_CELL = Pattern.compile("(?is)<t[dh][^>]*>(.*?)</t[dh]>");
     private static final Pattern HTML_TAG = Pattern.compile("(?is)<[^>]+>");
@@ -81,6 +84,9 @@ public final class TonghuashunHoldingsParser {
     public interface NameLookup {
         Optional<DictEntry> findByCode(String rawCode);
         Optional<DictEntry> findByName(String rawName);
+        default List<DictEntry> findCandidatesByName(String rawName) {
+            return findByName(rawName).map(List::of).orElse(List.of());
+        }
     }
 
     public static final NameLookup EMPTY_LOOKUP = new NameLookup() {
@@ -385,7 +391,7 @@ public final class TonghuashunHoldingsParser {
                 ImportPreviewRow built = buildPreviewRow(
                         rowNo,
                         current.entry().rawCode(),
-                        current.entry().name(),
+                        current.rawName(),
                         nums.shares(),
                         nums.availableShares(),
                         nums.avgCost(),
@@ -404,7 +410,11 @@ public final class TonghuashunHoldingsParser {
                             "READY".equals(built.status())
                                     ? "已按证券名称自动反查代码并估算份额/成本，请核对无误后确认"
                                     : built.message(),
-                            true));
+                            true,
+                            built.screenshotPrice(),
+                            built.matchedLivePrice(),
+                            built.priceDiffPct(),
+                            built.candidates()));
                 }
             }
             if (!rows.isEmpty()) {
@@ -418,7 +428,15 @@ public final class TonghuashunHoldingsParser {
         return summarize(source, formatLabel, cash, skippedZero, notices, rows);
     }
 
-    private record MatchedAnchor(int lineIndex, DictEntry entry, String rawLine) {}
+    private record MatchedAnchor(int lineIndex, DictEntry entry, String rawLine) {
+        String rawName() {
+            List<String> parts = splitFreeTokens(rawLine);
+            if (!parts.isEmpty() && !NUMBER_TOKEN.matcher(parts.get(0)).matches()) {
+                return parts.get(0);
+            }
+            return entry.name();
+        }
+    }
 
     private static Optional<DictEntry> tryMatchLineAsInstrumentName(String line, NameLookup lookup) {
         if (line == null || line.isBlank()) return Optional.empty();
@@ -534,7 +552,43 @@ public final class TonghuashunHoldingsParser {
                 if (marketValue != null && d.compareTo(marketValue) == 0) continue;
                 nonMvDecimals.add(d);
             }
-            if (!nonMvDecimals.isEmpty()) {
+            if (marketValue != null && nonMvDecimals.size() >= 2) {
+                // 手机同花顺正盈亏常不带 '+' 号（如「养殖ETF 3990.00 / 45.30 / 1.148% / 7500 / 0.526 / 0.532」），
+                // 先用 市值/份额 反算隐含单价，剔除量级明显偏离单价的盈亏金额，精准识别成本价与现价。
+                BigDecimal impliedPrice = marketValue.divide(BigDecimal.valueOf(shares), 4, RoundingMode.HALF_UP);
+                BigDecimal bestPrice = null;
+                BigDecimal bestPriceDiff = null;
+                int bestPriceIdx = -1;
+                for (int i = 0; i < nonMvDecimals.size(); i++) {
+                    BigDecimal d = nonMvDecimals.get(i);
+                    BigDecimal relDiff = d.subtract(impliedPrice).abs()
+                            .divide(impliedPrice, 4, RoundingMode.HALF_UP);
+                    if (relDiff.compareTo(new BigDecimal("0.08")) <= 0
+                            && (bestPriceDiff == null || relDiff.compareTo(bestPriceDiff) < 0)) {
+                        bestPriceDiff = relDiff;
+                        bestPrice = d;
+                        bestPriceIdx = i;
+                    }
+                }
+                List<BigDecimal> unitCostCandidates = new ArrayList<>();
+                for (int i = 0; i < nonMvDecimals.size(); i++) {
+                    if (i == bestPriceIdx) continue;
+                    BigDecimal d = nonMvDecimals.get(i);
+                    BigDecimal ratio = d.divide(impliedPrice, 4, RoundingMode.HALF_UP);
+                    if (ratio.compareTo(new BigDecimal("0.15")) >= 0
+                            && ratio.compareTo(new BigDecimal("6.00")) <= 0) {
+                        unitCostCandidates.add(d);
+                    }
+                }
+                if (bestPrice != null && !unitCostCandidates.isEmpty()) {
+                    currentPrice = bestPrice;
+                    // 同花顺手机布局成本价紧贴现价之前，取最后一个合理单价候选更准确
+                    avgCost = unitCostCandidates.get(unitCostCandidates.size() - 1);
+                } else {
+                    avgCost = nonMvDecimals.get(0);
+                    currentPrice = nonMvDecimals.get(1);
+                }
+            } else if (!nonMvDecimals.isEmpty()) {
                 avgCost = nonMvDecimals.get(0);
                 if (nonMvDecimals.size() >= 2) {
                     currentPrice = nonMvDecimals.get(1);
@@ -652,6 +706,13 @@ public final class TonghuashunHoldingsParser {
             msg = resolvedByDict ? "已按名称自动匹配代码" : "可导入";
         }
 
+        BigDecimal screenshotPrice = null;
+        if (currentPrice != null && currentPrice.signum() > 0) {
+            screenshotPrice = currentPrice.setScale(4, RoundingMode.HALF_UP);
+        } else if (brokerMarketValue != null && brokerMarketValue.signum() > 0 && shares != null && shares > 0) {
+            screenshotPrice = brokerMarketValue.divide(BigDecimal.valueOf(shares), 4, RoundingMode.HALF_UP);
+        }
+
         return new ImportPreviewRow(
                 rowNo,
                 rawCode,
@@ -667,7 +728,11 @@ public final class TonghuashunHoldingsParser {
                 brokerMarketValue,
                 status,
                 msg,
-                resolvedByDict);
+                resolvedByDict,
+                screenshotPrice,
+                null,
+                null,
+                List.of());
     }
 
     public static String inferAssetGroup(String assetType, String rawCode, String name) {
@@ -682,7 +747,7 @@ public final class TonghuashunHoldingsParser {
                 return "gold";
             }
         }
-        if (containsAny(text, "纳指", "纳斯达克", "标普", "恒生", "恒科", "中概", "港股", "德国", "日经",
+        if (containsAny(text, "纳指", "纳斯达克", "标普", "恒生", "恒指", "恒科", "中概", "港股", "德国", "日经",
                 "印度", "沙特", "东南亚", "QDII", "香港", "道琼斯", "美股")) {
             return "overseas";
         }
@@ -926,6 +991,16 @@ public final class TonghuashunHoldingsParser {
         if (m.find()) {
             return parseDecimalSafe(m.group(1));
         }
+        // 兜底匹配手机同花顺顶部摘要区的「可用 542.87」（只扫描前 12 行，避免命中下方持仓明细）
+        String[] lines = text.split("\n");
+        StringBuilder top = new StringBuilder();
+        for (int i = 0; i < Math.min(lines.length, 12); i++) {
+            top.append(lines[i]).append(' ');
+        }
+        Matcher shortM = MOBILE_SHORT_CASH_PATTERN.matcher(top.toString());
+        if (shortM.find()) {
+            return parseDecimalSafe(shortM.group(1));
+        }
         return null;
     }
 
@@ -1007,10 +1082,14 @@ public final class TonghuashunHoldingsParser {
         }
     }
 
+    private static final Pattern THOUSANDS_COMMA_DECIMAL = Pattern.compile("(?<=\\d),(?=\\d{3}(?:,\\d{3})*\\.\\d)");
+
     private static List<String> splitFreeTokens(String text) {
         List<String> out = new ArrayList<>();
         if (text == null || text.isBlank()) return out;
-        for (String t : text.split("[\\t,，|\\s]+")) {
+        // 保留带小数的千分位金额（如 3,990.00 / 1,234,567.89），避免被英文逗号误拆成 3 与 990.00
+        String normalized = THOUSANDS_COMMA_DECIMAL.matcher(text).replaceAll("");
+        for (String t : normalized.split("[\\t,，|\\s]+")) {
             String cleaned = cleanCell(t);
             if (!cleaned.isEmpty()) out.add(cleaned);
         }

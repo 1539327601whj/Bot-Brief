@@ -113,4 +113,58 @@ class PortfolioRulesTest {
             assertThat(md).doesNotContain(banned);
         }
     }
+
+    @Test
+    void detectsSuspectedCodeMismatchInsteadOfFalseDrawdownAlert() {
+        AccountSettingsView account = new AccountSettingsView(
+                "中国银河证券（同花顺）",
+                new BigDecimal("542.87"),
+                Map.of(),
+                new BigDecimal("25.00"),
+                new BigDecimal("40.00"),
+                new BigDecimal("1.50"),
+                new BigDecimal("-12.00"),
+                new BigDecimal("25.00"),
+                false,
+                List.of(),
+                "SCREENSHOT_OCR",
+                "2026-12-23 08:51",
+                null);
+
+        LocalDateTime now = LocalDateTime.of(2026, 12, 23, 8, 51);
+        // 复现真实场景：用户持仓地产ETF（512200，成本 1.071，现价 1.046，市值 1882.80，真实亏 -2.34%），
+        // 若被错配成 159707（实时价 0.457），不应误报「浮亏触及复核线 (-57.33%)」，应精准报「疑似同名代码错配」。
+        List<PortfolioRepository.HoldingRow> holdings = List.of(
+                new PortfolioRepository.HoldingRow(1L, 1L, "ETF:159707", "159707", "ETF", "SZ",
+                        "地产ETF", "cycle", 1800, 1800L, new BigDecimal("1.0710"),
+                        new BigDecimal("1927.80"), new BigDecimal("1882.80"), "SCREENSHOT_OCR", null, now)
+        );
+        Map<String, PortfolioRules.HoldingLocalContext> contexts = Map.of(
+                "159707", new PortfolioRules.HoldingLocalContext(
+                        new MarketDataClient.EtfQuote("159707", "地产ETF华宝", new BigDecimal("0.457"),
+                                new BigDecimal("1.56"), null, null, null, null, null, null, null, "tencent"),
+                        null, null, null, null, null, null, null, null)
+        );
+
+        PortfolioOverviewView view = PortfolioRules.evaluate(
+                false, false, account, holdings, contexts, List.of(),
+                "腾讯实时行情", "2026-12-23 08:51",
+                new ScreenshotOcrCapabilityView(true, false, "VISION_API", "tip"));
+
+        assertThat(view.alerts()).extracting(PortfolioDTO.PortfolioAlertView::category)
+                .contains("CODE_MISMATCH")
+                .doesNotContain("DRAWDOWN");
+        var mismatch = view.alerts().stream()
+                .filter(a -> "CODE_MISMATCH".equals(a.category())).findFirst().orElseThrow();
+        assertThat(mismatch.title()).contains("疑似同名代码错配");
+        assertThat(mismatch.detail()).contains("1.046").contains("0.457").contains("-2.33%");
+        assertThat(view.holdings().get(0).diagnosis().riskTags())
+                .contains("疑似代码错配")
+                .doesNotContain("触及浮亏复核");
+
+        String md = PortfolioRules.formatHealthReportMarkdown(view, LocalDate.of(2026, 12, 23));
+        for (String banned : BANNED_WORDS) {
+            assertThat(md).doesNotContain(banned);
+        }
+    }
 }

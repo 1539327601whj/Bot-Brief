@@ -101,6 +101,15 @@ export interface UpsertHoldingRequest {
   note?: string
 }
 
+export interface ImportCodeCandidate {
+  rawCode: string
+  name: string
+  assetType: string | null
+  market: string | null
+  livePrice: number | null
+  priceDiffPct: number | null
+}
+
 export interface ImportPreviewRow {
   rowNo: number
   rawCode: string | null
@@ -117,6 +126,10 @@ export interface ImportPreviewRow {
   status: 'READY' | 'WARNING' | 'ERROR'
   message: string
   nameResolvedByDict: boolean
+  screenshotPrice?: number | null
+  matchedLivePrice?: number | null
+  priceDiffPct?: number | null
+  candidates?: ImportCodeCandidate[]
 }
 
 export interface ImportPreviewResponse {

@@ -166,9 +166,37 @@ public final class PortfolioRules {
 
             groupMarketValues.merge(h.assetGroup(), item.marketValue(), BigDecimal::add);
 
+            BigDecimal holdingCost = h.totalCost() != null ? h.totalCost()
+                    : h.avgCost().multiply(BigDecimal.valueOf(h.shares())).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal brokerUnitPrice = null;
+            BigDecimal brokerPnlPct = null;
+            BigDecimal priceGapPct = null;
+            boolean suspectedCodeMismatch = false;
+            if (h.brokerMarketValue() != null && h.brokerMarketValue().signum() > 0 && h.shares() > 0) {
+                brokerUnitPrice = h.brokerMarketValue().divide(BigDecimal.valueOf(h.shares()), 4, RoundingMode.HALF_UP);
+                if (holdingCost.signum() > 0) {
+                    brokerPnlPct = h.brokerMarketValue().subtract(holdingCost)
+                            .multiply(HUNDRED).divide(holdingCost, 2, RoundingMode.HALF_UP);
+                }
+                if (item.livePrice() != null && brokerUnitPrice.signum() > 0) {
+                    priceGapPct = item.livePrice().subtract(brokerUnitPrice).abs()
+                            .multiply(HUNDRED).divide(brokerUnitPrice, 2, RoundingMode.HALF_UP);
+                    boolean fromNameMatchSource = "SCREENSHOT_OCR".equalsIgnoreCase(h.source())
+                            || "THS_TEXT".equalsIgnoreCase(h.source());
+                    // 实时价与导入时券商隐含单价偏差 >= 22%，且超出正常短期行情波动（或导入时券商口径并未触发大幅浮亏）时，
+                    // 高度疑似手机截图按名称反查到了同名不同代码 ETF，必须直接标出代码错配而非误报假暴跌。
+                    if (priceGapPct.compareTo(new BigDecimal("22.00")) >= 0
+                            && (fromNameMatchSource
+                                    || (item.pnlPct() != null && item.pnlPct().compareTo(stopLossWarn) <= 0
+                                            && brokerPnlPct != null && brokerPnlPct.compareTo(stopLossWarn) > 0))) {
+                        suspectedCodeMismatch = true;
+                    }
+                }
+            }
+
             HoldingDiagnosisView diag = buildDiagnosis(
                     h, item.ctx(), item.livePrice(), item.premiumPct(), item.pnlPct(),
-                    weightPct, maxSingle, premiumWarn, stopLossWarn, takeProfitWarn);
+                    weightPct, maxSingle, premiumWarn, stopLossWarn, takeProfitWarn, suspectedCodeMismatch);
 
             if ("HIGH".equals(diag.positionKey())) {
                 highPosCount++;
@@ -221,8 +249,22 @@ public final class PortfolioRules {
                 }
             }
 
-            // 浮亏触及复核阈值
-            if (item.pnlPct() != null && item.pnlPct().compareTo(stopLossWarn) <= 0) {
+            // 代码错配保护 vs 真实浮亏复核
+            if (suspectedCodeMismatch) {
+                drawdownAlertCount++;
+                String brokerPnlHint = brokerPnlPct == null ? "" : "（导入时券商口径盈亏 " + signedPct(brokerPnlPct) + "）";
+                alerts.add(new PortfolioAlertView(
+                        "CODE_MISMATCH:" + h.rawCode(),
+                        "HIGH",
+                        "CODE_MISMATCH",
+                        h.rawCode(),
+                        h.name(),
+                        h.name() + "（" + h.rawCode() + "）疑似同名代码错配（偏差 " + priceGapPct + "%）",
+                        "导入时券商市值折算单价为 " + brokerUnitPrice.setScale(3, RoundingMode.HALF_UP) + " 元" + brokerPnlHint
+                                + "，但当前代码 " + h.rawCode() + " 实时价为 " + item.livePrice().setScale(3, RoundingMode.HALF_UP)
+                                + " 元，导致浮亏失真（" + (item.pnlPct() == null ? "--" : item.pnlPct() + "%") + "）。",
+                        "请点击「同花顺导入」重新上传截图（已支持按现价精准消歧），或在下方持仓明细点「编辑」修正为正确的 6 位代码。"));
+            } else if (item.pnlPct() != null && item.pnlPct().compareTo(stopLossWarn) <= 0) {
                 drawdownAlertCount++;
                 alerts.add(new PortfolioAlertView(
                         "DRAWDOWN:" + h.rawCode(),
@@ -235,8 +277,8 @@ public final class PortfolioRules {
                         "点击进入「代码查询」复核最新财报质量、行业景气与原定持有逻辑是否发生变化。"));
             }
 
-            // 浮盈达到提醒阈值且处于高位区
-            if (item.pnlPct() != null && item.pnlPct().compareTo(takeProfitWarn) >= 0) {
+            // 浮盈达到提醒阈值且处于高位区（若已判定疑似代码错配则不误报假浮盈）
+            if (!suspectedCodeMismatch && item.pnlPct() != null && item.pnlPct().compareTo(takeProfitWarn) >= 0) {
                 boolean isHigh = "HIGH".equals(diag.positionKey());
                 alerts.add(new PortfolioAlertView(
                         "PROFIT:" + h.rawCode(),
@@ -424,7 +466,8 @@ public final class PortfolioRules {
             BigDecimal maxSingle,
             BigDecimal premiumWarn,
             BigDecimal stopLossWarn,
-            BigDecimal takeProfitWarn) {
+            BigDecimal takeProfitWarn,
+            boolean suspectedCodeMismatch) {
         BigDecimal pePct = ctx == null ? null : ctx.pePercentile();
         BigDecimal pricePct = ctx == null ? null : ctx.pricePercentile();
         BigDecimal peTtm = ctx == null ? null : ctx.peTtm();
@@ -482,13 +525,19 @@ public final class PortfolioRules {
             if (premiumPct.compareTo(HIGH_PREMIUM_DANGER) >= 0) tags.add("高溢价风险");
             else if (premiumPct.compareTo(premiumWarn) >= 0) tags.add("溢价偏高");
         }
-        if (pnlPct != null && pnlPct.compareTo(stopLossWarn) <= 0) tags.add("触及浮亏复核");
-        if (pnlPct != null && pnlPct.compareTo(takeProfitWarn) >= 0) tags.add("浮盈较厚");
+        if (suspectedCodeMismatch) {
+            tags.add("疑似代码错配");
+        } else if (pnlPct != null && pnlPct.compareTo(stopLossWarn) <= 0) {
+            tags.add("触及浮亏复核");
+        }
+        if (!suspectedCodeMismatch && pnlPct != null && pnlPct.compareTo(takeProfitWarn) >= 0) tags.add("浮盈较厚");
         if ("HIGH".equals(positionKey)) tags.add("分位偏高");
         else if ("LOW".equals(positionKey)) tags.add("低位观察");
 
         String hint;
-        if (tags.contains("高溢价风险")) {
+        if (suspectedCodeMismatch) {
+            hint = "实时价与导入券商市值折算单价偏差过大，高度疑似匹配到同名不同代码标的，请优先核对 6 位代码。";
+        } else if (tags.contains("高溢价风险")) {
             hint = "场内溢价超过 3%，谨防溢价收敛带来净值外回撤。";
         } else if (tags.contains("触及浮亏复核")) {
             hint = "回撤达到预设复核线，建议点进「代码查询」重审基本面与仓位纪律。";

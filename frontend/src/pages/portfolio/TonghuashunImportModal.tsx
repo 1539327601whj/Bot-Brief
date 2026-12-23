@@ -6,8 +6,10 @@ import {
   previewTonghuashunScreenshot,
   previewTonghuashunText,
   type AssetGroupMeta,
+  type ImportCodeCandidate,
   type ImportConfirmRow,
   type ImportPreviewResponse,
+  type ImportPreviewRow,
   type ScreenshotOcrCapabilityView,
 } from '../../api/portfolio'
 
@@ -24,6 +26,48 @@ interface EditableRow {
   status: 'READY' | 'WARNING' | 'ERROR'
   message: string
   nameResolvedByDict: boolean
+  screenshotPrice: number | null
+  matchedLivePrice: number | null
+  priceDiffPct: number | null
+  candidates: ImportCodeCandidate[]
+}
+
+function statusRank(s: 'READY' | 'WARNING' | 'ERROR'): number {
+  if (s === 'READY') return 0
+  if (s === 'WARNING') return 1
+  return 2
+}
+
+function normalizeRowKey(rawCode: string, name: string): string {
+  const code = rawCode.trim().replace(/^(SH|SZ|BJ)/i, '')
+  if (/^[0135689]\d{5}$/.test(code)) return `CODE:${code}`
+  return `NAME:${name.replace(/[\s()（）·\-_/]/g, '').toUpperCase()}`
+}
+
+function mapPreviewRow(r: ImportPreviewRow, uid: number): EditableRow {
+  return {
+    uid,
+    selected: r.status !== 'ERROR',
+    rawCode: r.rawCode ?? '',
+    name: r.name ?? '',
+    assetGroup: r.assetGroup || 'stock_core',
+    shares: r.shares != null ? String(r.shares) : '',
+    availableShares: r.availableShares != null ? String(r.availableShares) : '',
+    avgCost: r.avgCost != null ? String(r.avgCost) : '',
+    brokerMarketValue: r.brokerMarketValue,
+    status: r.status,
+    message: r.message,
+    nameResolvedByDict: r.nameResolvedByDict,
+    screenshotPrice: r.screenshotPrice ?? null,
+    matchedLivePrice: r.matchedLivePrice ?? null,
+    priceDiffPct: r.priceDiffPct ?? null,
+    candidates: Array.isArray(r.candidates) ? r.candidates : [],
+  }
+}
+
+function formatPriceDiff(diff: number | null): string {
+  if (diff == null || !Number.isFinite(diff)) return '--'
+  return `${diff > 0 ? '+' : ''}${diff.toFixed(2)}%`
 }
 
 interface Props {
@@ -46,16 +90,22 @@ export default function TonghuashunImportModal({
   const [tab, setTab] = useState<TabKey>('file')
   const [rawText, setRawText] = useState('')
   const [loading, setLoading] = useState(false)
+  const [loadingTip, setLoadingTip] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [preview, setPreview] = useState<ImportPreviewResponse | null>(null)
   const [rows, setRows] = useState<EditableRow[]>([])
+  const [screenshotCount, setScreenshotCount] = useState(0)
+  const [dedupedOverlapCount, setDedupedOverlapCount] = useState(0)
   const [syncMode, setSyncMode] = useState<'REPLACE' | 'MERGE'>('REPLACE')
   const [updateCash, setUpdateCash] = useState(true)
   const [cashText, setCashText] = useState('')
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const imgInputRef = useRef<HTMLInputElement>(null)
+  const nextUidRef = useRef(1)
+  const rowsRef = useRef<EditableRow[]>([])
+  rowsRef.current = rows
 
   useEffect(() => {
     if (!open) return
@@ -68,30 +118,81 @@ export default function TonghuashunImportModal({
 
   if (!open) return null
 
-  function applyPreview(res: ImportPreviewResponse) {
-    setPreview(res)
+  function clearPreview() {
+    rowsRef.current = []
+    setPreview(null)
+    setRows([])
+    setScreenshotCount(0)
+    setDedupedOverlapCount(0)
+    setCashText('')
+    setUpdateCash(false)
     setError('')
-    const mapped: EditableRow[] = res.rows.map((r, idx) => ({
-      uid: idx + 1,
-      selected: r.status !== 'ERROR',
-      rawCode: r.rawCode ?? '',
-      name: r.name ?? '',
-      assetGroup: r.assetGroup || 'stock_core',
-      shares: r.shares != null ? String(r.shares) : '',
-      availableShares: r.availableShares != null ? String(r.availableShares) : '',
-      avgCost: r.avgCost != null ? String(r.avgCost) : '',
-      brokerMarketValue: r.brokerMarketValue,
-      status: r.status,
-      message: r.message,
-      nameResolvedByDict: r.nameResolvedByDict,
-    }))
-    setRows(mapped)
+  }
+
+  function applyPreview(res: ImportPreviewResponse, append = false) {
+    setError('')
+    const currentRows = rowsRef.current
+    if (!append || currentRows.length === 0) {
+      const mapped = res.rows.map(r => mapPreviewRow(r, nextUidRef.current++))
+      rowsRef.current = mapped
+      setPreview(res)
+      setRows(mapped)
+      setScreenshotCount(res.source === 'SCREENSHOT_OCR' ? 1 : 0)
+      setDedupedOverlapCount(0)
+      if (res.detectedCashBalance != null) {
+        setCashText(String(res.detectedCashBalance))
+        setUpdateCash(true)
+      } else {
+        setCashText('')
+        setUpdateCash(false)
+      }
+      return
+    }
+
+    // 多张滚动截图追加合并：同代码/同名称重叠行自动去重（不重复累加份额），保留非空可用现金
+    let overlap = 0
+    const merged = [...currentRows]
+    const indexByKey = new Map<string, number>()
+    merged.forEach((row, i) => {
+      indexByKey.set(normalizeRowKey(row.rawCode, row.name), i)
+    })
+    for (const incomingRaw of res.rows) {
+      const incoming = mapPreviewRow(incomingRaw, nextUidRef.current++)
+      const key = normalizeRowKey(incoming.rawCode, incoming.name)
+      const existingIdx = indexByKey.get(key)
+      if (existingIdx != null) {
+        overlap++
+        const existing = merged[existingIdx]
+        const incomingBetter =
+          statusRank(incoming.status) < statusRank(existing.status) ||
+          (statusRank(incoming.status) === statusRank(existing.status) &&
+            Math.abs(incoming.priceDiffPct ?? 999) < Math.abs(existing.priceDiffPct ?? 999))
+        if (incomingBetter) {
+          merged[existingIdx] = { ...incoming, uid: existing.uid, selected: existing.selected || incoming.selected }
+        }
+      } else {
+        indexByKey.set(key, merged.length)
+        merged.push(incoming)
+      }
+    }
+
+    rowsRef.current = merged
+    setRows(merged)
+    setScreenshotCount(c => c + 1)
+    setDedupedOverlapCount(d => d + overlap)
+    setPreview(prev => {
+      if (!prev) return res
+      const mergedNotices = Array.from(new Set([...prev.notices, ...res.notices]))
+      return {
+        ...res,
+        detectedCashBalance: res.detectedCashBalance ?? prev.detectedCashBalance,
+        skippedZeroCount: prev.skippedZeroCount + res.skippedZeroCount,
+        notices: mergedNotices,
+      }
+    })
     if (res.detectedCashBalance != null) {
       setCashText(String(res.detectedCashBalance))
       setUpdateCash(true)
-    } else {
-      setCashText('')
-      setUpdateCash(false)
     }
   }
 
@@ -100,50 +201,64 @@ export default function TonghuashunImportModal({
     event.target.value = ''
     if (!file) return
     setLoading(true)
+    setLoadingTip('正在解析同花顺文件...')
     setError('')
     try {
       const res = await previewTonghuashunFile(file)
-      applyPreview(res)
+      applyPreview(res, false)
     } catch (err) {
       setError(err instanceof Error ? err.message : '解析文件失败')
     } finally {
       setLoading(false)
+      setLoadingTip('')
     }
   }
 
-  async function runScreenshotUpload(file: File) {
+  async function runScreenshotsUpload(files: File[], appendToExisting: boolean) {
+    if (files.length === 0) return
     setLoading(true)
     setError('')
     try {
-      const res = await previewTonghuashunScreenshot(file)
-      applyPreview(res)
+      let shouldAppend = appendToExisting && rows.length > 0
+      for (let i = 0; i < files.length; i++) {
+        setLoadingTip(
+          files.length > 1
+            ? `正在识别第 ${i + 1} / ${files.length} 张截图并按现价核验代码...`
+            : '正在识别持仓截图并按现价核验代码...',
+        )
+        const res = await previewTonghuashunScreenshot(files[i])
+        applyPreview(res, shouldAppend)
+        shouldAppend = true
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '识别截图失败')
     } finally {
       setLoading(false)
+      setLoadingTip('')
     }
   }
 
   async function handleImageSelect(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
+    const files = Array.from(event.target.files ?? [])
     event.target.value = ''
-    if (!file) return
-    await runScreenshotUpload(file)
+    if (files.length === 0) return
+    await runScreenshotsUpload(files, preview?.source === 'SCREENSHOT_OCR' && rows.length > 0)
   }
 
   async function handleImagePaste(event: ClipboardEvent<HTMLDivElement>) {
     const items = event.clipboardData?.items
     if (!items) return
+    const blobs: File[] = []
     for (let i = 0; i < items.length; i++) {
       const item = items[i]
       if (item.type.startsWith('image/')) {
         const blob = item.getAsFile()
-        if (blob) {
-          event.preventDefault()
-          await runScreenshotUpload(blob)
-          return
-        }
+        if (blob) blobs.push(blob)
       }
+    }
+    if (blobs.length > 0) {
+      event.preventDefault()
+      await runScreenshotsUpload(blobs, preview?.source === 'SCREENSHOT_OCR' && rows.length > 0)
     }
   }
 
@@ -153,14 +268,16 @@ export default function TonghuashunImportModal({
       return
     }
     setLoading(true)
+    setLoadingTip('正在智能解析并按现价核验代码...')
     setError('')
     try {
       const res = await previewTonghuashunText(rawText, 'THS_TEXT')
-      applyPreview(res)
+      applyPreview(res, false)
     } catch (err) {
       setError(err instanceof Error ? err.message : '解析文本失败')
     } finally {
       setLoading(false)
+      setLoadingTip('')
     }
   }
 
@@ -168,8 +285,34 @@ export default function TonghuashunImportModal({
     setRows(prev => prev.map(r => (r.uid === uid ? { ...r, ...patch } : r)))
   }
 
+  function handleSelectCandidate(uid: number, code: string) {
+    setRows(prev =>
+      prev.map(r => {
+        if (r.uid !== uid) return r
+        const cand = r.candidates.find(c => c.rawCode === code)
+        if (!cand) return r
+        const absDiff = cand.priceDiffPct != null ? Math.abs(cand.priceDiffPct) : null
+        const nextStatus: 'READY' | 'WARNING' =
+          absDiff == null || absDiff <= 3 ? 'READY' : 'WARNING'
+        const nextMsg =
+          cand.livePrice != null && r.screenshotPrice != null
+            ? `已手动切换为 ${cand.rawCode} ${cand.name}（截图 ${r.screenshotPrice.toFixed(3)} / 实时 ${cand.livePrice.toFixed(3)}，偏差 ${formatPriceDiff(cand.priceDiffPct)}）`
+            : `已手动切换为 ${cand.rawCode} ${cand.name}`
+        return {
+          ...r,
+          rawCode: cand.rawCode,
+          name: cand.name,
+          matchedLivePrice: cand.livePrice,
+          priceDiffPct: cand.priceDiffPct,
+          status: nextStatus,
+          message: nextMsg,
+        }
+      }),
+    )
+  }
+
   function addBlankRow() {
-    const nextUid = rows.reduce((m, r) => Math.max(m, r.uid), 0) + 1
+    const nextUid = nextUidRef.current++
     setRows(prev => [
       ...prev,
       {
@@ -185,6 +328,10 @@ export default function TonghuashunImportModal({
         status: 'WARNING',
         message: '手动补充行',
         nameResolvedByDict: false,
+        screenshotPrice: null,
+        matchedLivePrice: null,
+        priceDiffPct: null,
+        candidates: [],
       },
     ])
   }
@@ -240,6 +387,7 @@ export default function TonghuashunImportModal({
         cashBalance: updateCash ? parsedCash : null,
         rows: payloadRows,
       })
+      clearPreview()
       onImported(res.summary)
       onClose()
     } catch (err) {
@@ -364,14 +512,21 @@ export default function TonghuashunImportModal({
               <input
                 ref={imgInputRef}
                 type="file"
+                multiple
                 accept="image/png,image/jpeg,image/webp"
                 style={{ display: 'none' }}
                 onChange={handleImageSelect}
               />
               <strong style={{ fontSize: 14 }}>
-                {loading ? '正在识别持仓截图...' : '点击上传手机同花顺持仓截图，或点击此处后按 Ctrl+V 直接粘贴截图'}
+                {loading
+                  ? loadingTip || '正在识别持仓截图并按现价核验代码...'
+                  : rows.length > 0 && preview?.source === 'SCREENSHOT_OCR'
+                    ? '点击继续追加上传同花顺滚动截图，或按 Ctrl+V 继续粘贴下一张（自动去重合并）'
+                    : '点击一次选择 1~5 张同花顺持仓截图，或点击此处后按 Ctrl+V 粘贴截图'}
               </strong>
-              <span className="pf-card-sub">支持 PNG / JPG / WebP，最大 8MB · 识别后先进入下方表格核对再入库</span>
+              <span className="pf-card-sub">
+                支持多图批量上传 / 连续追加（持仓超过一屏请把几张截图一起选完或逐张 Ctrl+V 追加，全部合齐后再点下方「确认导入」）
+              </span>
             </div>
           </>
         )}
@@ -406,12 +561,26 @@ export default function TonghuashunImportModal({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div className="pf-banner pf-banner-info">
               <span>
-                识别格式：<strong>{preview.detectedFormat}</strong> · 共解析 <strong>{rows.length}</strong> 条（就绪{' '}
-                {preview.readyCount} / 需核对 {preview.warningCount} / 缺失 {preview.errorCount}）
+                识别格式：<strong>{preview.detectedFormat}</strong>
+                {screenshotCount > 1 && (
+                  <>
+                    {' '}
+                    · 已合并 <strong>{screenshotCount}</strong> 张截图
+                    {dedupedOverlapCount > 0 ? `（自动去重 ${dedupedOverlapCount} 条重叠持仓）` : ''}
+                  </>
+                )}{' '}
+                · 共 <strong>{rows.length}</strong> 只（就绪 {rows.filter(r => r.status === 'READY').length} / 需核对{' '}
+                {rows.filter(r => r.status === 'WARNING').length} / 缺失{' '}
+                {rows.filter(r => r.status === 'ERROR').length}）
               </span>
-              <button type="button" className="pf-btn pf-btn-sm" onClick={addBlankRow}>
-                + 手动补一行
-              </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" className="pf-btn pf-btn-sm" onClick={clearPreview}>
+                  清空重来
+                </button>
+                <button type="button" className="pf-btn pf-btn-sm" onClick={addBlankRow}>
+                  + 手动补一行
+                </button>
+              </div>
             </div>
 
             {preview.notices.length > 0 && (
@@ -432,86 +601,126 @@ export default function TonghuashunImportModal({
                     <th>资产分类</th>
                     <th>持股/份额</th>
                     <th>成本价(元)</th>
+                    <th>截图价 / 实时价</th>
                     <th>识别状态与提示</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map(r => (
-                    <tr key={r.uid}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={r.selected}
-                          onChange={e => updateRow(r.uid, { selected: e.target.checked })}
-                        />
-                      </td>
-                      <td style={{ minWidth: 96 }}>
-                        <input
-                          className="pf-input pf-input-sm"
-                          value={r.rawCode}
-                          placeholder="6位代码"
-                          onChange={e => updateRow(r.uid, { rawCode: e.target.value })}
-                        />
-                      </td>
-                      <td style={{ minWidth: 126 }}>
-                        <input
-                          className="pf-input pf-input-sm"
-                          value={r.name}
-                          placeholder="简称"
-                          onChange={e => updateRow(r.uid, { name: e.target.value })}
-                        />
-                      </td>
-                      <td style={{ minWidth: 112 }}>
-                        <select
-                          className="pf-select pf-input-sm"
-                          value={r.assetGroup}
-                          onChange={e => updateRow(r.uid, { assetGroup: e.target.value })}
-                        >
-                          {assetGroups.map(g => (
-                            <option key={g.key} value={g.key}>
-                              {g.label}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td style={{ minWidth: 98 }}>
-                        <input
-                          className="pf-input pf-input-sm"
-                          type="number"
-                          min={1}
-                          step={1}
-                          value={r.shares}
-                          onChange={e => updateRow(r.uid, { shares: e.target.value })}
-                        />
-                      </td>
-                      <td style={{ minWidth: 98 }}>
-                        <input
-                          className="pf-input pf-input-sm"
-                          type="number"
-                          min={0.0001}
-                          step={0.001}
-                          value={r.avgCost}
-                          onChange={e => updateRow(r.uid, { avgCost: e.target.value })}
-                        />
-                      </td>
-                      <td>
-                        <span
-                          className={`pf-tag ${
-                            r.status === 'READY'
-                              ? 'pf-tag-low'
-                              : r.status === 'WARNING'
-                                ? 'pf-tag-warn'
-                                : 'pf-tag-high'
-                          }`}
-                        >
-                          {r.status === 'READY' ? '就绪' : r.status === 'WARNING' ? '请核对' : '需补全'}
-                        </span>
-                        <div className="pf-diag-hint" style={{ marginTop: 3 }}>
-                          {r.message}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {rows.map(r => {
+                    const absDiff = r.priceDiffPct != null ? Math.abs(r.priceDiffPct) : null
+                    const priceCls =
+                      absDiff == null
+                        ? ''
+                        : absDiff <= 3
+                          ? 'pf-price-ok'
+                          : absDiff <= 8
+                            ? 'pf-price-warn'
+                            : 'pf-price-bad'
+                    return (
+                      <tr key={r.uid}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            checked={r.selected}
+                            onChange={e => updateRow(r.uid, { selected: e.target.checked })}
+                          />
+                        </td>
+                        <td style={{ minWidth: 120 }}>
+                          <input
+                            className="pf-input pf-input-sm"
+                            value={r.rawCode}
+                            placeholder="6位代码"
+                            onChange={e => updateRow(r.uid, { rawCode: e.target.value })}
+                          />
+                          {r.candidates.length > 1 && (
+                            <select
+                              className="pf-select pf-input-sm pf-cand-select"
+                              aria-label="同名候选切换"
+                              value={r.candidates.some(c => c.rawCode === r.rawCode) ? r.rawCode : ''}
+                              onChange={e => {
+                                if (e.target.value) handleSelectCandidate(r.uid, e.target.value)
+                              }}
+                            >
+                              <option value="">同名候选 ({r.candidates.length})</option>
+                              {r.candidates.map(c => (
+                                <option key={c.rawCode} value={c.rawCode}>
+                                  {c.rawCode} {c.name}
+                                  {c.livePrice != null ? ` · ${c.livePrice.toFixed(3)}` : ''}
+                                  {c.priceDiffPct != null ? ` (${formatPriceDiff(c.priceDiffPct)})` : ''}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </td>
+                        <td style={{ minWidth: 126 }}>
+                          <input
+                            className="pf-input pf-input-sm"
+                            value={r.name}
+                            placeholder="简称"
+                            onChange={e => updateRow(r.uid, { name: e.target.value })}
+                          />
+                        </td>
+                        <td style={{ minWidth: 112 }}>
+                          <select
+                            className="pf-select pf-input-sm"
+                            value={r.assetGroup}
+                            onChange={e => updateRow(r.uid, { assetGroup: e.target.value })}
+                          >
+                            {assetGroups.map(g => (
+                              <option key={g.key} value={g.key}>
+                                {g.label}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td style={{ minWidth: 94 }}>
+                          <input
+                            className="pf-input pf-input-sm"
+                            type="number"
+                            min={1}
+                            step={1}
+                            value={r.shares}
+                            onChange={e => updateRow(r.uid, { shares: e.target.value })}
+                          />
+                        </td>
+                        <td style={{ minWidth: 94 }}>
+                          <input
+                            className="pf-input pf-input-sm"
+                            type="number"
+                            min={0.0001}
+                            step={0.001}
+                            value={r.avgCost}
+                            onChange={e => updateRow(r.uid, { avgCost: e.target.value })}
+                          />
+                        </td>
+                        <td style={{ minWidth: 120 }}>
+                          <div className="pf-price-cell">
+                            <span>截图：{r.screenshotPrice != null ? r.screenshotPrice.toFixed(3) : '--'}</span>
+                            <span className={priceCls}>
+                              实时：{r.matchedLivePrice != null ? r.matchedLivePrice.toFixed(3) : '--'}
+                              {r.priceDiffPct != null ? ` (${formatPriceDiff(r.priceDiffPct)})` : ''}
+                            </span>
+                          </div>
+                        </td>
+                        <td>
+                          <span
+                            className={`pf-tag ${
+                              r.status === 'READY'
+                                ? 'pf-tag-low'
+                                : r.status === 'WARNING'
+                                  ? 'pf-tag-warn'
+                                  : 'pf-tag-high'
+                            }`}
+                          >
+                            {r.status === 'READY' ? '就绪' : r.status === 'WARNING' ? '请核对' : '需补全'}
+                          </span>
+                          <div className="pf-diag-hint" style={{ marginTop: 3 }}>
+                            {r.message}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

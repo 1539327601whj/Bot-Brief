@@ -1,14 +1,20 @@
 # 项目状态
 
-> 最后更新：2026-12-22
+> 最后更新：2026-12-23
 
 ## 当前阶段
 
-2026-12-22 · 交易日盘前 ETF 作战简报与市场观察全链路升级（ADR-038）。打通五源降噪持久化资讯库、修复周一/节后隔夜时间窗与误匹配缺陷、落地零持仓门槛的全市场盘前 ETF 短线/长线作战决策引擎（含反夕阳长线护栏）、昨日真实资金流佐证、09:26 集合竞价防追高哨兵、企微 4096 字节防截断紧凑推送与 T+0/T+3/T+5 事后验证胜率账本。
-- 后端 `PreMarketSchemaRepairTest`、`PreMarketEtfEngineTest`、`PreMarketEtfControllerTest`、`MarketPulseRuleEngineTest`（含线上真实误匹配样本回归）、`MarketPulseAdvancedFeaturesTest`、`MarketPulseServiceAndControllerTest`、`PortfolioBriefingEngineTest`、`NewsRadarRuleEngineTest` 与 `SecurityConfigTest` 共 35 项核心单测全绿；新增 CSS 硬编码色值与合规禁止词扫描均为 0 命中。
-- 交易日自动闭环：`08:32` 资金流预同步 → `08:35` 隔夜重磅 AI 补精标 → `08:40` 盘前 ETF 作战简报自动归档与紧凑推送 → `09:26` 集合竞价防追高哨兵 → `15:35` 零外呼结算盘前建议 T+0/T+3/T+5 事后验证账本。
+2026-12-23 · 修复同花顺手机截图导入同名 ETF 代码错配导致的假浮亏警报，并升级多图去重合并与现价消歧全链路。
+- 后端持仓与解析全套单测 28/28 全绿（含新增 `PortfolioImportDisambiguationTest` 完整覆盖 14 只同名/截断简称 ETF 现价消歧、偏差预警与千分位/无加号正盈亏 OCR 解析，以及 `PortfolioRulesTest` 盘面 `CODE_MISMATCH` 保护）；前端 `tsc --noEmit` + `etf-math.test.mjs`（6/6）+ `vite build` + `check-chunk-cycles`（0 环）全绿；CSS 硬编码色值与合规禁止词扫描均为 0 命中。
+- 零 DDL 变更；部署上线后，在 `/portfolio` 一次上传两张同花顺滚动截图即可自动去重合并为完整 14 只标的并锁定正确 6 位代码与可用现金。
 
 ## 已完成
+
+- 2026-12-23：修复手机同花顺持仓截图导入同名 ETF 错配假暴跌警报，并补齐多图合并去重能力：
+  - **全量同名候选召回 + 腾讯实时现价交叉消歧**：重构 `PortfolioService.buildLocalNameLookup()` 改为多候选索引（去基金公司后缀归一化、同花顺手机截断名如 `机器人E`→`机器人ETF` 与常见别名如 `地产ETF`/`房地产ETF`、`恒指科技`/`恒生科技`、`中概互联`/`中概互联网`、`300ETF`/`沪深300ETF`、`基建50`/`基建ETF` 扩展），新增 `enrichAndDisambiguatePreview` 批量拉取候选腾讯实时价（回退数仓收盘价），按截图现价（或 `参考市值/份额`）自动锁定误差最小代码，偏差 >8% 或存在多只近价候选时标 `WARNING` 并透出 `candidates` 候选列表。
+  - **识图 Prompt 与自由文本解析加固**：`PortfolioVisionOcrClient` 识图 CSV 表头新增 `现价` 列并明确四列语义与顶部简写「可用」余额提取；`TonghuashunHoldingsParser` 修复自由文本分词被千分位金额逗号（如 `3,990.00`）误拆、无 `+` 号正盈亏（如 `45.30`）误当成本价以及顶部简写 `可用 542.87` 漏提三处缺陷。
+  - **盘面体检防误报保护**：`PortfolioRules.evaluate()` 新增导入券商隐含单价 vs 实时价偏差 ≥22% 的 `CODE_MISMATCH` 识别，避免已落库错配标的继续误报「浮亏触及复核线」或假浮盈。
+  - **前端多图批量上传/连续粘贴与候选切换**：`TonghuashunImportModal.tsx` 支持 `multiple` 一次选多张或连续 `Ctrl+V` 追加滚动截图（按代码/简称自动去重不翻倍、保留首页可用现金），预览表新增「截图价 / 实时价」偏差列与同名候选一键切换下拉框（`PortfolioPage.css` 100% 复用语义色 Token）。
 
 - 2026-12-22：完成交易日「盘前 ETF 作战简报」与市场观察精准度全栈升级（ADR-038）：
   - **市场观察五源降噪打通与误匹配根治**：`MarketPulseService` 接入 `NewsRadarRepository` 优先消费五源去重/硬噪音拦截/AI 精标后的逐 ETF 映射；`MarketPulseRuleEngine` 复用 `NewsRadarRuleEngine` 的硬噪音门禁（新增体育局假赌黑/饭圈/科普杂讯）、纯海外主体隔离（杜绝菲律宾证监会误贴券商 ETF）、ASCII 词边界与标题优先门槛，禁止泛收评倒灌非宽基 ETF，并在 `PRE_OPEN` 盘前时段停止用昨日收盘跌幅/上影线误杀隔夜新利好；`PortfolioBriefingService` 与 `PortfolioBriefingEngine` 同步修复盘前窗口为 `ChinaTradingCalendar.previousTradingDay(targetDate) 15:00` 区间查询并完整保留 `impacts` 映射。

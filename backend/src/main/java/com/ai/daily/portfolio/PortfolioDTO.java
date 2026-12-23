@@ -152,6 +152,15 @@ public final class PortfolioDTO {
             String note
     ) {}
 
+    public record ImportCodeCandidate(
+            String rawCode,
+            String name,
+            String assetType,
+            String market,
+            BigDecimal livePrice,
+            BigDecimal priceDiffPct
+    ) {}
+
     public record ImportPreviewRow(
             int rowNo,
             String rawCode,
@@ -167,8 +176,33 @@ public final class PortfolioDTO {
             BigDecimal brokerMarketValue,
             String status,           // READY / WARNING / ERROR
             String message,
-            boolean nameResolvedByDict
-    ) {}
+            boolean nameResolvedByDict,
+            BigDecimal screenshotPrice,
+            BigDecimal matchedLivePrice,
+            BigDecimal priceDiffPct,
+            List<ImportCodeCandidate> candidates
+    ) {
+        public ImportPreviewRow(
+                int rowNo,
+                String rawCode,
+                String instrumentCode,
+                String assetType,
+                String market,
+                String name,
+                String assetGroup,
+                Long shares,
+                Long availableShares,
+                BigDecimal avgCost,
+                BigDecimal totalCost,
+                BigDecimal brokerMarketValue,
+                String status,
+                String message,
+                boolean nameResolvedByDict) {
+            this(rowNo, rawCode, instrumentCode, assetType, market, name, assetGroup, shares,
+                    availableShares, avgCost, totalCost, brokerMarketValue, status, message,
+                    nameResolvedByDict, null, null, null, List.of());
+        }
+    }
 
     public record ImportPreviewResponse(
             String source,
