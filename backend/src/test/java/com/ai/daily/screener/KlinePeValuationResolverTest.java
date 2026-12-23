@@ -192,7 +192,7 @@ class KlinePeValuationResolverTest {
                 null, null, null, null, null, null, null, AltQuoteSource.PROVIDER_TENCENT, LocalDateTime.now());
         PeValuationSummary gold = resolver.resolveForInstrument(InstrumentCode.etf("518880", "SH"), null, goldQuote);
         assertThat(gold.available()).isFalse();
-        assertThat(gold.note()).contains("商品、黄金");
+        assertThat(gold.note()).contains("黄金");
 
         // 场景 D：A 股个股 600519 读本地 md_valuation_daily，零外呼；本地空时回退腾讯实时 PE 快照
         List<WarehouseRows.ValuationPoint> stockRows = new ArrayList<>();
@@ -266,16 +266,7 @@ class KlinePeValuationResolverTest {
         assertThat(cons.windows()).allMatch(PeHorizonWindow::covered);
         verify(offPool, never()).searchCsindexByName(any());
 
-        // 2) 159865（养殖ETF国泰）通过基金档案识别「中证畜牧养殖指数」→ 中证名称检索 930707 → 完整 10 年日频 PE
-        when(obsStore.findTargetName("159865")).thenReturn(Optional.empty());
-        FactsSnapshot.FundProfile pigProfile = new FactsSnapshot.FundProfile(
-                "159865", "养殖ETF", "国泰中证畜牧养殖ETF", "指数型-股票",
-                null, null, null, null, null, null, null, null, null, null,
-                "中证畜牧养殖指数", null, null, null, "test");
-        when(profileClient.fetch("159865")).thenReturn(new FundProfileClient.Result(pigProfile, null, false));
-        when(offPool.searchCsindexByName("中证畜牧养殖指数"))
-                .thenReturn(Optional.of(new CsindexMatch("930707", "中证畜牧养殖指数")));
-
+        // 2) 159865（养殖ETF国泰）通过旗舰目录直连中证 930707 → 完整 10 年日频 PE（无需抓取基金页和名称搜索）
         List<RollingPercentile.Point> pigPe = new ArrayList<>();
         for (LocalDate d = today.minusYears(10).minusMonths(4); !d.isAfter(today); d = d.plusDays(3)) {
             pigPe.add(new RollingPercentile.Point(d, new BigDecimal("24.47")));
@@ -290,14 +281,36 @@ class KlinePeValuationResolverTest {
         assertThat(pig.targetIndexCode()).isEqualTo("930707");
         assertThat(pig.currentPe()).isEqualByComparingTo("24.47");
         assertThat(pig.windows()).allMatch(PeHorizonWindow::covered);
+        verify(offPool, never()).searchCsindexByName("中证畜牧养殖指数");
+
+        // 2b) 513120（港股创新药ETF广发）直连中证 931787，不再因「港币」尾缀缺失 PE
+        List<RollingPercentile.Point> hkBioPe = new ArrayList<>();
+        for (LocalDate d = today.minusYears(5); !d.isAfter(today); d = d.plusDays(3)) {
+            hkBioPe.add(new RollingPercentile.Point(d, new BigDecimal("28.50")));
+        }
+        when(offPool.fetch(new OffPoolIndexResolver.Route(OffPoolIndexResolver.Source.CSINDEX, "931787", "中证口径")))
+                .thenReturn(OffPoolIndexClient.Result.ok(
+                        IndexFundPool.SOURCE_CSINDEX, "中证口径", IndexFundPool.METHOD_CSINDEX_ROLLING_10Y,
+                        "中证香港创新药", new BigDecimal("28.50"), new BigDecimal("45.0"), today, hkBioPe));
+        PeValuationSummary hkBio = resolver.resolveForInstrument(InstrumentCode.etf("513120", "SH"), null, null);
+        assertThat(hkBio.available()).isTrue();
+        assertThat(hkBio.targetIndexCode()).isEqualTo("931787");
 
         // 3) 159530（机器人ETF，跟踪国证机器人产业指数）绝不误查中证，诚实说明跟踪标的
-        when(obsStore.findTargetName("159530")).thenReturn(Optional.of("国证机器人产业指数"));
-        when(offPool.fetchDanjuanCatalog()).thenReturn(List.of());
         PeValuationSummary robot = resolver.resolveForInstrument(InstrumentCode.etf("159530", "SZ"), null, null);
         assertThat(robot.available()).isFalse();
         assertThat(robot.note()).contains("国证机器人产业指数");
         verify(offPool, never()).searchCsindexByName("国证机器人产业指数");
+
+        // 3b) 池外任意未入精选目录的 ETF 仍通过基金档案 + 港币清洗走动态中证检索
+        when(obsStore.findTargetName("519999")).thenReturn(Optional.of("中证香港创新药港币指数"));
+        assertThat(OffPoolIndexClient.cleanIndexName("中证香港创新药港币指数")).isEqualTo("中证香港创新药");
+        assertThat(OffPoolIndexClient.cleanIndexName("中证港股通高股息投资港元指数")).isEqualTo("中证港股通高股息投资");
+        when(offPool.searchCsindexByName("中证香港创新药港币指数"))
+                .thenReturn(Optional.of(new CsindexMatch("931787", "港股创新药")));
+        PeValuationSummary offCatalog = resolver.resolveForInstrument(InstrumentCode.etf("519999", "SH"), null, null);
+        assertThat(offCatalog.available()).isTrue();
+        assertThat(offCatalog.targetIndexCode()).isEqualTo("931787");
 
         // 4) 全球指标 hkHSI（恒生指数）命中蛋卷 HKHSI 10 年周频 PE
         List<RollingPercentile.Point> hsiPe = new ArrayList<>();
@@ -311,6 +324,58 @@ class KlinePeValuationResolverTest {
         assertThat(hsi.available()).isTrue();
         assertThat(hsi.targetIndexCode()).isEqualTo("HKHSI");
         assertThat(hsi.windows()).allMatch(PeHorizonWindow::covered);
+    }
+
+    @Test
+    void labelsLongLowShortHighDivergenceInsteadOfMisleadingLow() {
+        // 复现消费ETF场景：前 7 年 PE 高达 30~47，近 3 年回落到 17~22，最近反弹至 23.70
+        // 10年分位约 28%（低），但近 1 年约 99%、近 3 年约 90%（高）-> 必须判为 DIVERGE / 长低短高，绝不能标「估值偏低」
+        LocalDate end = LocalDate.of(2026, 12, 22);
+        List<RollingPercentile.Point> pts = new ArrayList<>();
+        int idx = 0;
+        for (LocalDate d = end.minusYears(10).minusMonths(6); !d.isAfter(end); d = d.plusDays(3)) {
+            BigDecimal pe;
+            if (d.isBefore(end.minusYears(3))) {
+                pe = BigDecimal.valueOf(28.0 + (idx % 180) * 0.1); // 28.0 ~ 45.9
+            } else {
+                pe = BigDecimal.valueOf(17.5 + (idx % 45) * 0.1);  // 17.5 ~ 21.9
+            }
+            pts.add(new RollingPercentile.Point(d, pe));
+            idx++;
+        }
+        pts.set(pts.size() - 1, new RollingPercentile.Point(end, new BigDecimal("23.70")));
+
+        PeValuationSummary summary = GlobalBenchmarkKlineRules.buildPeValuation(
+                pts, "SH000932", "主要消费",
+                IndexFundPool.SOURCE_CSINDEX, "中证官网（中证口径）", "daily", null);
+
+        assertThat(summary.windows().get(0).percentile()).isGreaterThan(new BigDecimal("90.0"));
+        assertThat(summary.windows().get(1).percentile()).isGreaterThan(new BigDecimal("90.0"));
+        assertThat(summary.windows().get(3).percentile()).isLessThan(new BigDecimal("35.0"));
+        assertThat(summary.valuationZone()).isEqualTo("DIVERGE");
+        assertThat(summary.valuationLabel()).isEqualTo("长低短高");
+        assertThat(summary.note()).contains("短期高位");
+    }
+
+    @Test
+    void validatesEveryCatalogPoolAndCsindexPeRoute() {
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        long withPe = 0;
+        for (MarketQuotesEtfCatalog.Entry e : MarketQuotesEtfCatalog.ALL) {
+            if (MarketQuotesEtfCatalog.PE_POOL.equals(e.peSource())) {
+                assertThat(pool.byIndexCode(e.peIndexCode()))
+                        .as("pool index %s for ETF %s must exist", e.peIndexCode(), e.code())
+                        .isNotNull();
+                withPe++;
+            } else if (MarketQuotesEtfCatalog.PE_CSINDEX.equals(e.peSource())) {
+                assertThat(e.peIndexCode()).matches("[0-9A-Za-z]{6}");
+                withPe++;
+            } else if (MarketQuotesEtfCatalog.PE_DANJUAN.equals(e.peSource())) {
+                assertThat(e.peIndexCode()).isNotBlank();
+                withPe++;
+            }
+        }
+        assertThat(withPe).isGreaterThanOrEqualTo(108L);
     }
 
     @Test

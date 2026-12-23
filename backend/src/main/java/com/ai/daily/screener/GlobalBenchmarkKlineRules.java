@@ -281,10 +281,10 @@ public final class GlobalBenchmarkKlineRules {
         int n = asc.size();
         BigDecimal latest = asc.get(n - 1).closePrice();
 
-        BigDecimal pct1Y = percentileOfWindow(asc, TRADING_DAYS_1Y, 60);
-        BigDecimal pct3Y = percentileOfWindow(asc, TRADING_DAYS_3Y, 180);
-        BigDecimal pct5Y = percentileOfWindow(asc, TRADING_DAYS_5Y, 360);
-        BigDecimal pctAll = percentileOfWindow(asc, n, 60);
+        BigDecimal pct1Y = percentileOfWindow(asc, TRADING_DAYS_1Y, 30);
+        BigDecimal pct3Y = percentileOfWindow(asc, TRADING_DAYS_3Y, 380);
+        BigDecimal pct5Y = percentileOfWindow(asc, TRADING_DAYS_5Y, 880);
+        BigDecimal pctAll = percentileOfWindow(asc, n, 20);
 
         int w1YStart = Math.max(0, n - TRADING_DAYS_1Y);
         BigDecimal high1Y = null;
@@ -507,28 +507,68 @@ public final class GlobalBenchmarkKlineRules {
             windows.add(computePeWindow(clean, firstDate, latestDate, years, weekly));
         }
 
-        // 估值水位锚定：优先取最长可用周期（10年 -> 5年 -> 3年 -> 1年）
-        BigDecimal anchorPct = null;
+        // 估值水位判定：结合长期锚（10年/5年）与中短期分位（1年/3年），显式标明口径并拦截「长低短高」误导
+        PeHorizonWindow anchorWin = null;
         for (int i = windows.size() - 1; i >= 0; i--) {
             if (windows.get(i).percentile() != null) {
-                anchorPct = windows.get(i).percentile();
+                anchorWin = windows.get(i);
                 break;
             }
         }
+        BigDecimal pct1Y = windows.get(0).percentile();
+        BigDecimal pct3Y = windows.get(1).percentile();
         String zone;
         String zoneLabel;
-        if (anchorPct == null) {
+        String divergenceHint = null;
+        if (anchorWin == null) {
             zone = "UNKNOWN";
             zoneLabel = "样本不足";
-        } else if (anchorPct.compareTo(PE_LOW_THRESHOLD) <= 0) {
-            zone = "LOW";
-            zoneLabel = "估值偏低";
-        } else if (anchorPct.compareTo(PE_HIGH_THRESHOLD) >= 0) {
-            zone = "HIGH";
-            zoneLabel = "估值偏高";
         } else {
-            zone = "MID";
-            zoneLabel = "估值适中";
+            BigDecimal longPct = anchorWin.percentile();
+            String longPrefix = anchorWin.years() + "年";
+            boolean shortHigh = (pct1Y != null && pct1Y.compareTo(PE_HIGH_THRESHOLD) >= 0)
+                    || (pct3Y != null && pct3Y.compareTo(PE_HIGH_THRESHOLD) >= 0);
+            boolean shortLow = pct1Y != null && pct1Y.compareTo(PE_LOW_THRESHOLD) <= 0
+                    && (pct3Y == null || pct3Y.compareTo(new BigDecimal("40.0")) <= 0);
+
+            if (longPct.compareTo(PE_LOW_THRESHOLD) <= 0) {
+                if (anchorWin.years() >= 5 && shortHigh) {
+                    zone = "DIVERGE";
+                    zoneLabel = "长低短高";
+                    divergenceHint = String.format("（%s分位 %.1f%% 偏低，但近1年 %.1f%%%s 处于短期高位，勿按单纯低估理解）",
+                            longPrefix, longPct.doubleValue(),
+                            pct1Y != null ? pct1Y.doubleValue() : longPct.doubleValue(),
+                            pct3Y != null ? String.format("/近3年 %.1f%%", pct3Y.doubleValue()) : "");
+                } else {
+                    zone = "LOW";
+                    zoneLabel = longPrefix + "偏低";
+                }
+            } else if (longPct.compareTo(PE_HIGH_THRESHOLD) >= 0) {
+                if (anchorWin.years() >= 5 && shortLow) {
+                    zone = "DIVERGE";
+                    zoneLabel = "长高短低";
+                    divergenceHint = String.format("（%s分位 %.1f%% 偏高，但近1年回落至 %.1f%% 低位）",
+                            longPrefix, longPct.doubleValue(), pct1Y.doubleValue());
+                } else {
+                    zone = "HIGH";
+                    zoneLabel = longPrefix + "偏高";
+                }
+            } else {
+                boolean recentExtremeHigh = pct1Y != null && pct1Y.compareTo(new BigDecimal("80.0")) >= 0
+                        && pct3Y != null && pct3Y.compareTo(new BigDecimal("75.0")) >= 0;
+                boolean recentExtremeLow = pct1Y != null && pct1Y.compareTo(new BigDecimal("20.0")) <= 0
+                        && pct3Y != null && pct3Y.compareTo(new BigDecimal("25.0")) <= 0;
+                if (recentExtremeHigh) {
+                    zone = "HIGH";
+                    zoneLabel = "近3年偏高";
+                } else if (recentExtremeLow) {
+                    zone = "LOW";
+                    zoneLabel = "近3年偏低";
+                } else {
+                    zone = "MID";
+                    zoneLabel = longPrefix + "适中";
+                }
+            }
         }
 
         String note = customNote;
@@ -544,6 +584,9 @@ public final class GlobalBenchmarkKlineRules {
                 note = String.format("PE(TTM) 口径来自%s（%s共 %d 期，%s ~ %s，约 %s 年）。",
                         sourceLabel == null ? "同源估值库" : sourceLabel, freqLabel,
                         clean.size(), firstDate, latestDate, spanStr);
+            }
+            if (divergenceHint != null) {
+                note = note + " " + divergenceHint;
             }
         }
 

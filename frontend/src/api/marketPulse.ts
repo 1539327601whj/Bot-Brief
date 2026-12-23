@@ -289,7 +289,7 @@ export interface PeValuationSummary {
   hasHistory: boolean
   currentPe: number | null
   asOfDate: string | null
-  valuationZone: 'LOW' | 'MID' | 'HIGH' | 'UNKNOWN'
+  valuationZone: 'LOW' | 'MID' | 'HIGH' | 'DIVERGE' | 'UNKNOWN'
   valuationLabel: string
   targetIndexCode: string | null
   targetIndexName: string | null

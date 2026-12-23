@@ -289,6 +289,15 @@ public class KlinePeValuationResolver {
             @Nullable WarehouseRows.Instrument meta,
             @Nullable MarketDataClient.EtfQuote liveQuote,
             LocalDate today) {
+        // 0) 134 只全行业旗舰 ETF 精选目录直连（零基金页抓取延迟与 HTML 偶发波动）
+        MarketQuotesEtfCatalog.Entry catalogEntry = MarketQuotesEtfCatalog.byCode(instrument.rawCode());
+        if (catalogEntry != null) {
+            PeValuationSummary direct = resolveCatalogEtf(catalogEntry, today);
+            if (direct != null) {
+                return direct;
+            }
+        }
+
         // 1) 指数池代表 ETF 直接命中
         IndexFundPool.Fund fund = indexFundPool.byEtfCode(instrument.rawCode());
         // 2) 数仓 tracking_index_code 命中
@@ -362,6 +371,47 @@ public class KlinePeValuationResolver {
 
         return GlobalBenchmarkKlineRules.peUnavailable(
                 "该场内 ETF 暂未匹配到含历史 PE 的跟踪指数，下方已保留多周期历史价格分位参考。");
+    }
+
+    private PeValuationSummary resolveCatalogEtf(MarketQuotesEtfCatalog.Entry entry, LocalDate today) {
+        String src = entry.peSource();
+        if (MarketQuotesEtfCatalog.PE_NON_EQUITY.equals(src)) {
+            return GlobalBenchmarkKlineRules.peUnavailable(
+                    entry.peIndexName() + " 无市盈率 PE 口径，下方已保留多周期历史价格分位参考。");
+        }
+        if (MarketQuotesEtfCatalog.PE_POOL.equals(src) && entry.peIndexCode() != null) {
+            IndexFundPool.Fund poolFund = indexFundPool.byIndexCode(entry.peIndexCode());
+            if (poolFund != null && poolFund.hasValuation()) {
+                return resolvePoolFund(poolFund, today);
+            }
+        }
+        if (MarketQuotesEtfCatalog.PE_CSINDEX.equals(src) && entry.peIndexCode() != null) {
+            CachedLiveSeries live = fetchLiveIndexSeriesCached(
+                    IndexFundPool.SOURCE_CSINDEX, entry.peIndexCode(), "中证官网（中证口径）");
+            if (live != null && live.ok() && live.points().size() >= 2) {
+                return GlobalBenchmarkKlineRules.buildPeValuation(
+                        live.points(), entry.peIndexCode(), entry.peIndexName(),
+                        live.source(), live.sourceLabel(), live.frequency(), null);
+            }
+            return GlobalBenchmarkKlineRules.peUnavailable(
+                    "暂未获取到跟踪指数「" + entry.peIndexName() + "（" + entry.peIndexCode() + "）」的历史 PE 数据，下方已保留多周期价格分位参考。");
+        }
+        if (MarketQuotesEtfCatalog.PE_DANJUAN.equals(src) && entry.peIndexCode() != null) {
+            CachedLiveSeries live = fetchLiveIndexSeriesCached(
+                    IndexFundPool.SOURCE_DANJUAN, entry.peIndexCode(), "蛋卷（蛋卷口径）");
+            if (live != null && live.ok() && live.points().size() >= 2) {
+                return GlobalBenchmarkKlineRules.buildPeValuation(
+                        live.points(), entry.peIndexCode(), entry.peIndexName(),
+                        live.source(), live.sourceLabel(), live.frequency(), null);
+            }
+            return GlobalBenchmarkKlineRules.peUnavailable(
+                    "暂未获取到跟踪指数「" + entry.peIndexName() + "」的历史 PE 数据，下方已保留多周期价格分位参考。");
+        }
+        if (src == null && entry.peIndexName() != null && !entry.peIndexName().isBlank()) {
+            return GlobalBenchmarkKlineRules.peUnavailable(
+                    "跟踪「" + entry.peIndexName() + "」，该指数暂未接入免费公开历史 PE 数据源，下方已保留多周期价格分位参考。");
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------
@@ -563,11 +613,13 @@ public class KlinePeValuationResolver {
                 || s.startsWith("标准普尔") || s.startsWith("纳斯达克") || s.startsWith("道琼斯")
                 || s.startsWith("东京") || s.startsWith("日经") || s.startsWith("富时")
                 || s.startsWith("恒生") || s.startsWith("德国") || s.startsWith("法国")
+                || s.startsWith("中债") || s.startsWith("大商所")
                 || s.toUpperCase(Locale.ROOT).startsWith("MSCI")
                 || s.toUpperCase(Locale.ROOT).startsWith("NASDAQ")) {
             return false;
         }
-        return s.contains("中证") || s.contains("上证") || s.contains("沪深") || s.contains("科创");
+        return s.contains("中证") || s.contains("上证") || s.contains("沪深") || s.contains("科创")
+                || s.startsWith("细分") || "有色金属".equals(s);
     }
 
     private CsindexMatch searchCsindexByNameCached(String trackingTarget) {
@@ -769,7 +821,7 @@ public class KlinePeValuationResolver {
     }
 
     private static boolean isNonEquityFundType(String fundType) {
-        return fundType != null && fundType.matches(".*(?:债券|货币|商品|黄金|REIT).*");
+        return fundType != null && fundType.matches(".*(?:固收|债券|货币|商品|黄金|REIT).*");
     }
 
     private static String sourceLabelOf(IndexFundPool.Fund fund) {

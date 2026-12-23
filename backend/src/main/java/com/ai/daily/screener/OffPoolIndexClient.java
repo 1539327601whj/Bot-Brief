@@ -647,9 +647,10 @@ public class OffPoolIndexClient {
     static String cleanIndexName(String value) {
         if (value == null) return "";
         return value.replaceAll("\\s+", "")
-                .replaceAll("[（(](?:价格|净收益|全收益|港元|人民币|美元|HKD|CNY|USD)[)）]$", "")
+                .replaceAll("[（(](?:价格|净收益|全收益|港元|港币|人民币|美元|HKD|CNY|USD)[)）]$", "")
                 .replaceFirst("指数$", "")
-                .replaceAll("[（(](?:价格|净收益|全收益|港元|人民币|美元|HKD|CNY|USD)[)）]$", "");
+                .replaceAll("[（(](?:价格|净收益|全收益|港元|港币|人民币|美元|HKD|CNY|USD)[)）]$", "")
+                .replaceAll("(?:港元|港币|人民币|美元|全收益|净收益|价格)$", "");
     }
 
     static String canonicalIndexKey(String value) {

@@ -39,18 +39,26 @@ function formatAmtYi(v: number | null | undefined): string {
   return v >= 10 ? `${v.toFixed(1)}亿` : `${v.toFixed(2)}亿`
 }
 
-function toSidebarItem(q: QuoteListItem): KlineSidebarItem {
+function toSidebarItem(q: QuoteListItem, sortMode: EtfSortKey = 'mcap'): KlineSidebarItem {
   let subtitle = `${q.code} · ${q.groupTag}`
+  let tooltip = `${q.name}（${q.code}）· ${q.groupTag}`
   if (q.assetType === 'ETF') {
     const cap = formatCapYi(q.marketCapYi)
     const amt = formatAmtYi(q.amountYi)
-    const metrics = [cap ? `模${cap}` : '', amt ? `额${amt}` : ''].filter(Boolean).join(' ')
-    subtitle = metrics ? `${q.code} · ${metrics}` : `${q.code} · ${q.groupTag}`
+    if (sortMode === 'amount' && amt) {
+      subtitle = `${q.code} · 额${amt}`
+    } else if (cap) {
+      subtitle = `${q.code} · ${cap}`
+    } else if (amt) {
+      subtitle = `${q.code} · 额${amt}`
+    }
+    tooltip = `${q.name}（${q.code}）· ${q.groupTag} · 市值 ${cap || '--'} · 成交额 ${amt || '--'}`
   }
   return {
     code: q.code,
     name: q.name,
     subtitle,
+    tooltip,
     assetType: q.assetType,
     price: q.price,
     pctChange: q.pctChange,
@@ -235,19 +243,19 @@ export default function MarketQuotesPage() {
   }, [board?.etfs, etfSector, etfSort])
 
   const etfSidebarItems = useMemo<KlineSidebarItem[]>(
-    () => filteredSortedEtfs.map(toSidebarItem),
-    [filteredSortedEtfs],
+    () => filteredSortedEtfs.map(q => toSidebarItem(q, etfSort)),
+    [filteredSortedEtfs, etfSort],
   )
   const indexSidebarItems = useMemo<KlineSidebarItem[]>(
-    () => (board?.indices ?? []).map(toSidebarItem),
+    () => (board?.indices ?? []).map(q => toSidebarItem(q)),
     [board?.indices],
   )
   const stockSidebarItems = useMemo<KlineSidebarItem[]>(
-    () => (board?.stocks ?? []).map(toSidebarItem),
+    () => (board?.stocks ?? []).map(q => toSidebarItem(q)),
     [board?.stocks],
   )
   const globalSidebarItems = useMemo<KlineSidebarItem[]>(
-    () => (board?.global ?? []).map(toSidebarItem),
+    () => (board?.global ?? []).map(q => toSidebarItem(q)),
     [board?.global],
   )
 

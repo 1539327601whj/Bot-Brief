@@ -57,6 +57,7 @@ export interface KlineSidebarItem {
   code: string
   name: string
   subtitle?: string
+  tooltip?: string
   assetType?: QuoteAssetType
   price?: number | null
   pctChange?: number | null
@@ -168,6 +169,7 @@ function pePercentileTone(val: number | null | undefined): string {
 function peZoneTone(zone: string | undefined): string {
   if (zone === 'LOW') return 'is-low'
   if (zone === 'HIGH') return 'is-high'
+  if (zone === 'DIVERGE') return 'is-diverge'
   if (zone === 'MID') return 'is-mid'
   return ''
 }
@@ -1180,6 +1182,7 @@ export default function MarketKlineTerminal({
                   role="option"
                   aria-selected={isSelected}
                   className={`mp-kterm-sb-row ${isSelected ? 'is-active' : ''}`}
+                  title={b.tooltip}
                   onClick={() => {
                     setSyncNotice('')
                     onSelectCode(b.code, b)
@@ -1773,7 +1776,10 @@ export default function MarketKlineTerminal({
               <div className="mp-kterm-br-pehead">
                 <span className="mp-kterm-br-label">PE(TTM) 多周期分位（1/3/5/10年）</span>
                 {peVal.available && (
-                  <strong className={`mp-kterm-pezone ${peZoneTone(peVal.valuationZone)}`}>
+                  <strong
+                    className={`mp-kterm-pezone ${peZoneTone(peVal.valuationZone)}`}
+                    title={peVal.note || undefined}
+                  >
                     {formatPe(peVal.currentPe)} · {peVal.valuationLabel}
                   </strong>
                 )}

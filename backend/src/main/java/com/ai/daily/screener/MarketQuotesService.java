@@ -374,7 +374,7 @@ public class MarketQuotesService {
         String regionTag = resolveRegionTag(knownIndex, instrument, meta.orElse(null));
 
         // 读全历史日 K（10 分钟内存缓存 → 本地数仓 → 腾讯前复权翻页拉满 → ETF 预取表兜底）
-        List<DailyBarRow> bars = loadFullHistoryBars(instrument, tencentSym, displaySymbol);
+        List<DailyBarRow> bars = loadFullHistoryBars(instrument, tencentSym, displaySymbol, meta.orElse(null));
 
         GlobalBenchmarkCard liveCard = null;
         if (liveQuote != null && liveQuote.price() != null && liveQuote.price().signum() > 0) {
@@ -410,7 +410,8 @@ public class MarketQuotesService {
     // ------------------------------------------------------------------
 
     private List<DailyBarRow> loadFullHistoryBars(
-            InstrumentCode instrument, String tencentSym, String displaySymbol) {
+            InstrumentCode instrument, String tencentSym, String displaySymbol,
+            @Nullable WarehouseRows.Instrument meta) {
         LocalDateTime now = LocalDateTime.now(SHANGHAI);
         CachedBars memHit = barsCache.get(tencentSym);
         if (memHit != null && Duration.between(memHit.at(), now).toMinutes() < KLINE_CACHE_MINUTES) {
@@ -419,7 +420,11 @@ public class MarketQuotesService {
 
         LocalDate today = now.toLocalDate();
         List<DailyBarRow> localBars = loadLocalWarehouseBars(instrument, displaySymbol, today);
-        boolean localIsFreshAndFull = localBars.size() >= 240
+        // 避免把仅含 1 年短日线的本地库误判为「全历史」，导致 3 年 / 5 年价格分位缺失
+        boolean coversSinceListing = meta != null && meta.listDate() != null && !localBars.isEmpty()
+                && !localBars.get(0).tradeDate().isAfter(meta.listDate().plusDays(45));
+        boolean localIsFreshAndFull = !localBars.isEmpty()
+                && (localBars.size() >= 1250 || (coversSinceListing && localBars.size() >= 60))
                 && !localBars.get(localBars.size() - 1).tradeDate().isBefore(today.minusDays(4))
                 && hasUsableVolume(localBars);
 
@@ -428,15 +433,21 @@ public class MarketQuotesService {
             return localBars;
         }
 
-        // 本地缺历史、缺成交量或滞后时，直接温和翻页拉取腾讯前复权全历史日 K（零东财外呼）
+        // 本地缺长历史、缺成交量或滞后时，温和翻页拉取腾讯前复权全历史日 K（零东财外呼）
         List<DailyBarRow> tencentBars = fetchTencentFullHistory(tencentSym, displaySymbol, now);
-        if (!tencentBars.isEmpty()) {
+        if (!tencentBars.isEmpty() && tencentBars.size() >= localBars.size()) {
             cacheBars(tencentSym, tencentBars, "tencent-qfq-kline", now);
             return tencentBars;
         }
 
         if (!localBars.isEmpty()) {
+            cacheBars(tencentSym, localBars, localBars.get(localBars.size() - 1).source(), now);
             return localBars;
+        }
+
+        if (!tencentBars.isEmpty()) {
+            cacheBars(tencentSym, tencentBars, "tencent-qfq-kline", now);
+            return tencentBars;
         }
 
         // 兜底：若为 ETF 且腾讯处于冷却，尝试读本地 etf_price_history 预取表
