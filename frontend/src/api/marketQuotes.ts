@@ -35,31 +35,34 @@ export interface QuoteSearchHit {
 
 interface ApiEnvelope<T> {
   code: number
-  message: string
-  data: T
+  message?: string
+  data?: T
 }
 
 export async function fetchMarketQuotesBoard(): Promise<MarketQuotesBoardView> {
-  const res = (await api.get('/market-quotes/board')) as unknown as ApiEnvelope<MarketQuotesBoardView>
-  if (res.code !== 200 || !res.data) {
-    throw new Error(res.message || '加载市场行情失败')
+  const res = await api.get<ApiEnvelope<MarketQuotesBoardView>>('/market-quotes/board')
+  const body = res.data
+  if (!body || body.code !== 200 || !body.data) {
+    throw new Error(body?.message || '加载市场行情失败')
   }
-  return res.data
+  return body.data
 }
 
 export async function searchMarketQuotes(q: string, limit = 12): Promise<QuoteSearchHit[]> {
-  const res = (await api.get('/market-quotes/search', {
+  const res = await api.get<ApiEnvelope<QuoteSearchHit[]>>('/market-quotes/search', {
     params: { q, limit },
-  })) as unknown as ApiEnvelope<QuoteSearchHit[]>
-  return res.code === 200 && Array.isArray(res.data) ? res.data : []
+  })
+  const body = res.data
+  return body?.code === 200 && Array.isArray(body.data) ? body.data : []
 }
 
 export async function fetchUniversalKline(
   code: string,
   range: '3m' | '1y' | '3y' | '5y' | 'all' = 'all',
 ): Promise<ApiEnvelope<GlobalBenchmarkKlineView>> {
-  return api.get('/market-quotes/kline', {
+  const res = await api.get<ApiEnvelope<GlobalBenchmarkKlineView>>('/market-quotes/kline', {
     params: { code, range },
     timeout: 45000,
-  }) as unknown as Promise<ApiEnvelope<GlobalBenchmarkKlineView>>
+  })
+  return res.data
 }
