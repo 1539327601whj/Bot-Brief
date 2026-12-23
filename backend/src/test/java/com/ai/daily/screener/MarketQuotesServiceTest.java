@@ -151,4 +151,62 @@ class MarketQuotesServiceTest {
         assertThat(view.peValuation().targetIndexCode()).isEqualTo("SH000905");
         verify(peResolver).resolveForInstrument(any(), any(), any());
     }
+
+    @Test
+    void exposes134FlagshipSectorEtfsSortedByMarketCapAndLiquidity() {
+        // 1) 校验 134 只全行业旗舰 ETF 目录结构：无重复代码、交易所前缀严格合规、覆盖全部 8 大板块
+        assertThat(MarketQuotesEtfCatalog.ALL).hasSizeGreaterThanOrEqualTo(120);
+        assertThat(MarketQuotesEtfCatalog.ALL)
+                .extracting(MarketQuotesEtfCatalog.Entry::sector)
+                .containsAll(MarketQuotesEtfCatalog.SECTOR_ORDER);
+        for (MarketQuotesEtfCatalog.Entry e : MarketQuotesEtfCatalog.ALL) {
+            assertThat(e.code()).matches("(5|1)\\d{5}");
+            assertThat(e.market()).isEqualTo(e.code().startsWith("5") ? "SH" : "SZ");
+            assertThat(MarketQuotesEtfCatalog.byCode(e.code())).isSameAs(e);
+        }
+        assertThat(MarketQuotesEtfCatalog.ALL)
+                .extracting(MarketQuotesEtfCatalog.Entry::code)
+                .contains("510300", "510310", "159338", "588170", "159928", "512170",
+                        "512800", "512880", "512690", "512400", "159865", "516970", "511090", "159941");
+
+        // 2) 验证 getBoard() 透出 marketCapYi 并按市值规模降序、成交额次序排列
+        GlobalBenchmarkKlineService globalSvc = mock(GlobalBenchmarkKlineService.class);
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        InstrumentResolver resolver = new InstrumentResolver(pool);
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        EtfPriceHistoryService etfHist = mock(EtfPriceHistoryService.class);
+        AltQuoteSource altQuote = mock(AltQuoteSource.class);
+        TencentInstrumentSearchClient searchClient = mock(TencentInstrumentSearchClient.class);
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        MarketPulseClient pulseClient = mock(MarketPulseClient.class);
+
+        when(pulseClient.fetchGlobalBenchmarks()).thenReturn(Map.of());
+        when(altQuote.fetchTencentQuotesBySymbols(anyList())).thenReturn(Map.of(
+                "159928", new MarketDataClient.EtfQuote("159928", "消费ETF汇添富", new BigDecimal("0.731"),
+                        new BigDecimal("-0.55"), new BigDecimal("453000000"), new BigDecimal("16930000000"),
+                        null, null, null, null, null, AltQuoteSource.PROVIDER_TENCENT, LocalDateTime.now()),
+                "510300", new MarketDataClient.EtfQuote("510300", "沪深300ETF华泰柏瑞", new BigDecimal("4.003"),
+                        new BigDecimal("-0.72"), new BigDecimal("5832000000"), new BigDecimal("269540000000"),
+                        null, null, null, null, null, AltQuoteSource.PROVIDER_TENCENT, LocalDateTime.now()),
+                "588170", new MarketDataClient.EtfQuote("588170", "科创半导体ETF华夏", new BigDecimal("0.730"),
+                        new BigDecimal("-3.45"), new BigDecimal("11425000000"), new BigDecimal("69160000000"),
+                        null, null, null, null, null, AltQuoteSource.PROVIDER_TENCENT, LocalDateTime.now())
+        ));
+
+        MarketQuotesService service = new MarketQuotesService(
+                globalSvc, resolver, pool, repo, etfHist, altQuote, searchClient, cache, pulseClient, null, null);
+        MarketQuotesDTO.MarketQuotesBoardView board = service.getBoard();
+
+        assertThat(board.etfs()).hasSize(MarketQuotesEtfCatalog.ALL.size());
+        assertThat(board.etfs().get(0).code()).isEqualTo("510300");
+        assertThat(board.etfs().get(0).marketCapYi()).isEqualByComparingTo("2695.4");
+        assertThat(board.etfs().get(1).code()).isEqualTo("588170");
+        assertThat(board.etfs().get(2).code()).isEqualTo("159928");
+        assertThat(board.etfs().get(2).groupTag()).isEqualTo(MarketQuotesEtfCatalog.SEC_CONSUMER);
+
+        // 3) 检索行业词「光伏」直接命中旗舰 ETF 515790
+        when(repo.searchInstruments(anyString(), anyInt())).thenReturn(List.of());
+        when(searchClient.search(anyString(), anyInt())).thenReturn(List.of());
+        assertThat(service.search("光伏", 10)).extracting(QuoteSearchHit::code).contains("515790");
+    }
 }

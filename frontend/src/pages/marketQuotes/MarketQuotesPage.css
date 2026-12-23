@@ -235,6 +235,103 @@
   cursor: not-allowed;
 }
 
+.mq-etf-filterbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-1);
+}
+
+.mq-sector-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mq-sector-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-body-2);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.mq-sector-btn:hover {
+  border-color: rgba(var(--accent-rgb), 0.45);
+  color: var(--text);
+}
+
+.mq-sector-btn.is-active {
+  border-color: rgba(var(--accent-rgb), 0.65);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 680;
+}
+
+.mq-sector-count {
+  color: var(--text-muted);
+  font-size: 10.8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mq-sector-btn.is-active .mq-sector-count {
+  color: var(--accent-text);
+}
+
+.mq-sort-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+
+.mq-sort-label {
+  padding: 0 5px;
+  color: var(--text-muted);
+  font-size: 11.2px;
+  font-weight: 600;
+}
+
+.mq-sort-btn {
+  padding: 3px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.8px;
+  font-weight: 620;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mq-sort-btn:hover {
+  color: var(--text);
+}
+
+.mq-sort-btn.is-active {
+  background: var(--surface-1);
+  color: var(--accent-text);
+  font-weight: 700;
+  box-shadow: var(--shadow-soft);
+}
+
 .mq-error-banner {
   padding: 9px 14px;
   border: 1px solid rgba(var(--danger-rgb), 0.35);

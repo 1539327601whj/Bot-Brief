@@ -19,6 +19,7 @@ public final class MarketQuotesDTO {
             BigDecimal price,
             BigDecimal pctChange,
             BigDecimal amountYi,
+            BigDecimal marketCapYi,
             BigDecimal premiumRatePct,
             String quoteTime,
             int priceScale

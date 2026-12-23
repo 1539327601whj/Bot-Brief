@@ -6,7 +6,6 @@ import com.ai.daily.screener.GlobalBenchmarkKlineDTO.PeValuationSummary;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.RelatedEtfLink;
 import com.ai.daily.screener.GlobalBenchmarkKlineRepository.DailyBarRow;
 import com.ai.daily.screener.MarketPulseDTO.GlobalBenchmarkCard;
-import com.ai.daily.screener.MarketPulseRuleEngine.EtfSpec;
 import com.ai.daily.screener.MarketPulseRuleEngine.GlobalSpec;
 import com.ai.daily.screener.MarketQuotesDTO.MarketQuotesBoardView;
 import com.ai.daily.screener.MarketQuotesDTO.QuoteListItem;
@@ -29,6 +28,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -204,6 +204,10 @@ public class MarketQuotesService {
         for (StaticSpec s : etfSpecs) {
             etfs.add(toListItem(s, etfQuotes.get(s.code()), 3));
         }
+        // 默认优先按市值规模降序、再按日成交额降序排序，让大市值高流动性旗舰 ETF 排在最前面
+        etfs.sort(Comparator
+                .comparing(QuoteListItem::marketCapYi, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(QuoteListItem::amountYi, Comparator.nullsLast(Comparator.reverseOrder())));
 
         List<QuoteListItem> stocks = new ArrayList<>(BELLWETHER_STOCKS.size());
         for (StaticSpec s : BELLWETHER_STOCKS) {
@@ -252,7 +256,17 @@ public class MarketQuotesService {
             }
         }
 
-        // 3) 指数池主流 ETF
+        // 3) 全行业旗舰 ETF 精选矩阵（134 只高市值高流动性代表）
+        for (MarketQuotesEtfCatalog.Entry e : MarketQuotesEtfCatalog.ALL) {
+            if (e.code().contains(q)
+                    || e.name().toLowerCase(Locale.ROOT).contains(lower)
+                    || e.sector().toLowerCase(Locale.ROOT).contains(lower)) {
+                dedup.putIfAbsent("ETF:" + e.code(),
+                        new QuoteSearchHit(e.code(), e.name(), "ETF", e.sector(), e.market()));
+            }
+        }
+
+        // 4) 指数池主流 ETF
         for (IndexFundPool.Fund f : indexFundPool.withEtf()) {
             if (f.etfCode() == null || f.etfCode().isBlank()) continue;
             String etfName = f.etfName() != null && !f.etfName().isBlank() ? f.etfName() : f.indexName();
@@ -630,21 +644,11 @@ public class MarketQuotesService {
     }
 
     private List<StaticSpec> curatedEtfSpecs() {
-        Map<String, StaticSpec> byCode = new LinkedHashMap<>();
-        for (EtfSpec e : MarketPulseRuleEngine.DEFAULT_ETFS) {
-            String mkt = e.code().startsWith("5") ? "SH" : "SZ";
-            String sym = (mkt.toLowerCase(Locale.ROOT)) + e.code();
-            byCode.putIfAbsent(e.code(), new StaticSpec(e.code(), sym, e.name(), "ETF", e.categoryLabel(), mkt));
+        List<StaticSpec> list = new ArrayList<>(MarketQuotesEtfCatalog.ALL.size());
+        for (MarketQuotesEtfCatalog.Entry e : MarketQuotesEtfCatalog.ALL) {
+            list.add(new StaticSpec(e.code(), e.tencentSymbol(), e.name(), "ETF", e.sector(), e.market()));
         }
-        for (IndexFundPool.Fund f : indexFundPool.withEtf()) {
-            if (f.etfCode() == null || !f.etfCode().matches("(5|1)\\d{5}")) continue;
-            String mkt = f.etfCode().startsWith("5") ? "SH" : "SZ";
-            String sym = mkt.toLowerCase(Locale.ROOT) + f.etfCode();
-            String name = f.etfName() != null && !f.etfName().isBlank() ? f.etfName() : f.indexName();
-            String tag = f.category() != null && !f.category().isBlank() ? f.category() : "核心ETF";
-            byCode.putIfAbsent(f.etfCode(), new StaticSpec(f.etfCode(), sym, name, "ETF", tag, mkt));
-        }
-        return new ArrayList<>(byCode.values());
+        return list;
     }
 
     private List<QuoteListItem> loadGlobalItems() {
@@ -673,7 +677,7 @@ public class MarketQuotesService {
                     g.symbol(), g.name(), "GLOBAL", g.regionTag(), "GLOBAL",
                     c == null ? null : c.price(),
                     c == null ? null : c.pctChange(),
-                    null, null,
+                    null, null, null,
                     c == null ? "" : c.quoteTime(),
                     scale));
         }
@@ -684,6 +688,9 @@ public class MarketQuotesService {
         BigDecimal amtYi = (q != null && q.amount() != null && q.amount().signum() > 0)
                 ? q.amount().divide(YI, 2, RoundingMode.HALF_UP)
                 : null;
+        BigDecimal capYi = (q != null && q.marketCap() != null && q.marketCap().signum() > 0)
+                ? q.marketCap().divide(YI, 1, RoundingMode.HALF_UP)
+                : null;
         String qt = (q != null && q.quoteTime() != null) ? q.quoteTime().format(DT_FMT) : "";
         String name = (q != null && q.name() != null && !q.name().isBlank()) ? q.name() : s.name();
         return new QuoteListItem(
@@ -691,6 +698,7 @@ public class MarketQuotesService {
                 q == null ? null : q.price(),
                 q == null ? null : q.pctChange(),
                 amtYi,
+                capYi,
                 q == null ? null : q.premiumRatePct(),
                 qt,
                 scale);
@@ -738,6 +746,8 @@ public class MarketQuotesService {
             return meta.name();
         }
         if (instrument.isEtf()) {
+            MarketQuotesEtfCatalog.Entry catEntry = MarketQuotesEtfCatalog.byCode(instrument.rawCode());
+            if (catEntry != null) return catEntry.name();
             IndexFundPool.Fund f = indexFundPool.byEtfCode(instrument.rawCode());
             if (f != null && f.etfName() != null && !f.etfName().isBlank()) return f.etfName();
         }
@@ -749,6 +759,8 @@ public class MarketQuotesService {
         if (knownIndex != null) return knownIndex.tag();
         if (instrument.isIndex()) return "A股指数";
         if (instrument.isEtf()) {
+            MarketQuotesEtfCatalog.Entry catEntry = MarketQuotesEtfCatalog.byCode(instrument.rawCode());
+            if (catEntry != null) return "ETF · " + catEntry.sector();
             IndexFundPool.Fund f = indexFundPool.byEtfCode(instrument.rawCode());
             if (f != null && f.category() != null && !f.category().isBlank()) {
                 return "ETF · " + f.category();

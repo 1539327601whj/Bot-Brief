@@ -16,12 +16,41 @@ import './MarketQuotesPage.css'
 
 type QuoteTabKey = 'holdings' | 'etfs' | 'indices' | 'stocks' | 'global'
 type ViewMode = 'kline' | 'table'
+type EtfSortKey = 'mcap' | 'amount' | 'pct'
+
+const ETF_SECTOR_ORDER = [
+  '核心宽基',
+  '科技与AI',
+  '新能源与制造',
+  '医药医疗',
+  '大消费与农业',
+  '周期与基建',
+  '金融与红利',
+  '海外与商品债',
+] as const
+
+function formatCapYi(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v) || v <= 0) return ''
+  return v >= 100 ? `${Math.round(v)}亿` : `${v.toFixed(1)}亿`
+}
+
+function formatAmtYi(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v) || v <= 0) return ''
+  return v >= 10 ? `${v.toFixed(1)}亿` : `${v.toFixed(2)}亿`
+}
 
 function toSidebarItem(q: QuoteListItem): KlineSidebarItem {
+  let subtitle = `${q.code} · ${q.groupTag}`
+  if (q.assetType === 'ETF') {
+    const cap = formatCapYi(q.marketCapYi)
+    const amt = formatAmtYi(q.amountYi)
+    const metrics = [cap ? `模${cap}` : '', amt ? `额${amt}` : ''].filter(Boolean).join(' ')
+    subtitle = metrics ? `${q.code} · ${metrics}` : `${q.code} · ${q.groupTag}`
+  }
   return {
     code: q.code,
     name: q.name,
-    subtitle: `${q.code} · ${q.groupTag}`,
+    subtitle,
     assetType: q.assetType,
     price: q.price,
     pctChange: q.pctChange,
@@ -73,6 +102,8 @@ export default function MarketQuotesPage() {
   const [error, setError] = useState('')
 
   const [activeTab, setActiveTab] = useState<QuoteTabKey>('etfs')
+  const [etfSector, setEtfSector] = useState<string>('全部')
+  const [etfSort, setEtfSort] = useState<EtfSortKey>('mcap')
   const [viewMode, setViewMode] = useState<ViewMode>('kline')
   const [activeCode, setActiveCode] = useState<string | null>(initialCodeParam || null)
   const [pinnedItems, setPinnedItems] = useState<KlineSidebarItem[]>([])
@@ -161,9 +192,51 @@ export default function MarketQuotesPage() {
     () => holdings.map(holdingToSidebarItem),
     [holdings],
   )
+  const etfSectorCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const q of board?.etfs ?? []) {
+      counts.set(q.groupTag, (counts.get(q.groupTag) ?? 0) + 1)
+    }
+    const ordered: { key: string; label: string; count: number }[] = [
+      { key: '全部', label: '全部行业', count: board?.etfs.length ?? 0 },
+    ]
+    for (const sec of ETF_SECTOR_ORDER) {
+      const c = counts.get(sec) ?? 0
+      if (c > 0) ordered.push({ key: sec, label: sec, count: c })
+    }
+    for (const [sec, c] of counts.entries()) {
+      if (!ETF_SECTOR_ORDER.includes(sec as (typeof ETF_SECTOR_ORDER)[number])) {
+        ordered.push({ key: sec, label: sec, count: c })
+      }
+    }
+    return ordered
+  }, [board?.etfs])
+
+  const filteredSortedEtfs = useMemo<QuoteListItem[]>(() => {
+    const raw = board?.etfs ?? []
+    const scoped = etfSector === '全部' ? raw : raw.filter(q => q.groupTag === etfSector)
+    const copy = [...scoped]
+    copy.sort((a, b) => {
+      if (etfSort === 'amount') {
+        const diff = (b.amountYi ?? -1) - (a.amountYi ?? -1)
+        if (diff !== 0) return diff
+        return (b.marketCapYi ?? -1) - (a.marketCapYi ?? -1)
+      }
+      if (etfSort === 'pct') {
+        const diff = (b.pctChange ?? -999) - (a.pctChange ?? -999)
+        if (diff !== 0) return diff
+        return (b.amountYi ?? -1) - (a.amountYi ?? -1)
+      }
+      const capDiff = (b.marketCapYi ?? -1) - (a.marketCapYi ?? -1)
+      if (capDiff !== 0) return capDiff
+      return (b.amountYi ?? -1) - (a.amountYi ?? -1)
+    })
+    return copy
+  }, [board?.etfs, etfSector, etfSort])
+
   const etfSidebarItems = useMemo<KlineSidebarItem[]>(
-    () => (board?.etfs ?? []).map(toSidebarItem),
-    [board?.etfs],
+    () => filteredSortedEtfs.map(toSidebarItem),
+    [filteredSortedEtfs],
   )
   const indexSidebarItems = useMemo<KlineSidebarItem[]>(
     () => (board?.indices ?? []).map(toSidebarItem),
@@ -212,9 +285,18 @@ export default function MarketQuotesPage() {
       case 'global':
         return '全球跨市场'
       default:
-        return '热门 ETF'
+        return etfSector === '全部' ? '全行业旗舰 ETF' : `ETF · ${etfSector}`
     }
-  }, [activeTab])
+  }, [activeTab, etfSector])
+
+  const handleSelectEtfSector = (sector: string) => {
+    setEtfSector(sector)
+    const raw = board?.etfs ?? []
+    const scoped = sector === '全部' ? raw : raw.filter(q => q.groupTag === sector)
+    if (scoped.length > 0 && !scoped.some(i => i.code === activeCode)) {
+      setActiveCode(scoped[0].code)
+    }
+  }
 
   const handleSelectTab = (tab: QuoteTabKey) => {
     setActiveTab(tab)
@@ -293,11 +375,13 @@ export default function MarketQuotesPage() {
 
   const tabs: { key: QuoteTabKey; label: string; count: number }[] = [
     ...(holdings.length > 0 ? [{ key: 'holdings' as const, label: '我的持仓', count: holdings.length }] : []),
-    { key: 'etfs', label: '热门 ETF', count: etfSidebarItems.length },
+    { key: 'etfs', label: '全行业 ETF', count: board?.etfs.length ?? 0 },
     { key: 'indices', label: '核心指数', count: indexSidebarItems.length },
     { key: 'stocks', label: '龙头个股', count: stockSidebarItems.length },
     { key: 'global', label: '全球跨市场', count: globalSidebarItems.length },
   ]
+
+  const showMarketCapCol = activeTab === 'etfs' || activeTab === 'stocks'
 
   const currentBoardRows = useMemo(() => {
     if (activeTab === 'holdings') {
@@ -308,6 +392,7 @@ export default function MarketQuotesPage() {
         assetType: (h.assetType === 'ETF' ? 'ETF' : 'STOCK') as QuoteAssetType,
         price: h.livePrice,
         pctChange: h.pctChange,
+        marketCapLabel: '--',
         extraLabel: h.pnlPct != null ? `浮盈 ${formatSignedPct(h.pnlPct)}` : '--',
         extraSub: `成本 ${formatPrice(h.avgCost, h.assetType === 'ETF' ? 3 : 2)}`,
         scale: h.assetType === 'ETF' ? 3 : 2,
@@ -320,7 +405,7 @@ export default function MarketQuotesPage() {
           ? board?.stocks ?? []
           : activeTab === 'global'
             ? board?.global ?? []
-            : board?.etfs ?? []
+            : filteredSortedEtfs
     return list.map(q => ({
       code: q.code,
       name: q.name,
@@ -328,11 +413,12 @@ export default function MarketQuotesPage() {
       assetType: q.assetType,
       price: q.price,
       pctChange: q.pctChange,
+      marketCapLabel: formatCapYi(q.marketCapYi) || '--',
       extraLabel: q.amountYi != null ? `${q.amountYi.toFixed(2)}亿` : '--',
       extraSub: q.premiumRatePct != null ? `溢价 ${formatSignedPct(q.premiumRatePct)}` : q.quoteTime || '--',
       scale: q.priceScale,
     }))
-  }, [activeTab, board, holdings])
+  }, [activeTab, board, holdings, filteredSortedEtfs])
 
   return (
     <div className="mq-page">
@@ -430,6 +516,44 @@ export default function MarketQuotesPage() {
         </div>
       </header>
 
+      {activeTab === 'etfs' && board && board.etfs.length > 0 && (
+        <div className="mq-etf-filterbar" aria-label="ETF 行业板块筛选与排序">
+          <div className="mq-sector-pills" role="group" aria-label="ETF 行业板块">
+            {etfSectorCounts.map(sec => (
+              <button
+                key={sec.key}
+                type="button"
+                className={`mq-sector-btn ${etfSector === sec.key ? 'is-active' : ''}`}
+                onClick={() => handleSelectEtfSector(sec.key)}
+              >
+                <span>{sec.label}</span>
+                <span className="mq-sector-count">{sec.count}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="mq-sort-group" role="group" aria-label="ETF 排序方式">
+            <span className="mq-sort-label">排序</span>
+            {(
+              [
+                { key: 'mcap', label: '按市值' },
+                { key: 'amount', label: '按成交额' },
+                { key: 'pct', label: '按涨跌' },
+              ] as const
+            ).map(opt => (
+              <button
+                key={opt.key}
+                type="button"
+                className={`mq-sort-btn ${etfSort === opt.key ? 'is-active' : ''}`}
+                onClick={() => setEtfSort(opt.key)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {error && <div className="mq-error-banner">{error}</div>}
 
       {loading && !board ? (
@@ -463,6 +587,7 @@ export default function MarketQuotesPage() {
                   <th>分类 / 类型</th>
                   <th className="mq-num">最新价</th>
                   <th className="mq-num">今日涨跌</th>
+                  {showMarketCapCol && <th className="mq-num">市值规模</th>}
                   <th className="mq-num">{activeTab === 'holdings' ? '累计浮盈' : '成交额'}</th>
                   <th className="mq-num">{activeTab === 'holdings' ? '成本价' : '溢价 / 时间'}</th>
                   <th className="mq-num">操作</th>
@@ -490,6 +615,7 @@ export default function MarketQuotesPage() {
                     <td className={`mq-num mq-bold ${pctClass(row.pctChange)}`}>
                       {formatSignedPct(row.pctChange)}
                     </td>
+                    {showMarketCapCol && <td className="mq-num mq-bold">{row.marketCapLabel}</td>}
                     <td className="mq-num">{row.extraLabel}</td>
                     <td className="mq-num mq-muted">{row.extraSub}</td>
                     <td className="mq-num">

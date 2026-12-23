@@ -12,6 +12,7 @@ export interface QuoteListItem {
   price: number | null
   pctChange: number | null
   amountYi: number | null
+  marketCapYi?: number | null
   premiumRatePct: number | null
   quoteTime: string
   priceScale: number
