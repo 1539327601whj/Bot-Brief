@@ -1,12 +1,13 @@
 package com.ai.daily.screener;
 
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
+import com.ai.daily.screener.GlobalBenchmarkKlineDTO.PeValuationSummary;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.SyncSummaryResponse;
 import com.ai.daily.screener.GlobalBenchmarkKlineRepository.DailyBarRow;
 import com.ai.daily.screener.MarketPulseDTO.GlobalBenchmarkCard;
 import com.ai.daily.screener.MarketPulseRuleEngine.GlobalSpec;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.lang.Nullable;
@@ -35,7 +36,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class GlobalBenchmarkKlineService {
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
@@ -45,6 +45,27 @@ public class GlobalBenchmarkKlineService {
     private final GlobalBenchmarkKlineClient klineClient;
     @Nullable
     private final MarketPulseService marketPulseService;
+    @Nullable
+    private final KlinePeValuationResolver peValuationResolver;
+
+    @Autowired
+    public GlobalBenchmarkKlineService(
+            GlobalBenchmarkKlineRepository repository,
+            GlobalBenchmarkKlineClient klineClient,
+            @Nullable MarketPulseService marketPulseService,
+            @Nullable KlinePeValuationResolver peValuationResolver) {
+        this.repository = repository;
+        this.klineClient = klineClient;
+        this.marketPulseService = marketPulseService;
+        this.peValuationResolver = peValuationResolver;
+    }
+
+    public GlobalBenchmarkKlineService(
+            GlobalBenchmarkKlineRepository repository,
+            GlobalBenchmarkKlineClient klineClient,
+            @Nullable MarketPulseService marketPulseService) {
+        this(repository, klineClient, marketPulseService, null);
+    }
 
     private final Map<String, LocalDateTime> lastAttemptBySymbol = new ConcurrentHashMap<>();
     private final AtomicBoolean batchSyncRunning = new AtomicBoolean(false);
@@ -74,7 +95,12 @@ public class GlobalBenchmarkKlineService {
         }
 
         GlobalBenchmarkCard liveCard = peekLiveCard(spec.symbol());
-        return GlobalBenchmarkKlineRules.buildView(spec, range, stored, liveCard, syncedOnDemand);
+        GlobalBenchmarkKlineView view = GlobalBenchmarkKlineRules.buildView(spec, range, stored, liveCard, syncedOnDemand);
+        if (peValuationResolver != null) {
+            PeValuationSummary pe = peValuationResolver.resolveForGlobalSymbol(spec.symbol());
+            return view.withPeValuation(pe);
+        }
+        return view;
     }
 
     /** 手工或定时同步全部 12 项跨市场指标日 K（首次自动全量回补，已有长历史时增量刷新）。 */

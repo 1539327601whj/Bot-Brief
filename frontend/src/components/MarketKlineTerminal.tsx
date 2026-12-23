@@ -14,7 +14,11 @@ import {
   TooltipComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { syncAllGlobalBenchmarks, type GlobalBenchmarkKlineView } from '../api/marketPulse'
+import {
+  syncAllGlobalBenchmarks,
+  type GlobalBenchmarkKlineView,
+  type PeHorizonWindow,
+} from '../api/marketPulse'
 import {
   fetchUniversalKline,
   searchMarketQuotes,
@@ -23,6 +27,8 @@ import {
 } from '../api/marketQuotes'
 import {
   buildTerminalBars,
+  computeBetweenBarsStats,
+  computeSinceBarStats,
   computeWindowIndices,
   formatCompactVol,
   formatPrice,
@@ -152,6 +158,36 @@ function trendTone(key: string | undefined): string {
   return 'is-mid'
 }
 
+function pePercentileTone(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return ''
+  if (val <= 30) return 'is-low'
+  if (val >= 70) return 'is-high'
+  return 'is-mid'
+}
+
+function peZoneTone(zone: string | undefined): string {
+  if (zone === 'LOW') return 'is-low'
+  if (zone === 'HIGH') return 'is-high'
+  if (zone === 'MID') return 'is-mid'
+  return ''
+}
+
+function formatPe(val: number | null | undefined, digits = 2): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '--'
+  return val.toFixed(digits)
+}
+
+function formatPeWindowTooltip(currentPe: number | null | undefined, w: PeHorizonWindow): string {
+  if (w.percentile == null) {
+    const span = w.actualSpanYears != null ? `（当前仅覆盖约 ${w.actualSpanYears} 年）` : ''
+    return `${w.label} PE(TTM)：历史跨度或样本不足${span}`
+  }
+  const spanNote = w.covered
+    ? `自 ${w.fromDate ?? '--'} 起`
+    : `实际约 ${w.actualSpanYears ?? '--'} 年，自 ${w.fromDate ?? '--'} 起`
+  return `${w.label} PE(TTM)：当前 ${formatPe(currentPe)} · 分位 ${w.percentile.toFixed(1)}% · 中位 ${formatPe(w.medianPe)} · 均值 ${formatPe(w.avgPe)} · 区间 ${formatPe(w.minPe)} ~ ${formatPe(w.maxPe)}（${w.sampleCount} 期，${spanNote}）`
+}
+
 function guessPriceScale(item: KlineSidebarItem | null, data: GlobalBenchmarkKlineView | null): number {
   if (data?.priceScale) return data.priceScale
   if (item?.priceScale) return item.priceScale
@@ -239,6 +275,7 @@ export default function MarketKlineTerminal({
   const [error, setError] = useState('')
   const [data, setData] = useState<GlobalBenchmarkKlineView | null>(null)
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
+  const [pinnedIndex, setPinnedIndex] = useState<number | null>(null)
 
   const cacheRef = useRef<Map<string, GlobalBenchmarkKlineView>>(new Map())
   const shellRef = useRef<HTMLDivElement | null>(null)
@@ -246,11 +283,17 @@ export default function MarketKlineTerminal({
   const chartInstRef = useRef<EChartsType | null>(null)
   const barsLengthRef = useRef<number>(0)
   const hoverIndexRef = useRef<number | null>(null)
+  const pinnedIndexRef = useRef<number | null>(null)
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null)
   const manualZoomRef = useRef<{ start: number; end: number } | null>(null)
 
   useEffect(() => {
     hoverIndexRef.current = hoverIndex
   }, [hoverIndex])
+
+  useEffect(() => {
+    pinnedIndexRef.current = pinnedIndex
+  }, [pinnedIndex])
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -338,6 +381,7 @@ export default function MarketKlineTerminal({
     barsLengthRef.current = bars.length
     manualZoomRef.current = null
     setHoverIndex(null)
+    setPinnedIndex(null)
   }, [bars.length, activeCode, timeframe])
 
   const activeItem = useMemo(
@@ -347,10 +391,30 @@ export default function MarketKlineTerminal({
   const scale = guessPriceScale(activeItem, data)
   const costPrice = activeItem?.costPrice != null && activeItem.costPrice > 0 ? activeItem.costPrice : null
   const latestBar: TerminalBar | null = bars.length > 0 ? bars[bars.length - 1] : null
+  const activeIndex: number =
+    hoverIndex !== null && hoverIndex >= 0 && hoverIndex < bars.length
+      ? hoverIndex
+      : pinnedIndex !== null && pinnedIndex >= 0 && pinnedIndex < bars.length
+        ? pinnedIndex
+        : bars.length - 1
   const activeBar: TerminalBar | null =
-    hoverIndex !== null && hoverIndex >= 0 && hoverIndex < bars.length ? bars[hoverIndex] : latestBar
-  const isShowingLatest = activeBar !== null && latestBar !== null && activeBar === latestBar
+    activeIndex >= 0 && activeIndex < bars.length ? bars[activeIndex] : latestBar
+  const isShowingLatest = activeBar !== null && latestBar !== null && activeIndex === bars.length - 1
   const activeTfMeta = TIMEFRAMES.find(t => t.key === timeframe) ?? TIMEFRAMES[0]
+  const pinnedBar: TerminalBar | null =
+    pinnedIndex !== null && pinnedIndex >= 0 && pinnedIndex < bars.length ? bars[pinnedIndex] : null
+  const liveRefPrice = data?.latestPrice ?? activeItem?.price ?? null
+  const sinceLatestStats = useMemo(
+    () => computeSinceBarStats(bars, activeIndex, liveRefPrice),
+    [bars, activeIndex, liveRefPrice],
+  )
+  const betweenPinnedStats = useMemo(
+    () =>
+      pinnedIndex !== null && hoverIndex !== null && hoverIndex !== pinnedIndex
+        ? computeBetweenBarsStats(bars, pinnedIndex, hoverIndex)
+        : null,
+    [bars, pinnedIndex, hoverIndex],
+  )
 
   const applyZoomPreset = useCallback(
     (preset: KlineWindowPreset) => {
@@ -381,6 +445,7 @@ export default function MarketKlineTerminal({
       endValue: endIndex,
     })
     setHoverIndex(null)
+    setPinnedIndex(null)
   }, [bars.length, timeframe, windowPreset])
 
   const handleSyncGlobalAll = async () => {
@@ -499,7 +564,10 @@ export default function MarketKlineTerminal({
         return
       }
       if (e.key === 'Escape') {
-        if (isFullscreen) {
+        if (pinnedIndexRef.current !== null) {
+          e.preventDefault()
+          setPinnedIndex(null)
+        } else if (isFullscreen) {
           e.preventDefault()
           void toggleBrowserFullscreen()
         } else if (isMaximized) {
@@ -526,7 +594,7 @@ export default function MarketKlineTerminal({
       if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && barsLengthRef.current > 0) {
         e.preventDefault()
         const maxIdx = barsLengthRef.current - 1
-        const cur = hoverIndexRef.current ?? maxIdx
+        const cur = hoverIndexRef.current ?? pinnedIndexRef.current ?? maxIdx
         const next = e.key === 'ArrowLeft' ? Math.max(0, cur - 1) : Math.min(maxIdx, cur + 1)
         setHoverIndex(next)
         chartInstRef.current?.dispatchAction({
@@ -576,9 +644,37 @@ export default function MarketKlineTerminal({
 
     const zr = inst.getZr()
     const onGlobalOut = () => setHoverIndex(null)
+    const onMouseDown = (evt: { offsetX: number; offsetY: number }) => {
+      dragStartRef.current = { x: evt.offsetX, y: evt.offsetY }
+    }
+    const onZrClick = (evt: { offsetX: number; offsetY: number }) => {
+      if (barsLengthRef.current < 2) return
+      const start = dragStartRef.current
+      if (start && Math.hypot(evt.offsetX - start.x, evt.offsetY - start.y) > 5) return
+      if (!inst.containPixel({ gridIndex: 0 }, [evt.offsetX, evt.offsetY])) return
+      let idx: number | null = null
+      try {
+        const converted = inst.convertFromPixel({ xAxisIndex: 0 }, evt.offsetX)
+        if (typeof converted === 'number' && Number.isFinite(converted)) {
+          idx = Math.round(converted)
+        }
+      } catch {
+        // 降级使用当前十字线索引
+      }
+      if (idx === null || idx < 0 || idx >= barsLengthRef.current) {
+        idx = hoverIndexRef.current
+      }
+      if (idx === null || idx < 0 || idx >= barsLengthRef.current) return
+      if (idx === barsLengthRef.current - 1 || idx === pinnedIndexRef.current) {
+        setPinnedIndex(null)
+      } else {
+        setPinnedIndex(idx)
+      }
+    }
     const onDblClick = () => {
       if (barsLengthRef.current <= 0) return
       manualZoomRef.current = null
+      setPinnedIndex(null)
       setWindowPreset('all')
       inst.dispatchAction({
         type: 'dataZoom',
@@ -588,6 +684,8 @@ export default function MarketKlineTerminal({
       })
     }
     zr.on('globalout', onGlobalOut)
+    zr.on('mousedown', onMouseDown)
+    zr.on('click', onZrClick)
     zr.on('dblclick', onDblClick)
 
     const ro = new ResizeObserver(() => {
@@ -597,6 +695,8 @@ export default function MarketKlineTerminal({
 
     return () => {
       zr.off('globalout', onGlobalOut)
+      zr.off('mousedown', onMouseDown)
+      zr.off('click', onZrClick)
       zr.off('dblclick', onDblClick)
       ro.disconnect()
       inst.dispose()
@@ -774,6 +874,24 @@ export default function MarketKlineTerminal({
             formatter: `成本 ${formatPrice(costPrice, scale)}`,
             color: p.amber,
             fontSize: 10.5,
+            fontWeight: 700,
+          },
+        })
+      }
+
+      if (pinnedBar) {
+        markLineData.push({
+          xAxis: pinnedBar.tradeDate,
+          lineStyle: { color: p.amber, type: 'dashed', width: 1.2, opacity: 0.85 },
+          label: {
+            show: true,
+            position: 'insideEndTop',
+            formatter: `锚定 ${pinnedBar.tradeDate}`,
+            backgroundColor: p.amber,
+            color: p.onVivid,
+            padding: [2, 6],
+            borderRadius: 3,
+            fontSize: 10,
             fontWeight: 700,
           },
         })
@@ -969,11 +1087,13 @@ export default function MarketKlineTerminal({
     visibleMa,
     showSubPane,
     chartTheme,
+    pinnedBar,
   ])
 
   if (!isVisible) return null
 
   const diag = data?.diagnosis
+  const peVal = data?.peValuation ?? null
   const headPrice = data?.latestPrice ?? activeItem?.price
   const headPct = data?.latestPctChange ?? activeItem?.pctChange
   const headTime = data?.liveQuoteTime || ''
@@ -1361,6 +1481,51 @@ export default function MarketKlineTerminal({
                     VOL <em>{formatCompactVol(activeBar.volume)}</em>
                   </span>
                 )}
+                {sinceLatestStats && (
+                  <span
+                    className={`mp-kterm-hud-since ${pctTone(sinceLatestStats.pctChange)}`}
+                    title={`自 ${sinceLatestStats.fromDate} 收盘 ${formatPrice(sinceLatestStats.fromClose, scale)} 至 ${sinceLatestStats.toDate} 最新 ${formatPrice(sinceLatestStats.toPrice, scale)}（历经 ${sinceLatestStats.barCount} 根${activeTfMeta.shortTag}${sinceLatestStats.calendarDays !== null ? ` / ${sinceLatestStats.calendarDays} 天` : ''}）；期间最高 ${formatPrice(sinceLatestStats.periodHigh, scale)}（${formatSignedPct(sinceLatestStats.periodHighPct)}），最低 ${formatPrice(sinceLatestStats.periodLow, scale)}（${formatSignedPct(sinceLatestStats.periodLowPct)}）。点击 K 线可锚定该日。`}
+                  >
+                    <span className="mp-kterm-hud-since-lbl">至今</span>
+                    <strong>
+                      {formatSignedPrice(sinceLatestStats.changeAmt, scale)} /{' '}
+                      {formatSignedPct(sinceLatestStats.pctChange)}
+                    </strong>
+                    <span className="mp-kterm-hud-since-span">
+                      ({sinceLatestStats.barCount}{activeTfMeta.unit})
+                    </span>
+                  </span>
+                )}
+                {betweenPinnedStats && (
+                  <span
+                    className={`mp-kterm-hud-span ${pctTone(betweenPinnedStats.pctChange)}`}
+                    title={`${betweenPinnedStats.fromDate} 收盘 ${formatPrice(betweenPinnedStats.fromClose, scale)} → ${betweenPinnedStats.toDate} 收盘 ${formatPrice(betweenPinnedStats.toClose, scale)}`}
+                  >
+                    <span className="mp-kterm-hud-since-lbl">
+                      区间 {betweenPinnedStats.fromDate.slice(5)}→{betweenPinnedStats.toDate.slice(5)}
+                    </span>
+                    <strong>
+                      {formatSignedPrice(betweenPinnedStats.changeAmt, scale)} /{' '}
+                      {formatSignedPct(betweenPinnedStats.pctChange)}
+                    </strong>
+                    <span className="mp-kterm-hud-since-span">
+                      ({betweenPinnedStats.barCount}{activeTfMeta.unit})
+                    </span>
+                  </span>
+                )}
+                {pinnedBar && (
+                  <span className="mp-kterm-hud-pin">
+                    锚定 {pinnedBar.tradeDate}
+                    <button
+                      type="button"
+                      className="mp-kterm-hud-pin-clear"
+                      onClick={() => setPinnedIndex(null)}
+                      title="取消锚定该日（或按 Esc）"
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
               </div>
 
               <div className="mp-kterm-hud-ma-row">
@@ -1369,6 +1534,18 @@ export default function MarketKlineTerminal({
                 <span className="is-ma20">MA20 {formatPrice(activeBar.ma20, scale)}</span>
                 <span className="is-ma40">MA40 {formatPrice(activeBar.ma40, scale)}</span>
                 <span className="is-ma60">MA60 {formatPrice(activeBar.ma60, scale)}</span>
+                {sinceLatestStats && (
+                  <span className="mp-kterm-hud-extrema">
+                    至最新区间 最高{' '}
+                    <em className={pctTone(sinceLatestStats.periodHighPct)}>
+                      {formatPrice(sinceLatestStats.periodHigh, scale)} ({formatSignedPct(sinceLatestStats.periodHighPct)})
+                    </em>
+                    {' · '}最低{' '}
+                    <em className={pctTone(sinceLatestStats.periodLowPct)}>
+                      {formatPrice(sinceLatestStats.periodLow, scale)} ({formatSignedPct(sinceLatestStats.periodLowPct)})
+                    </em>
+                  </span>
+                )}
               </div>
             </>
           ) : (
@@ -1417,17 +1594,102 @@ export default function MarketKlineTerminal({
           )}
         </div>
 
-        {/* 底部紧凑 6 栏统计带 */}
+        {/* 底部 PE(TTM) 多周期估值条带（近 1 年 / 3 年 / 5 年 / 10 年 PE 与所处分位） */}
+        {peVal && peVal.available && peVal.hasHistory && (
+          <div className="mp-kterm-pebar" aria-label="PE 估值多周期与历史分位">
+            <div className="mp-kterm-pecell is-anchor" title={peVal.note || undefined}>
+              <div className="mp-kterm-petop">
+                <span className="mp-kterm-statlabel">当前 PE(TTM)</span>
+                {peVal.targetIndexName && (
+                  <span className="mp-kterm-peindex">跟踪 {peVal.targetIndexName}</span>
+                )}
+              </div>
+              <div className="mp-kterm-peanchor-main">
+                <strong className="mp-kterm-peanchor-num">{formatPe(peVal.currentPe)}</strong>
+                <span className={`mp-kterm-pezone ${peZoneTone(peVal.valuationZone)}`}>
+                  {peVal.valuationLabel}
+                </span>
+              </div>
+              <span className="mp-kterm-pesub">
+                {peVal.sourceLabel || '同源估值'}
+                {peVal.asOfDate ? ` · ${peVal.asOfDate}` : ''}
+              </span>
+            </div>
+
+            {peVal.windows.map(w => {
+              const tone = pePercentileTone(w.percentile)
+              return (
+                <div
+                  key={w.years}
+                  className="mp-kterm-pecell"
+                  title={formatPeWindowTooltip(peVal.currentPe, w)}
+                >
+                  <div className="mp-kterm-petop">
+                    <span className="mp-kterm-statlabel">
+                      {w.label} PE
+                      {!w.covered && w.percentile != null && w.actualSpanYears != null && (
+                        <em className="mp-kterm-pepartial">仅{w.actualSpanYears}年</em>
+                      )}
+                    </span>
+                    {w.minPe != null && w.maxPe != null && (
+                      <span className="mp-kterm-perange">
+                        {formatPe(w.minPe, 1)}~{formatPe(w.maxPe, 1)}
+                      </span>
+                    )}
+                  </div>
+
+                  {w.percentile != null ? (
+                    <>
+                      <div className="mp-kterm-pemain">
+                        <strong className={`mp-kterm-pepct ${tone}`}>
+                          PE分位 {w.percentile.toFixed(1)}%
+                        </strong>
+                        <span className="mp-kterm-pemed">中位 {formatPe(w.medianPe)}</span>
+                      </div>
+                      <div className="mp-kterm-pebar-track" aria-hidden="true">
+                        <div
+                          className={`mp-kterm-pebar-fill ${tone}`}
+                          style={{ width: `${Math.max(2, Math.min(100, w.percentile))}%` }}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <div className="mp-kterm-pemain is-missing">
+                      <span>--</span>
+                      <span className="mp-kterm-pemed">
+                        {w.actualSpanYears != null ? `历史仅 ${w.actualSpanYears} 年` : '样本不足'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {peVal && (!peVal.available || !peVal.hasHistory) && (
+          <div className="mp-kterm-pebar-notice" aria-label="PE 估值说明">
+            <span className="mp-kterm-pebar-tag">PE(TTM) 估值</span>
+            {peVal.available && peVal.currentPe != null && (
+              <strong className="mp-kterm-pebar-snap">{formatPe(peVal.currentPe)}</strong>
+            )}
+            <span className="mp-kterm-pebar-msg">
+              {peVal.note || '当前标的暂无 1/3/5/10 年历史 PE 口径，下方已保留多周期价格分位参考。'}
+            </span>
+          </div>
+        )}
+
+        {/* 底部紧凑 6 栏价格与趋势统计带 */}
         <div className="mp-kterm-statsbar">
           <div className="mp-kterm-statcell">
             <span className="mp-kterm-statlabel">历史价格位置</span>
             <strong className={`mp-kterm-statval ${positionTone(diag?.positionKey)}`}>
               {diag?.positionLabel || '--'}
-              {diag?.percentile1Y != null ? ` · 1年 ${diag.percentile1Y}%` : ''}
+              {diag?.percentile1Y != null ? ` · 1年价位 ${diag.percentile1Y}%` : ''}
             </strong>
           </div>
           <div className="mp-kterm-statcell">
-            <span className="mp-kterm-statlabel">多周期分位（3年 / 5年 / 全）</span>
+            <span className="mp-kterm-statlabel">多周期价格分位（3年 / 5年 / 全）</span>
             <strong className="mp-kterm-statval">
               {diag?.percentile3Y != null ? `${diag.percentile3Y}%` : '--'} /{' '}
               {diag?.percentile5Y != null ? `${diag.percentile5Y}%` : '--'} /{' '}
@@ -1441,7 +1703,7 @@ export default function MarketKlineTerminal({
             </strong>
           </div>
           <div className="mp-kterm-statcell">
-            <span className="mp-kterm-statlabel">近 1 年区间（低 ~ 高）</span>
+            <span className="mp-kterm-statlabel">近 1 年价格区间（低 ~ 高）</span>
             <strong className="mp-kterm-statval">
               {formatPrice(diag?.low1Y, scale)} ~ {formatPrice(diag?.high1Y, scale)}
             </strong>
@@ -1486,7 +1748,7 @@ export default function MarketKlineTerminal({
             {data?.source ? ` · 数据源：${data.source}` : ''}
           </span>
           <span className="mp-kterm-hints">
-            滚轮缩放 · 拖拽平移 · 底部缩略条选区 · ←/→ 逐根 · ↑/↓ 换标的 · F 真全屏 · 双击画布恢复全部
+            滚轮缩放 · 拖拽平移 · 点击K线锚定对比 · ←/→ 逐根 · ↑/↓ 换标的 · F 真全屏 · 双击画布恢复全部
           </span>
         </footer>
       </div>
@@ -1506,13 +1768,68 @@ export default function MarketKlineTerminal({
             </div>
           )}
 
+          {peVal && (
+            <div className="mp-kterm-br-section">
+              <div className="mp-kterm-br-pehead">
+                <span className="mp-kterm-br-label">PE(TTM) 多周期分位（1/3/5/10年）</span>
+                {peVal.available && (
+                  <strong className={`mp-kterm-pezone ${peZoneTone(peVal.valuationZone)}`}>
+                    {formatPe(peVal.currentPe)} · {peVal.valuationLabel}
+                  </strong>
+                )}
+              </div>
+
+              {peVal.available && peVal.hasHistory ? (
+                <>
+                  {peVal.windows.map(w => {
+                    const tone = pePercentileTone(w.percentile)
+                    return (
+                      <div key={w.years} className="mp-kterm-pctbar-row">
+                        <div className="mp-kterm-pctbar-meta">
+                          <span>
+                            {w.label} PE分位
+                            {!w.covered && w.percentile != null && w.actualSpanYears != null
+                              ? `（仅${w.actualSpanYears}年）`
+                              : ''}
+                          </span>
+                          <strong className={tone}>
+                            {w.percentile != null ? `${w.percentile.toFixed(1)}%` : '历史不足'}
+                          </strong>
+                        </div>
+                        <div className="mp-kterm-pctbar-track">
+                          <div
+                            className={`mp-kterm-pctbar-fill ${tone}`}
+                            style={{ width: `${Math.max(0, Math.min(100, w.percentile ?? 0))}%` }}
+                          />
+                        </div>
+                        {w.percentile != null && (
+                          <div className="mp-kterm-br-pesub">
+                            <span>中位 {formatPe(w.medianPe)}</span>
+                            <span>
+                              区间 {formatPe(w.minPe)} ~ {formatPe(w.maxPe)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                  {peVal.note && <p className="mp-kterm-br-penote">{peVal.note}</p>}
+                </>
+              ) : (
+                <p className="mp-kterm-br-penote">
+                  {peVal.note || '当前标的暂无历史 PE 口径，可参考下方多周期价格分位。'}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="mp-kterm-br-section">
-            <div className="mp-kterm-br-label">多周期历史分位水位</div>
+            <div className="mp-kterm-br-label">多周期历史价格分位水位</div>
             {[
-              { label: '近 1 年', val: diag.percentile1Y },
-              { label: '近 3 年', val: diag.percentile3Y },
-              { label: '近 5 年', val: diag.percentile5Y },
-              { label: '全部历史', val: diag.percentileAll },
+              { label: '近 1 年价格分位', val: diag.percentile1Y },
+              { label: '近 3 年价格分位', val: diag.percentile3Y },
+              { label: '近 5 年价格分位', val: diag.percentile5Y },
+              { label: '全部历史价格分位', val: diag.percentileAll },
             ].map(item => (
               <div key={item.label} className="mp-kterm-pctbar-row">
                 <div className="mp-kterm-pctbar-meta">

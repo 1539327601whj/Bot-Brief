@@ -270,6 +270,39 @@ export interface GlobalPositionTrendDiagnosis {
   summary: string
 }
 
+export interface PeHorizonWindow {
+  years: number
+  label: string
+  percentile: number | null
+  medianPe: number | null
+  avgPe: number | null
+  minPe: number | null
+  maxPe: number | null
+  sampleCount: number
+  fromDate: string | null
+  covered: boolean
+  actualSpanYears: number | null
+}
+
+export interface PeValuationSummary {
+  available: boolean
+  hasHistory: boolean
+  currentPe: number | null
+  asOfDate: string | null
+  valuationZone: 'LOW' | 'MID' | 'HIGH' | 'UNKNOWN'
+  valuationLabel: string
+  targetIndexCode: string | null
+  targetIndexName: string | null
+  source: string | null
+  sourceLabel: string | null
+  frequency: string | null
+  historyCount: number
+  historyFromDate: string | null
+  historyToDate: string | null
+  note: string | null
+  windows: PeHorizonWindow[]
+}
+
 export interface GlobalBenchmarkKlineView {
   symbol: string
   name: string
@@ -285,6 +318,7 @@ export interface GlobalBenchmarkKlineView {
   source: string
   syncedOnDemand: boolean
   diagnosis: GlobalPositionTrendDiagnosis
+  peValuation?: PeValuationSummary | null
   relatedEtfs: GlobalRelatedEtfLink[]
   bars: GlobalDailyBar[]
   disclaimer: string

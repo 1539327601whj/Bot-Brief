@@ -2,6 +2,7 @@ package com.ai.daily.screener;
 
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
+import com.ai.daily.screener.GlobalBenchmarkKlineDTO.PeValuationSummary;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.RelatedEtfLink;
 import com.ai.daily.screener.GlobalBenchmarkKlineRepository.DailyBarRow;
 import com.ai.daily.screener.MarketPulseDTO.GlobalBenchmarkCard;
@@ -15,8 +16,8 @@ import com.ai.daily.warehouse.InstrumentCode;
 import com.ai.daily.warehouse.InstrumentResolver;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
@@ -49,7 +50,6 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class MarketQuotesService {
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
@@ -61,7 +61,7 @@ public class MarketQuotesService {
     private static final int KLINE_CACHE_MAX = 128;
     private static final int TENCENT_MAX_PAGES = 8; // 8 * 800 = 最多 6,400 个交易日（约 26 年）
 
-    private record StaticSpec(String code, String tencentSymbol, String name, String assetType, String tag, String market) {}
+    record StaticSpec(String code, String tencentSymbol, String name, String assetType, String tag, String market) {}
 
     static final List<StaticSpec> CORE_INDICES = List.of(
             new StaticSpec("SH000001", "sh000001", "上证指数", "INDEX", "A股核心指数", "SH"),
@@ -120,6 +120,51 @@ public class MarketQuotesService {
     private final MarketPulseClient marketPulseClient;
     @Nullable
     private final MarketPulseService marketPulseService;
+    @Nullable
+    private final KlinePeValuationResolver peValuationResolver;
+
+    @Autowired
+    public MarketQuotesService(
+            GlobalBenchmarkKlineService globalBenchmarkKlineService,
+            InstrumentResolver instrumentResolver,
+            IndexFundPool indexFundPool,
+            WarehouseRepository warehouseRepository,
+            EtfPriceHistoryService etfPriceHistoryService,
+            AltQuoteSource altQuoteSource,
+            TencentInstrumentSearchClient searchClient,
+            ScreenerCache screenerCache,
+            MarketPulseClient marketPulseClient,
+            @Nullable MarketPulseService marketPulseService,
+            @Nullable KlinePeValuationResolver peValuationResolver) {
+        this.globalBenchmarkKlineService = globalBenchmarkKlineService;
+        this.instrumentResolver = instrumentResolver;
+        this.indexFundPool = indexFundPool;
+        this.warehouseRepository = warehouseRepository;
+        this.etfPriceHistoryService = etfPriceHistoryService;
+        this.altQuoteSource = altQuoteSource;
+        this.searchClient = searchClient;
+        this.screenerCache = screenerCache;
+        this.marketPulseClient = marketPulseClient;
+        this.marketPulseService = marketPulseService;
+        this.peValuationResolver = peValuationResolver;
+    }
+
+    /** 兼容既有 10 参构造器（历史单测零修改）。 */
+    public MarketQuotesService(
+            GlobalBenchmarkKlineService globalBenchmarkKlineService,
+            InstrumentResolver instrumentResolver,
+            IndexFundPool indexFundPool,
+            WarehouseRepository warehouseRepository,
+            EtfPriceHistoryService etfPriceHistoryService,
+            AltQuoteSource altQuoteSource,
+            TencentInstrumentSearchClient searchClient,
+            ScreenerCache screenerCache,
+            MarketPulseClient marketPulseClient,
+            @Nullable MarketPulseService marketPulseService) {
+        this(globalBenchmarkKlineService, instrumentResolver, indexFundPool, warehouseRepository,
+                etfPriceHistoryService, altQuoteSource, searchClient, screenerCache,
+                marketPulseClient, marketPulseService, null);
+    }
 
     private record CachedBoard(MarketQuotesBoardView view, LocalDateTime at) {}
     private record CachedQuote(MarketDataClient.EtfQuote quote, LocalDateTime at) {}
@@ -327,6 +372,9 @@ public class MarketQuotesService {
 
         List<RelatedEtfLink> relatedLinks = buildRelatedLinks(instrument, displayName, meta.orElse(null));
         String dirNote = buildDirectionNote(instrument, liveQuote);
+        PeValuationSummary peValuation = peValuationResolver == null
+                ? null
+                : peValuationResolver.resolveForInstrument(instrument, meta.orElse(null), liveQuote);
 
         return GlobalBenchmarkKlineRules.buildInstrumentView(
                 displaySymbol,
@@ -339,7 +387,8 @@ public class MarketQuotesService {
                 false,
                 false,
                 dirNote,
-                relatedLinks);
+                relatedLinks,
+                peValuation);
     }
 
     // ------------------------------------------------------------------

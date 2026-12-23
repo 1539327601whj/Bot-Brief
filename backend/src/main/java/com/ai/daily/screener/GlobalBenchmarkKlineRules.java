@@ -2,21 +2,26 @@ package com.ai.daily.screener;
 
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.DailyBarView;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
+import com.ai.daily.screener.GlobalBenchmarkKlineDTO.PeHorizonWindow;
+import com.ai.daily.screener.GlobalBenchmarkKlineDTO.PeValuationSummary;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.PositionTrendDiagnosis;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.RelatedEtfLink;
 import com.ai.daily.screener.GlobalBenchmarkKlineRepository.DailyBarRow;
 import com.ai.daily.screener.MarketPulseDTO.GlobalBenchmarkCard;
 import com.ai.daily.screener.MarketPulseRuleEngine.GlobalSpec;
+import com.ai.daily.screener.v2.Quantiles;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * 全球跨市场风向日 K 均线、多周期历史分位与趋势纯函数引擎（零 I/O、100% 确定性可单测）。
@@ -131,6 +136,27 @@ public final class GlobalBenchmarkKlineRules {
             boolean inverseChinaRisk,
             String customDirectionNote,
             List<RelatedEtfLink> relatedEtfs) {
+        return buildInstrumentView(
+                symbol, name, regionTag, rangeInput, priceScale, storedAsc, liveCard,
+                syncedOnDemand, inverseChinaRisk, customDirectionNote, relatedEtfs, null);
+    }
+
+    /**
+     * 通用全市场标的（A 股个股 / ETF / 指数 / 全球风向）全历史日 K、多周期位置趋势与 PE 估值构建入口。
+     */
+    public static GlobalBenchmarkKlineView buildInstrumentView(
+            String symbol,
+            String name,
+            String regionTag,
+            String rangeInput,
+            int priceScale,
+            List<DailyBarRow> storedAsc,
+            GlobalBenchmarkCard liveCard,
+            boolean syncedOnDemand,
+            boolean inverseChinaRisk,
+            String customDirectionNote,
+            List<RelatedEtfLink> relatedEtfs,
+            PeValuationSummary peValuation) {
         String range = normalizeRange(rangeInput);
         int scale = Math.max(2, Math.min(4, priceScale));
         String dirNote = (customDirectionNote != null && !customDirectionNote.isBlank())
@@ -180,7 +206,7 @@ public final class GlobalBenchmarkKlineRules {
                     liveCard == null ? null : liveCard.pctChange(),
                     null, null,
                     liveCard == null ? null : liveCard.quoteTime(),
-                    0, source, syncedOnDemand, emptyDiag, safeRelated,
+                    0, source, syncedOnDemand, emptyDiag, peValuation, safeRelated,
                     List.of(), GlobalBenchmarkKlineDTO.DISCLAIMER);
         }
 
@@ -237,6 +263,7 @@ public final class GlobalBenchmarkKlineRules {
                 source,
                 syncedOnDemand,
                 diag,
+                peValuation,
                 safeRelated,
                 views,
                 GlobalBenchmarkKlineDTO.DISCLAIMER);
@@ -426,6 +453,282 @@ public final class GlobalBenchmarkKlineRules {
         BigDecimal latest = asc.get(n - 1).closePrice();
         if (base == null || base.signum() <= 0) return null;
         return latest.subtract(base).multiply(HUNDRED).divide(base, 2, RoundingMode.HALF_UP);
+    }
+
+    // ==================================================================
+    // PE(TTM) 多周期（近 1 年 / 3 年 / 5 年 / 10 年）估值与历史分位纯函数引擎
+    // ==================================================================
+
+    private static final int[] PE_HORIZONS = {1, 3, 5, 10};
+    private static final int PE_COVERAGE_BUFFER_DAYS = 45;
+    private static final BigDecimal PE_LOW_THRESHOLD = new BigDecimal("30.0");
+    private static final BigDecimal PE_HIGH_THRESHOLD = new BigDecimal("70.0");
+
+    /**
+     * 基于单一来源、升序正值 PE(TTM) 序列，精确计算当前 PE 以及近 1/3/5/10 年的
+     * PE 中位数、均值、区间（低~高）及所处历史分位（复用 {@link RollingPercentile} 同口径）。
+     */
+    public static PeValuationSummary buildPeValuation(
+            List<RollingPercentile.Point> rawPoints,
+            String targetIndexCode,
+            String targetIndexName,
+            String source,
+            String sourceLabel,
+            String frequency,
+            String customNote) {
+        List<RollingPercentile.Point> clean = deduplicateAndCleanPe(rawPoints);
+        if (clean.isEmpty()) {
+            return peUnavailable(customNote != null && !customNote.isBlank()
+                    ? customNote
+                    : "当前标的暂无可用历史 PE(TTM) 序列。");
+        }
+        RollingPercentile.Point first = clean.get(0);
+        RollingPercentile.Point latest = clean.get(clean.size() - 1);
+        BigDecimal currentPe = latest.value().setScale(2, RoundingMode.HALF_UP);
+        LocalDate firstDate = first.date();
+        LocalDate latestDate = latest.date();
+
+        if (clean.size() < 2) {
+            return peSnapshotOnly(
+                    currentPe,
+                    latestDate.toString(),
+                    targetIndexCode,
+                    targetIndexName,
+                    source,
+                    sourceLabel,
+                    customNote != null && !customNote.isBlank()
+                            ? customNote
+                            : "仅获取到单日 PE 快照，暂无法计算 1/3/5/10 年历史分位。");
+        }
+
+        boolean weekly = "weekly".equalsIgnoreCase(frequency);
+        List<PeHorizonWindow> windows = new ArrayList<>(PE_HORIZONS.length);
+        for (int years : PE_HORIZONS) {
+            windows.add(computePeWindow(clean, firstDate, latestDate, years, weekly));
+        }
+
+        // 估值水位锚定：优先取最长可用周期（10年 -> 5年 -> 3年 -> 1年）
+        BigDecimal anchorPct = null;
+        for (int i = windows.size() - 1; i >= 0; i--) {
+            if (windows.get(i).percentile() != null) {
+                anchorPct = windows.get(i).percentile();
+                break;
+            }
+        }
+        String zone;
+        String zoneLabel;
+        if (anchorPct == null) {
+            zone = "UNKNOWN";
+            zoneLabel = "样本不足";
+        } else if (anchorPct.compareTo(PE_LOW_THRESHOLD) <= 0) {
+            zone = "LOW";
+            zoneLabel = "估值偏低";
+        } else if (anchorPct.compareTo(PE_HIGH_THRESHOLD) >= 0) {
+            zone = "HIGH";
+            zoneLabel = "估值偏高";
+        } else {
+            zone = "MID";
+            zoneLabel = "估值适中";
+        }
+
+        String note = customNote;
+        if (note == null || note.isBlank()) {
+            double totalYears = ChronoUnit.DAYS.between(firstDate, latestDate) / 365.25;
+            String spanStr = String.format(Locale.ROOT, "%.1f", totalYears);
+            String freqLabel = weekly ? "周频" : "日频";
+            if (targetIndexName != null && !targetIndexName.isBlank()) {
+                note = String.format("PE(TTM) 口径基于跟踪指数「%s」，%s %s序列共 %d 期（%s ~ %s，约 %s 年）。",
+                        targetIndexName, sourceLabel == null ? "" : sourceLabel, freqLabel,
+                        clean.size(), firstDate, latestDate, spanStr);
+            } else {
+                note = String.format("PE(TTM) 口径来自%s（%s共 %d 期，%s ~ %s，约 %s 年）。",
+                        sourceLabel == null ? "同源估值库" : sourceLabel, freqLabel,
+                        clean.size(), firstDate, latestDate, spanStr);
+            }
+        }
+
+        return new PeValuationSummary(
+                true,
+                true,
+                currentPe,
+                latestDate.toString(),
+                zone,
+                zoneLabel,
+                targetIndexCode,
+                targetIndexName,
+                source,
+                sourceLabel,
+                frequency == null || frequency.isBlank() ? "daily" : frequency,
+                clean.size(),
+                firstDate.toString(),
+                latestDate.toString(),
+                note,
+                List.copyOf(windows));
+    }
+
+    public static PeValuationSummary peSnapshotOnly(
+            BigDecimal currentPe,
+            String asOfDate,
+            String targetIndexCode,
+            String targetIndexName,
+            String source,
+            String sourceLabel,
+            String note) {
+        if (currentPe == null || currentPe.signum() <= 0) {
+            return peUnavailable(note);
+        }
+        return new PeValuationSummary(
+                true,
+                false,
+                currentPe.setScale(2, RoundingMode.HALF_UP),
+                asOfDate,
+                "UNKNOWN",
+                "仅实时PE",
+                targetIndexCode,
+                targetIndexName,
+                source,
+                sourceLabel,
+                "snapshot",
+                1,
+                asOfDate,
+                asOfDate,
+                note,
+                emptyPeWindows());
+    }
+
+    public static PeValuationSummary peUnavailable(String note) {
+        return new PeValuationSummary(
+                false,
+                false,
+                null,
+                null,
+                "UNKNOWN",
+                "暂无PE",
+                null,
+                null,
+                null,
+                null,
+                null,
+                0,
+                null,
+                null,
+                note == null || note.isBlank()
+                        ? "当前标的暂无市盈率 PE 口径（如商品/汇率或未入池指数），下方已保留多周期价格分位参考。"
+                        : note,
+                emptyPeWindows());
+    }
+
+    private static List<PeHorizonWindow> emptyPeWindows() {
+        List<PeHorizonWindow> out = new ArrayList<>(PE_HORIZONS.length);
+        for (int y : PE_HORIZONS) {
+            out.add(new PeHorizonWindow(y, "近" + y + "年", null, null, null, null, null, 0, null, false, null));
+        }
+        return List.copyOf(out);
+    }
+
+    private static List<RollingPercentile.Point> deduplicateAndCleanPe(List<RollingPercentile.Point> rawPoints) {
+        if (rawPoints == null || rawPoints.isEmpty()) return List.of();
+        TreeMap<LocalDate, BigDecimal> byDate = new TreeMap<>();
+        for (RollingPercentile.Point p : rawPoints) {
+            if (p == null || p.date() == null || p.value() == null || p.value().signum() <= 0) continue;
+            byDate.put(p.date(), p.value());
+        }
+        List<RollingPercentile.Point> out = new ArrayList<>(byDate.size());
+        for (Map.Entry<LocalDate, BigDecimal> e : byDate.entrySet()) {
+            out.add(new RollingPercentile.Point(e.getKey(), e.getValue()));
+        }
+        return out;
+    }
+
+    private static PeHorizonWindow computePeWindow(
+            List<RollingPercentile.Point> cleanAsc,
+            LocalDate seriesFirstDate,
+            LocalDate latestDate,
+            int years,
+            boolean weekly) {
+        String label = "近" + years + "年";
+        LocalDate cutoff = latestDate.minusYears(years);
+        List<BigDecimal> vals = new ArrayList<>();
+        LocalDate windowFirstDate = null;
+        BigDecimal minPe = null;
+        BigDecimal maxPe = null;
+        BigDecimal sum = BigDecimal.ZERO;
+
+        for (RollingPercentile.Point p : cleanAsc) {
+            if (p.date().isBefore(cutoff)) continue;
+            if (windowFirstDate == null) windowFirstDate = p.date();
+            BigDecimal v = p.value();
+            vals.add(v);
+            sum = sum.add(v);
+            if (minPe == null || v.compareTo(minPe) < 0) minPe = v;
+            if (maxPe == null || v.compareTo(maxPe) > 0) maxPe = v;
+        }
+        if (vals.isEmpty() || windowFirstDate == null) {
+            return new PeHorizonWindow(years, label, null, null, null, null, null, 0, null, false, null);
+        }
+
+        long actualSpanDays = Math.max(0L, ChronoUnit.DAYS.between(windowFirstDate, latestDate));
+        BigDecimal actualSpanYears = BigDecimal.valueOf(actualSpanDays / 365.25).setScale(1, RoundingMode.HALF_UP);
+
+        int minFullSamples = minFullPeSamples(years, weekly);
+        boolean covered = !seriesFirstDate.isAfter(cutoff.plusDays(PE_COVERAGE_BUFFER_DAYS))
+                && vals.size() >= minFullSamples;
+
+        // 历史不够完整周期时：只有跨度严格长于上一档周期且样本数足够，才输出并标记 covered=false（供前端显式标注实际年数），
+        // 避免短历史标的在 3年/5年/10年 三栏静默重复同一串失真数字。
+        long minPartialDays = minPartialPeDays(years);
+        int minPartialSamples = weekly ? 15 : 20;
+        boolean usable = covered || (actualSpanDays >= minPartialDays && vals.size() >= minPartialSamples);
+        if (!usable) {
+            return new PeHorizonWindow(
+                    years, label, null, null, null, null, null,
+                    vals.size(), windowFirstDate.toString(), false, actualSpanYears);
+        }
+
+        BigDecimal rawPct = RollingPercentile.latest(cleanAsc, years).orElse(null);
+        BigDecimal pct = rawPct == null ? null : rawPct.setScale(1, RoundingMode.HALF_UP);
+        BigDecimal rawMed = Quantiles.quantile(vals, 0.50);
+        BigDecimal medianPe = rawMed == null ? null : rawMed.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal avgPe = sum.divide(BigDecimal.valueOf(vals.size()), 2, RoundingMode.HALF_UP);
+
+        return new PeHorizonWindow(
+                years,
+                label,
+                pct,
+                medianPe,
+                avgPe,
+                minPe.setScale(2, RoundingMode.HALF_UP),
+                maxPe.setScale(2, RoundingMode.HALF_UP),
+                vals.size(),
+                windowFirstDate.toString(),
+                covered,
+                actualSpanYears);
+    }
+
+    private static int minFullPeSamples(int years, boolean weekly) {
+        if (weekly) {
+            return switch (years) {
+                case 1 -> 20;
+                case 3 -> 60;
+                case 5 -> 100;
+                default -> 180;
+            };
+        }
+        return switch (years) {
+            case 1 -> 60;
+            case 3 -> 180;
+            case 5 -> 360;
+            default -> 600;
+        };
+    }
+
+    private static long minPartialPeDays(int years) {
+        return switch (years) {
+            case 1 -> 180L;    // 至少半年
+            case 3 -> 548L;    // 超过 1.5 年（严格长于 1 年）
+            case 5 -> 1278L;   // 超过 3.5 年（严格长于 3 年）
+            default -> 2008L;  // 超过 5.5 年（严格长于 5 年）
+        };
     }
 
     private static LocalDate parseLiveDate(String quoteTime, LocalDate fallback) {

@@ -83,7 +83,7 @@ class MarketQuotesServiceTest {
                 .thenReturn(MarketDataClient.KlineRowsOutcome.ok(krows, AltQuoteSource.PROVIDER_TENCENT));
 
         MarketQuotesService service = new MarketQuotesService(
-                globalSvc, resolver, pool, repo, etfHist, altQuote, searchClient, cache, pulseClient, null);
+                globalSvc, resolver, pool, repo, etfHist, altQuote, searchClient, cache, pulseClient, null, null);
 
         // 1. 全球指标直通 GlobalBenchmarkKlineService
         assertThat(service.getKline("usHXC", "all", true)).isSameAs(mockGlobal);
@@ -111,5 +111,44 @@ class MarketQuotesServiceTest {
 
         List<QuoteSearchHit> etfHits = service.search("510300", 10);
         assertThat(etfHits).extracting(QuoteSearchHit::code).contains("510300");
+    }
+
+    @Test
+    void attachesPeValuationSummaryWhenResolverIsWired() {
+        GlobalBenchmarkKlineService globalSvc = mock(GlobalBenchmarkKlineService.class);
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        InstrumentResolver resolver = new InstrumentResolver(pool);
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        EtfPriceHistoryService etfHist = mock(EtfPriceHistoryService.class);
+        AltQuoteSource altQuote = mock(AltQuoteSource.class);
+        TencentInstrumentSearchClient searchClient = mock(TencentInstrumentSearchClient.class);
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        MarketPulseClient pulseClient = mock(MarketPulseClient.class);
+        KlinePeValuationResolver peResolver = mock(KlinePeValuationResolver.class);
+
+        when(repo.findInstrument(anyString())).thenReturn(Optional.empty());
+        when(repo.pricesBetween(anyString(), eq("QFQ"), any(), any())).thenReturn(List.of());
+        when(altQuote.fetchTencentQuotesBySymbols(List.of("sh510500"))).thenReturn(Map.of());
+        when(altQuote.fetchTencentKlineRowsBySymbol(eq("sh510500"), any(), anyInt()))
+                .thenReturn(MarketDataClient.KlineRowsOutcome.ok(List.of(
+                        new MarketDataClient.KlineRow(LocalDate.of(2026, 12, 22),
+                                new BigDecimal("6.400"), new BigDecimal("6.500"),
+                                new BigDecimal("6.380"), new BigDecimal("6.458"),
+                                BigDecimal.valueOf(100000), null, null, null)),
+                        AltQuoteSource.PROVIDER_TENCENT));
+
+        var stubPe = GlobalBenchmarkKlineRules.peSnapshotOnly(
+                new BigDecimal("27.85"), "2026-12-22", "SH000905", "中证500",
+                IndexFundPool.SOURCE_CSINDEX, "中证官网（中证口径）", "stub");
+        when(peResolver.resolveForInstrument(any(), any(), any())).thenReturn(stubPe);
+
+        MarketQuotesService service = new MarketQuotesService(
+                globalSvc, resolver, pool, repo, etfHist, altQuote, searchClient, cache, pulseClient, null, peResolver);
+
+        GlobalBenchmarkKlineView view = service.getKline("510500", "all", false);
+        assertThat(view.peValuation()).isNotNull();
+        assertThat(view.peValuation().currentPe()).isEqualByComparingTo("27.85");
+        assertThat(view.peValuation().targetIndexCode()).isEqualTo("SH000905");
+        verify(peResolver).resolveForInstrument(any(), any(), any());
     }
 }

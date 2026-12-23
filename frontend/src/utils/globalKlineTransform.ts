@@ -226,6 +226,137 @@ export function formatSignedPct(v: number | null | undefined): string {
   return `${v > 0 ? '+' : ''}${v.toFixed(2)}%`
 }
 
+export interface SinceBarStats {
+  fromDate: string
+  toDate: string
+  fromClose: number
+  toPrice: number
+  changeAmt: number
+  pctChange: number
+  barCount: number
+  calendarDays: number | null
+  periodHigh: number
+  periodLow: number
+  periodHighPct: number
+  periodLowPct: number
+}
+
+export interface BetweenBarsStats {
+  fromDate: string
+  toDate: string
+  fromClose: number
+  toClose: number
+  changeAmt: number
+  pctChange: number
+  barCount: number
+}
+
+function diffCalendarDays(fromIso: string, toIso: string): number | null {
+  const parse = (s: string) => {
+    const p = s.split('-')
+    if (p.length !== 3) return NaN
+    return Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2]))
+  }
+  const a = parse(fromIso)
+  const b = parse(toIso)
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null
+  return Math.max(0, Math.round((b - a) / 86_400_000))
+}
+
+/**
+ * 计算选中的历史某根 K 线收盘价到最新交易日（或盘中实时价）的累计涨跌额、涨跌幅、
+ * 历经周期根数及期间最高/最低极值。
+ */
+export function computeSinceBarStats(
+  bars: TerminalBar[],
+  fromIndex: number,
+  latestPriceOverride?: number | null,
+): SinceBarStats | null {
+  if (!bars || bars.length < 2) return null
+  const lastIdx = bars.length - 1
+  if (fromIndex < 0 || fromIndex >= lastIdx) return null
+
+  const fromBar = bars[fromIndex]
+  const lastBar = bars[lastIdx]
+  if (!fromBar || !lastBar || !Number.isFinite(fromBar.close) || fromBar.close <= 0) {
+    return null
+  }
+
+  const toPrice =
+    latestPriceOverride !== null &&
+    latestPriceOverride !== undefined &&
+    Number.isFinite(latestPriceOverride) &&
+    latestPriceOverride > 0
+      ? latestPriceOverride
+      : lastBar.close
+
+  if (!Number.isFinite(toPrice) || toPrice <= 0) return null
+
+  let periodHigh = Math.max(fromBar.high, toPrice)
+  let periodLow = Math.min(fromBar.low, toPrice)
+  for (let i = fromIndex + 1; i <= lastIdx; i++) {
+    const b = bars[i]
+    if (b.high > periodHigh) periodHigh = b.high
+    if (b.low < periodLow) periodLow = b.low
+  }
+
+  const changeAmt = toPrice - fromBar.close
+  const pctChange = (changeAmt / fromBar.close) * 100
+  const periodHighPct = ((periodHigh - fromBar.close) / fromBar.close) * 100
+  const periodLowPct = ((periodLow - fromBar.close) / fromBar.close) * 100
+
+  return {
+    fromDate: fromBar.tradeDate,
+    toDate: lastBar.tradeDate,
+    fromClose: fromBar.close,
+    toPrice,
+    changeAmt,
+    pctChange,
+    barCount: lastIdx - fromIndex,
+    calendarDays: diffCalendarDays(fromBar.tradeDate, lastBar.tradeDate),
+    periodHigh,
+    periodLow,
+    periodHighPct,
+    periodLowPct,
+  }
+}
+
+/** 计算任意两根 K 线之间按时间先后顺序的区间涨跌（供点击锚定某日后与另一日对比）。 */
+export function computeBetweenBarsStats(
+  bars: TerminalBar[],
+  anchorIndex: number,
+  targetIndex: number,
+): BetweenBarsStats | null {
+  if (!bars || bars.length < 2) return null
+  if (
+    anchorIndex < 0 ||
+    targetIndex < 0 ||
+    anchorIndex >= bars.length ||
+    targetIndex >= bars.length ||
+    anchorIndex === targetIndex
+  ) {
+    return null
+  }
+  const startIdx = Math.min(anchorIndex, targetIndex)
+  const endIdx = Math.max(anchorIndex, targetIndex)
+  const startBar = bars[startIdx]
+  const endBar = bars[endIdx]
+  if (!startBar || !endBar || !Number.isFinite(startBar.close) || startBar.close <= 0) {
+    return null
+  }
+  const changeAmt = endBar.close - startBar.close
+  const pctChange = (changeAmt / startBar.close) * 100
+  return {
+    fromDate: startBar.tradeDate,
+    toDate: endBar.tradeDate,
+    fromClose: startBar.close,
+    toClose: endBar.close,
+    changeAmt,
+    pctChange,
+    barCount: endIdx - startIdx,
+  }
+}
+
 export function formatCompactVol(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v) || v <= 0) return '--'
   const abs = Math.abs(v)

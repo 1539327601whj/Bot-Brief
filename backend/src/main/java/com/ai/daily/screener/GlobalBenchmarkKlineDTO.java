@@ -57,6 +57,39 @@ public final class GlobalBenchmarkKlineDTO {
             String summary
     ) {}
 
+    public record PeHorizonWindow(
+            int years,                      // 1 / 3 / 5 / 10
+            String label,                   // 近1年 / 近3年 / 近5年 / 近10年
+            BigDecimal percentile,          // 当前 PE 在该周期内的历史分位 (0.0~100.0)，样本不足时为 null
+            BigDecimal medianPe,            // 该周期 PE 中位数
+            BigDecimal avgPe,               // 该周期 PE 均值
+            BigDecimal minPe,               // 该周期最低 PE
+            BigDecimal maxPe,               // 该周期最高 PE
+            int sampleCount,                // 该周期有效 PE 样本点数
+            String fromDate,                // 该周期实际起始观测日
+            boolean covered,                // 历史跨度是否完整覆盖该周期
+            BigDecimal actualSpanYears      // 该周期实际覆盖年限（如 10.0 / 6.4）
+    ) {}
+
+    public record PeValuationSummary(
+            boolean available,              // 是否有有效当前 PE(TTM)
+            boolean hasHistory,             // 是否有可用于多周期分位计算的 PE 历史序列
+            BigDecimal currentPe,           // 当前最新 PE(TTM)
+            String asOfDate,                // 最新 PE 观测日期 (yyyy-MM-dd)
+            String valuationZone,           // LOW / MID / HIGH / UNKNOWN
+            String valuationLabel,          // 估值偏低 / 估值适中 / 估值偏高 / 暂无PE
+            String targetIndexCode,         // 跟踪指数代码（ETF/指数有值，个股为 null）
+            String targetIndexName,         // 跟踪指数名称（如 中证500）
+            String source,                  // csindex / danjuan / eastmoney-valueanalysis / tencent-quote
+            String sourceLabel,             // 来源口径展示名
+            String frequency,               // daily / weekly / snapshot
+            int historyCount,               // 历史有效 PE 观测总数
+            String historyFromDate,         // 历史最早观测日
+            String historyToDate,           // 历史最晚观测日
+            String note,                    // 口径或缺失说明
+            List<PeHorizonWindow> windows   // 固定 4 档：1年 / 3年 / 5年 / 10年
+    ) {}
+
     public record GlobalBenchmarkKlineView(
             String symbol,
             String name,
@@ -72,10 +105,19 @@ public final class GlobalBenchmarkKlineDTO {
             String source,
             boolean syncedOnDemand,
             PositionTrendDiagnosis diagnosis,
+            PeValuationSummary peValuation,
             List<RelatedEtfLink> relatedEtfs,
             List<DailyBarView> bars,
             String disclaimer
-    ) {}
+    ) {
+        public GlobalBenchmarkKlineView withPeValuation(PeValuationSummary pe) {
+            return new GlobalBenchmarkKlineView(
+                    symbol, name, regionTag, range, priceScale,
+                    latestPrice, latestPctChange, firstTradeDate, latestDate, liveQuoteTime,
+                    totalStoredBars, source, syncedOnDemand, diagnosis, pe,
+                    relatedEtfs, bars, disclaimer);
+        }
+    }
 
     public record SyncSummaryResponse(
             int totalSymbols,
