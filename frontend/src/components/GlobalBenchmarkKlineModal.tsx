@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import * as echarts from 'echarts/core'
 import type { EChartsType } from 'echarts/core'
@@ -166,6 +167,7 @@ export default function GlobalBenchmarkKlineModal({
   onClose,
 }: Props) {
   const [chartTheme, setChartTheme] = useState<TerminalTheme>('dark')
+  const [isMaximized, setIsMaximized] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [showSidebar, setShowSidebar] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 900 : true,
@@ -326,7 +328,92 @@ export default function GlobalBenchmarkKlineModal({
     }
   }
 
-  // 全键盘看盘支持：↑/↓ 切换指标，←/→ 逐根步进十字线，Esc 先退出全屏再关闭弹窗
+  // 进入/退出浏览器原生全屏（铺满整个物理显示器，自动兼容不支持 Fullscreen API 的环境降级为 100vw×100vh）
+  const toggleBrowserFullscreen = useCallback(async () => {
+    const shell = shellRef.current
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null
+      webkitExitFullscreen?: () => Promise<void>
+    }
+    const activeFsEl = doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null
+
+    if (activeFsEl) {
+      try {
+        if (doc.exitFullscreen) await doc.exitFullscreen()
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen()
+      } catch {
+        // 忽略退出异常，兜底同步状态
+      }
+      setIsFullscreen(false)
+      return
+    }
+
+    if (isFullscreen) {
+      setIsFullscreen(false)
+      return
+    }
+
+    setShowBriefing(false)
+    setIsFullscreen(true)
+    if (shell) {
+      const reqEl = shell as HTMLDivElement & {
+        webkitRequestFullscreen?: () => Promise<void>
+      }
+      try {
+        if (reqEl.requestFullscreen) {
+          await reqEl.requestFullscreen()
+        } else if (reqEl.webkitRequestFullscreen) {
+          await reqEl.webkitRequestFullscreen()
+        }
+      } catch {
+        // 浏览器策略或受限容器不支持原生全屏时，仍保持 100vw×100vh 视口全屏
+      }
+    }
+  }, [isFullscreen])
+
+  const handleCloseModal = useCallback(() => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null
+      webkitExitFullscreen?: () => Promise<void>
+    }
+    if (doc.fullscreenElement && doc.exitFullscreen) {
+      void doc.exitFullscreen().catch(() => {})
+    } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+      void doc.webkitExitFullscreen().catch(() => {})
+    }
+    setIsFullscreen(false)
+    setIsMaximized(false)
+    onClose()
+  }, [onClose])
+
+  // 监听原生全屏切换（包括用户按 Esc 退出原生全屏时同步 UI 状态与 ECharts 尺寸）
+  useEffect(() => {
+    if (!open) return
+    const onFsChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null }
+      const active = Boolean(doc.fullscreenElement ?? doc.webkitFullscreenElement)
+      setIsFullscreen(active)
+      requestAnimationFrame(() => chartInstRef.current?.resize())
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    document.addEventListener('webkitfullscreenchange', onFsChange)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange)
+      document.removeEventListener('webkitfullscreenchange', onFsChange)
+    }
+  }, [open])
+
+  // 弹窗打开时锁定底层页面滚动，避免滚轮缩放时误滚背景
+  useEffect(() => {
+    if (!open) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prevOverflow
+    }
+  }, [open])
+
+  // 全键盘看盘支持：↑/↓ 切换指标，←/→ 逐根步进十字线，F 键切换全屏，Esc 先退出全屏/放大再关闭弹窗
   useEffect(() => {
     if (!open || !symbol) return
     const onKeyDown = (e: KeyboardEvent) => {
@@ -335,12 +422,19 @@ export default function GlobalBenchmarkKlineModal({
         if (e.key === 'Escape') (e.target as HTMLElement).blur()
         return
       }
+      if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        void toggleBrowserFullscreen()
+        return
+      }
       if (e.key === 'Escape') {
         e.preventDefault()
         if (isFullscreen) {
-          setIsFullscreen(false)
+          void toggleBrowserFullscreen()
+        } else if (isMaximized) {
+          setIsMaximized(false)
         } else {
-          onClose()
+          handleCloseModal()
         }
         return
       }
@@ -371,7 +465,16 @@ export default function GlobalBenchmarkKlineModal({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, symbol, isFullscreen, filteredBenchmarks, onSelectSymbol, onClose])
+  }, [
+    open,
+    symbol,
+    isFullscreen,
+    isMaximized,
+    filteredBenchmarks,
+    onSelectSymbol,
+    handleCloseModal,
+    toggleBrowserFullscreen,
+  ])
 
   // ECharts 实例创建、ResizeObserver、悬停十字线与双击重置
   useEffect(() => {
@@ -428,14 +531,14 @@ export default function GlobalBenchmarkKlineModal({
     }
   }, [open])
 
-  // 布局面板展开/收起或全屏切换后触发下一帧 resize
+  // 布局面板展开/收起或全屏/放大切换后触发下一帧 resize
   useEffect(() => {
     if (!open) return
     const id = requestAnimationFrame(() => {
       chartInstRef.current?.resize()
     })
     return () => cancelAnimationFrame(id)
-  }, [open, isFullscreen, showSidebar, showBriefing, showSubPane])
+  }, [open, isFullscreen, isMaximized, showSidebar, showBriefing, showSubPane])
 
   // 构建并渲染双主副图专业 K 线配置（纯语义 Token 读取，无硬编码色值）
   useEffect(() => {
@@ -477,7 +580,7 @@ export default function GlobalBenchmarkKlineModal({
       const grids = showSubPane
         ? [
             { left: 60, right: 64, top: 26, bottom: '28%' },
-            { left: 60, right: 64, top: '75%', bottom: 52 },
+            { left: 60, right: 64, top: '76%', bottom: 52 },
           ]
         : [{ left: 60, right: 64, top: 26, bottom: 52 }]
 
@@ -778,17 +881,19 @@ export default function GlobalBenchmarkKlineModal({
   const titleName = data?.name || activeChip?.name || symbol
   const titleRegion = data?.regionTag || activeChip?.regionTag || '跨市场'
 
-  return (
+  const isExpanded = isFullscreen || isMaximized
+
+  const modalContent = (
     <div
-      className={`mp-kterm-backdrop ${isFullscreen ? 'is-fullscreen' : ''}`}
+      className={`mp-kterm-backdrop ${isExpanded ? 'is-fullscreen' : ''}`}
       onClick={() => {
-        if (!isFullscreen) onClose()
+        if (!isExpanded) handleCloseModal()
       }}
     >
       <div
         ref={shellRef}
         data-kterm={chartTheme}
-        className={`mp-kterm-shell ${isFullscreen ? 'is-fullscreen' : ''}`}
+        className={`mp-kterm-shell ${isExpanded ? 'is-fullscreen' : ''}`}
         onClick={e => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -860,8 +965,14 @@ export default function GlobalBenchmarkKlineModal({
 
         {/* 中间主看盘区 */}
         <div className="mp-kterm-main">
-          {/* 顶部品种标题 + 实时大报价 + 终端控制按钮 */}
-          <header className="mp-kterm-topbar">
+          {/* 顶部品种标题 + 实时大报价 + 终端控制按钮（双击顶栏可快速放大/还原） */}
+          <header
+            className="mp-kterm-topbar"
+            onDoubleClick={e => {
+              if ((e.target as HTMLElement).closest('button')) return
+              setIsMaximized(v => !v)
+            }}
+          >
             <div className="mp-kterm-idblock">
               <div className="mp-kterm-titleline">
                 <h3 className="mp-kterm-title">
@@ -916,18 +1027,23 @@ export default function GlobalBenchmarkKlineModal({
                 >
                   {showBriefing ? '收起简报' : '位置简报'}
                 </button>
+                {!isFullscreen && (
+                  <button
+                    type="button"
+                    className={`mp-kterm-btn ${isMaximized ? 'is-active' : ''}`}
+                    onClick={() => setIsMaximized(v => !v)}
+                    title="铺满整个浏览器窗口（保留顶部标签栏），也可双击标题栏切换"
+                  >
+                    {isMaximized ? '⤡ 还原窗口' : '⤢ 放大窗口'}
+                  </button>
+                )}
                 <button
                   type="button"
-                  className={`mp-kterm-btn ${isFullscreen ? '' : 'is-amber'}`}
-                  onClick={() => {
-                    setIsFullscreen(prev => {
-                      const next = !prev
-                      if (next) setShowBriefing(false)
-                      return next
-                    })
-                  }}
+                  className={`mp-kterm-btn ${isFullscreen ? 'is-active' : 'is-amber'}`}
+                  onClick={() => void toggleBrowserFullscreen()}
+                  title="进入/退出真正全屏看盘（快捷键 F，按 Esc 退出全屏）"
                 >
-                  {isFullscreen ? '退出全屏 (Esc)' : '全屏看盘'}
+                  {isFullscreen ? '⛶ 退出全屏 (Esc)' : '⛶ 全屏看盘'}
                 </button>
                 {isAdmin && (
                   <button
@@ -943,7 +1059,7 @@ export default function GlobalBenchmarkKlineModal({
                 <button
                   type="button"
                   className="mp-kterm-btn mp-kterm-closebtn"
-                  onClick={onClose}
+                  onClick={handleCloseModal}
                   aria-label="关闭 K 线终端"
                 >
                   关闭
@@ -1194,7 +1310,7 @@ export default function GlobalBenchmarkKlineModal({
               {data?.source ? ` · 数据源：${data.source}` : ''}
             </span>
             <span className="mp-kterm-hints">
-              滚轮缩放 · 拖拽平移 · 底部缩略条选区 · ←/→ 逐根 · ↑/↓ 换指标 · 双击恢复全部
+              滚轮缩放 · 拖拽平移 · 底部缩略条选区 · ←/→ 逐根 · ↑/↓ 换指标 · F 真全屏 · 双击画布恢复全部
             </span>
           </footer>
         </div>
@@ -1253,7 +1369,7 @@ export default function GlobalBenchmarkKlineModal({
                       key={etf.code}
                       to={`/code-lookup?code=${etf.code}`}
                       className="mp-kterm-br-etf"
-                      onClick={onClose}
+                      onClick={handleCloseModal}
                     >
                       <div className="mp-kterm-br-etftop">
                         <strong>{etf.name}</strong>
@@ -1272,4 +1388,6 @@ export default function GlobalBenchmarkKlineModal({
       </div>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent
 }

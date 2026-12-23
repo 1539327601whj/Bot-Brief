@@ -1962,11 +1962,11 @@
 .mp-kterm-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1050;
+  z-index: 2000;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px;
+  padding: 16px;
   background: rgba(var(--shadow-rgb), 0.72);
   backdrop-filter: blur(5px);
 }
@@ -1977,9 +1977,8 @@
 
 .mp-kterm-shell {
   display: flex;
-  width: 100%;
-  max-width: 1420px;
-  height: min(88vh, 840px);
+  width: min(94vw, 1840px);
+  height: min(92vh, 1020px);
   border: 1px solid var(--kterm-border-strong);
   border-radius: 14px;
   background: var(--kterm-bg);
@@ -1989,7 +1988,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.mp-kterm-shell.is-fullscreen {
+.mp-kterm-shell.is-fullscreen,
+.mp-kterm-shell:fullscreen {
   max-width: none;
   width: 100vw;
   height: 100vh;
@@ -2526,8 +2526,8 @@
 
 .mp-kterm-sub-overlay {
   position: absolute;
-  left: 66px;
-  top: calc(75% - 14px);
+  left: 68px;
+  top: calc(76% - 17px);
   display: flex;
   align-items: center;
   gap: 10px;
