@@ -507,6 +507,20 @@ export function IconMarketFlow(props: IconProps) {
   )
 }
 
+/** 市场行情 - 专业蜡烛图 K 线终端 */
+export function IconMarketQuotes(props: IconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M6 4v3M6 15v5" />
+      <rect x="4.2" y="7" width="3.6" height="8" rx="0.8" />
+      <path d="M12 3v3M12 13v7" />
+      <rect x="10.2" y="6" width="3.6" height="7" rx="0.8" />
+      <path d="M18 6v3M18 16v4" />
+      <rect x="16.2" y="9" width="3.6" height="7" rx="0.8" />
+    </SvgBase>
+  )
+}
+
 /** 根据简报版次返回统一的精致 SVG 图标 */
 export function EditionSvgIcon({ edition, size = 18 }: { edition?: string; size?: number }) {
   if (edition === 'morning') return <IconSunrise size={size} />

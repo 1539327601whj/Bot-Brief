@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
 import PreMarketBriefingPanel from '../components/PreMarketBriefingPanel'
-import GlobalBenchmarkKlineModal from '../components/GlobalBenchmarkKlineModal'
+import MarketKlineTerminal, { type KlineSidebarItem } from '../components/MarketKlineTerminal'
 import TaskStatusBanner from '../components/TaskStatusBanner'
 import { useAuth } from '../context/AuthContext'
 import {
@@ -469,7 +469,12 @@ export default function MarketWatch() {
   }, [archiveTask?.status, archiveTask?.runId])
 
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL')
-  const [selectedGlobalSymbol, setSelectedGlobalSymbol] = useState<string | null>(null)
+  const [terminalSession, setTerminalSession] = useState<{
+    code: string
+    title: string
+    items: KlineSidebarItem[]
+    showGlobalSync?: boolean
+  } | null>(null)
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('ALL')
   const [spotlightIndex, setSpotlightIndex] = useState(0)
   const [activeBottomTab, setActiveBottomTab] = useState<'LIVE_FEED' | 'DAILY_REPORTS'>('LIVE_FEED')
@@ -905,12 +910,28 @@ export default function MarketWatch() {
             <div className="mp-index-grid">
               {ov.indices.map(idx => {
                 const cls = trendClass(idx.pctChange)
+                const canonicalCode = idx.symbol.toUpperCase()
                 return (
-                  <Link
+                  <button
                     key={idx.symbol}
-                    to={`/code-lookup?code=${idx.symbol.toUpperCase()}`}
+                    type="button"
                     className={`mp-index-card ${cls}`}
-                    title={`点击查看 ${idx.name} 深度估值与长周期位置`}
+                    onClick={() =>
+                      setTerminalSession({
+                        code: canonicalCode,
+                        title: 'A股核心指数',
+                        items: ov.indices.map(item => ({
+                          code: item.symbol.toUpperCase(),
+                          name: item.name,
+                          subtitle: `${item.symbol.toUpperCase()} · 核心指数`,
+                          assetType: 'INDEX',
+                          price: item.price,
+                          pctChange: item.pctChange,
+                          priceScale: 2,
+                        })),
+                      })
+                    }
+                    title={`点击查看 ${idx.name} 专业日/周/月 K 线，并在左侧切换全部 6 大指数`}
                   >
                     <div className="mp-index-name">{idx.name}</div>
                     <div className="mp-index-price">{plainNum(idx.price, 2)}</div>
@@ -921,7 +942,7 @@ export default function MarketWatch() {
                     {idx.amountYi !== null && (
                       <div className="mp-index-amt">成交 {plainNum(idx.amountYi, 0, '亿')}</div>
                     )}
-                  </Link>
+                  </button>
                 )
               })}
             </div>
@@ -939,7 +960,22 @@ export default function MarketWatch() {
                       key={g.symbol}
                       type="button"
                       className="mp-global-chip is-clickable"
-                      onClick={() => setSelectedGlobalSymbol(g.symbol)}
+                      onClick={() =>
+                        setTerminalSession({
+                          code: g.symbol,
+                          title: '全球跨市场',
+                          showGlobalSync: true,
+                          items: (ov.globalBenchmarks ?? []).map(item => ({
+                            code: item.symbol,
+                            name: item.name,
+                            subtitle: `${item.symbol} · ${item.regionTag}`,
+                            assetType: 'GLOBAL',
+                            price: item.price,
+                            pctChange: item.pctChange,
+                            priceScale: item.symbol === 'fx_susdcnh' ? 4 : 2,
+                          })),
+                        })
+                      }
                       title={`点击查看「${g.name}」全历史日 K 线、多周期分位与均线趋势`}
                     >
                       <span className="mp-global-region">{g.regionTag}</span>
@@ -1307,6 +1343,34 @@ export default function MarketWatch() {
                         </div>
 
                         <div className="mp-etf-top-right">
+                          <button
+                            type="button"
+                            className="mp-etf-kline-btn"
+                            onClick={() => {
+                              const costMap = new Map<string, number>()
+                              for (const ch of cloudHoldings) {
+                                if (ch.avgCost != null && ch.avgCost > 0) costMap.set(ch.rawCode, ch.avgCost)
+                              }
+                              setTerminalSession({
+                                code: card.code,
+                                title: '市场观察 ETF',
+                                items: filteredEtfs.map(item => ({
+                                  code: item.code,
+                                  name: item.name,
+                                  subtitle: `${item.code} · ${item.categoryLabel}`,
+                                  assetType: 'ETF',
+                                  price: item.price,
+                                  pctChange: item.pctChange,
+                                  priceScale: 3,
+                                  costPrice: costMap.get(item.code) ?? null,
+                                  badge: costMap.has(item.code) ? '持' : undefined,
+                                })),
+                              })
+                            }}
+                            title={`打开 ${card.name} 专业 K 线终端，并在左侧切换当前列表全部 ETF`}
+                          >
+                            看K线
+                          </button>
                           <div className={`mp-signal-badge ${sig.cls}`}>
                             <span>{sig.icon}</span>
                             <span>{card.signalLabel}</span>
@@ -1680,14 +1744,28 @@ export default function MarketWatch() {
         </div>
       )}
 
-      {/* 全球与跨市场风向全历史日 K 弹窗 */}
-      <GlobalBenchmarkKlineModal
-        open={selectedGlobalSymbol !== null}
-        symbol={selectedGlobalSymbol}
-        benchmarks={ov?.globalBenchmarks ?? []}
+      {/* 统一专业 K 线终端弹窗：支持 A 股 6 大指数、12 项全球风向与 ETF 列表同组联切（ADR-039 / ADR-040） */}
+      <MarketKlineTerminal
+        mode="modal"
+        open={terminalSession !== null}
+        activeCode={terminalSession?.code ?? null}
+        items={terminalSession?.items ?? []}
+        sidebarTitle={terminalSession?.title ?? '行情列表'}
+        sidebarPlaceholder="过滤当前列表或输 6 位股票/ETF代码"
+        enableRemoteSearch={true}
+        showGlobalSync={Boolean(terminalSession?.showGlobalSync)}
         isAdmin={isAdmin}
-        onSelectSymbol={setSelectedGlobalSymbol}
-        onClose={() => setSelectedGlobalSymbol(null)}
+        onSelectCode={(code, extraItem) => {
+          setTerminalSession(prev => {
+            if (!prev) return prev
+            let nextItems = prev.items
+            if (extraItem && !prev.items.some(i => i.code.toUpperCase() === code.toUpperCase())) {
+              nextItems = [extraItem, ...prev.items]
+            }
+            return { ...prev, code, items: nextItems }
+          })
+        }}
+        onClose={() => setTerminalSession(null)}
       />
     </div>
   )

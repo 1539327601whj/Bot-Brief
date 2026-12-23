@@ -27,6 +27,7 @@ import {
   IconLock,
   IconMarketFlow,
   IconMarketPulse,
+  IconMarketQuotes,
   IconMenu,
   IconMoon,
   IconNewsRadar,
@@ -58,6 +59,7 @@ const PushChannels = lazy(() => import('./pages/PushChannels'))
 const Notifications = lazy(() => import('./pages/Notifications'))
 const MarketWatch = lazy(() => import('./pages/MarketWatch'))
 const MarketFlowPage = lazy(() => import('./pages/marketFlow/MarketFlowPage'))
+const MarketQuotesPage = lazy(() => import('./pages/marketQuotes/MarketQuotesPage'))
 const StockPick = lazy(() => import('./pages/StockPick'))
 const CodeLookupLegacy = lazy(() => import('./pages/CodeLookup'))
 const CodeLookupV2Page = lazy(() => import('./pages/codeLookup/CodeLookupPage'))
@@ -97,6 +99,7 @@ function resolveRouteMeta(pathname: string): RouteMeta {
   if (pathname.startsWith('/chat')) return { group: '总览与助手', title: 'AI 对话', subtitle: '基于科技日报与市场观察的知识问答' }
   if (pathname.startsWith('/market-watch')) return { group: '投研与行情', title: '市场观察', subtitle: '大盘实时脉搏与主流 ETF 消息面研判' }
   if (pathname.startsWith('/market-flow')) return { group: '投研与行情', title: '成交与资金', subtitle: '全市场每日成交量温度计、ETF 份额净申赎、行业拥挤度与两融南向账本' }
+  if (pathname.startsWith('/market-quotes')) return { group: '投研与行情', title: '市场行情', subtitle: '全市场 ETF、A 股个股、核心指数与全球跨市场专业 K 线看盘' }
   if (pathname.startsWith('/stock-pick')) return { group: '投研与行情', title: 'ETF 精选', subtitle: '指数估值、基金对比和组合研究' }
   if (pathname.startsWith('/code-lookup')) return { group: '投研与行情', title: '代码查询', subtitle: '规则决策、六维评分与参考区间诊断' }
   if (pathname.startsWith('/strategy-lab')) return { group: '投研与行情', title: '策略回测', subtitle: 'Python 策略沙箱回测、净值回撤对比与买卖点复盘' }
@@ -206,6 +209,7 @@ function Sidebar({
         items: [
           { path: '/market-watch', icon: <IconMarketPulse size={18} />, label: '市场观察' },
           { path: '/market-flow', icon: <IconMarketFlow size={18} />, label: '成交与资金' },
+          { path: '/market-quotes', icon: <IconMarketQuotes size={18} />, label: '市场行情' },
           { path: '/stock-pick', icon: <IconStockPick size={18} />, label: 'ETF 精选' },
           { path: '/code-lookup', icon: <IconCodeLookup size={18} />, label: '代码查询' },
           { path: '/portfolio', icon: <IconPortfolio size={18} />, label: '我的持仓' },
@@ -218,6 +222,7 @@ function Sidebar({
         key: 'invest',
         title: '投研与行情',
         items: [
+          { path: '/market-quotes', icon: <IconMarketQuotes size={18} />, label: '市场行情' },
           { path: '/portfolio', icon: <IconPortfolio size={18} />, label: '我的持仓' },
           { path: '/news-radar', icon: <IconNewsRadar size={18} />, label: '实时资讯' },
         ],
@@ -607,6 +612,7 @@ export default function App() {
                         <Route path="/reports" element={<History />} />
                         <Route path="/market-watch" element={<MarketWatch />} />
                         <Route path="/market-flow" element={<MarketFlowPage />} />
+                        <Route path="/market-quotes" element={<MarketQuotesPage />} />
                         <Route path="/stock-pick" element={<StockPick />} />
                         <Route
                           path="/code-lookup"

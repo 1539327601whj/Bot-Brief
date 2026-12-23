@@ -42,7 +42,7 @@ class SecurityConfigTest {
                 "/api/health", "/api/push/wechat", "/api/reports/dispatch-due",
                 "/api/reports/record-delivery", "/api/market-pulse", "/api/market-pulse/ingest-daily",
                 "/api/strategy-backtest/bootstrap", "/api/portfolio/overview", "/api/news-radar/feed",
-                "/api/market-flow/dashboard"
+                "/api/market-flow/dashboard", "/api/market-quotes/board"
         })
         String ok() {
             return "ok";
@@ -81,6 +81,8 @@ class SecurityConfigTest {
         mockMvc.perform(get("/api/news-radar/feed"))
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(get("/api/market-flow/dashboard"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/market-quotes/board"))
                 .andExpect(status().isUnauthorized());
 
         mockMvc.perform(get("/api/reports"))

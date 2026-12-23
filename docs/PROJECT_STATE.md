@@ -4,10 +4,16 @@
 
 ## 当前阶段
 
-2026-12-23 · 完成「全球与跨市场风向 12 项全历史日 K 持久化与交互式位置趋势诊断（ADR-039）」全栈落地，并在本地 MySQL 8.0 实测完成全部 12 项全量回补（共 51,480 根日 K，覆盖 6.5–41 年完整周期）。
-- 新增表 `global_benchmark_daily`（`V28__global_benchmark_kline.sql` + `init.sql` + 启动自愈 `GlobalBenchmarkSchemaRepairRunner`），零改动既有 14 张 `md_*` 数仓表；上线启动后自动异步完成全历史回补并在交易日 `08:30` / `15:40` 自动增量同步。
+2026-12-23 · 完成「市场行情（`/market-quotes`）与全站统一专业 K 线看盘终端（ADR-040）」全栈落地：支持 A 股个股、场内 ETF、大盘核心指数与 12 项全球风向全历史日/周/月 K 线看盘、代码/名称/拼音实时查找，以及「我的持仓」和「市场观察」同组联切看 K 线（含持仓成本参考线、浏览器原生真全屏与窗口放大）。
+- 零新增表结构（完全复用既有 `global_benchmark_daily`、`md_price_daily`、`md_instrument`、`etf_price_history` 及腾讯前复权翻页日线，零东财外呼、零破坏 `md_price_daily` 单源锁）。
 
 ## 已完成
+
+- 2026-12-23：完成「市场行情独立页面（`/market-quotes`）与全站统一专业 K 线终端（ADR-040）」：
+  - **后端通用全市场行情与 K 线服务**：新增 `MarketQuotesDTO`、`MarketQuotesService` 与 `MarketQuotesController`（在 `SecurityConfig` 开放 `/api/market-quotes/**` 给全部已登录用户），提供 `/board`（9 大核心指数 / 40+ 主流 ETF / 16 只龙头个股 / 12 项全球跨市场 30s 缓存实时看板）、`/search`（融合全球 12 项 + 核心指数 + 指数池 + 本地 5,000+ `md_instrument` + 腾讯 smartbox 拼音联想 + 6 位代码直达）与 `/kline`（四合一全历史日 K 接口：全球指标直通 `GlobalBenchmarkKlineService`，个股/ETF/指数优先本地数仓、不足时温和走腾讯前复权翻页拉取并叠合实时报价，复用 `GlobalBenchmarkKlineRules.buildInstrumentView` 输出 1Y/3Y/5Y/全历史分位与均线结构）。
+  - **全站统一 `MarketKlineTerminal` 交易终端组件**：抽离 `MarketKlineTerminal.tsx` + `MarketKlineTerminal.css` 支持 `modal`（Portal 挂载 + `⤢ 放大窗口` + 浏览器原生 `requestFullscreen()` 真全屏 + `F`/`Esc` 快捷键）与 `embedded`（页面直嵌）双模式；支持左侧实时过滤 + 全市场代码远程查找、日/周/月 K 聚合、`MA5/10/20/40/60` 与成交量/振幅副图、持仓成本虚线开关（`☑ 成本线`）、实时十字线 HUD 及键盘 `↑/↓` 换标的与 `←/→` 逐根步进。
+  - **三大入口全面贯通**：侧边栏于「成交与资金」与「ETF 精选」之间新增 `/market-quotes`（「市场行情」，含多分组标签、顶部代码/名称查 K 线栏及「行情列表 / K 线看盘」双视图，同步接入 `CommandPalette`）；`/portfolio`（「我的持仓」）每行新增「看K线」入口（且点击现价格即可打开），左侧自动列出全部实盘持仓并绘制持仓成本线；`/market-watch`（「市场观察」）的 6 大 A 股指数卡片、12 项全球风向与 ETF 卡片统一接入同组联切看 K 线。
+  - **验证**：新增 `MarketQuotesServiceTest` 并扩展 `SecurityConfigTest`，后端单测全绿；前端 `npm run test`、`npm run build`、`check-chunk-cycles`、CSS 硬编码色值扫描与合规禁止词扫描全绿。
 
 - 2026-12-23：完成「全球与跨市场风向 12 项全历史日 K 持久化与交互式位置趋势弹窗（ADR-039）」：
   - **V28 持久化表与启动自愈**：新增 `backend/sql/V28__global_benchmark_kline.sql`（同步 `init.sql`）与 `GlobalBenchmarkSchemaRepair` / `GlobalBenchmarkSchemaRepairRunner`（`@Order(-4)`），幂等补建 `global_benchmark_daily`（主键 `(symbol, trade_date)`，支持 6 位小数精度兼容离岸人民币汇率）；`GlobalBenchmarkKlineRepository` 采用 500 行分块多行批量 `INSERT ... ON DUPLICATE KEY UPDATE`，5 万余根全历史日 K 写入仅需秒级。

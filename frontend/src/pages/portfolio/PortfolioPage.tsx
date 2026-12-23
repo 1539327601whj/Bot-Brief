@@ -26,6 +26,7 @@ import PortfolioBriefingSection from './PortfolioBriefingSection'
 import PortfolioAnalyticsSection from './PortfolioAnalyticsSection'
 import TonghuashunImportModal from './TonghuashunImportModal'
 import AddPositionCalcModal from './AddPositionCalcModal'
+import MarketKlineTerminal, { type KlineSidebarItem } from '../../components/MarketKlineTerminal'
 import TaskStatusBanner from '../../components/TaskStatusBanner'
 import {
   runBackgroundTask,
@@ -248,6 +249,25 @@ export default function PortfolioPage() {
     () => (aiDiagTask?.status === 'success' ? (aiDiagTask.data ?? null) : null),
   )
   const [showCorrMatrix, setShowCorrMatrix] = useState(false)
+  const [klineCode, setKlineCode] = useState<string | null>(null)
+  const [extraKlineItems, setExtraKlineItems] = useState<KlineSidebarItem[]>([])
+
+  const holdingKlineItems = useMemo<KlineSidebarItem[]>(() => {
+    const base: KlineSidebarItem[] = (overview?.holdings ?? []).map(h => ({
+      code: h.rawCode,
+      name: h.name,
+      subtitle: `${h.rawCode} · 浮盈 ${signedPct(h.pnlPct)}`,
+      assetType: h.assetType === 'ETF' ? 'ETF' : 'STOCK',
+      price: h.livePrice,
+      pctChange: h.pctChange,
+      priceScale: h.assetType === 'ETF' ? 3 : 2,
+      costPrice: h.avgCost,
+      badge: '持',
+    }))
+    if (extraKlineItems.length === 0) return base
+    const exists = new Set(base.map(i => i.code.toUpperCase()))
+    return [...extraKlineItems.filter(e => !exists.has(e.code.toUpperCase())), ...base]
+  }, [overview?.holdings, extraKlineItems])
 
   const backfilling = backfillTask?.status === 'running'
   const reclassifying = reclassifyTask?.status === 'running'
@@ -897,7 +917,7 @@ export default function PortfolioPage() {
         <div className="pf-card-head">
           <div>
             <h3 className="pf-card-title">实盘持仓明细与逐只体检</h3>
-            <span className="pf-card-sub">支持 A 股个股与 ETF 混排；点击标的名称直达「代码查询」查看完整六维评分与深度研报</span>
+            <span className="pf-card-sub">支持 A 股个股与 ETF 混排；点击「看K线」弹窗可一键在左侧切换全部持仓，点击标的名称直达「代码查询」深度研报</span>
           </div>
           {!overview.readOnly && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -962,7 +982,7 @@ export default function PortfolioPage() {
                   <th className="pf-num">今日涨跌</th>
                   <th className="pf-num">累计浮盈</th>
                   <th>本地估值与风控诊断</th>
-                  {!overview.readOnly && <th className="pf-num">操作</th>}
+                  <th className="pf-num">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -987,7 +1007,12 @@ export default function PortfolioPage() {
                         可用 {h.availableShares != null ? h.availableShares.toLocaleString('zh-CN') : '--'}
                       </div>
                     </td>
-                    <td className="pf-num">
+                    <td
+                      className="pf-num"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setKlineCode(h.rawCode)}
+                      title={`点击查看 ${h.name}（${h.rawCode}）专业 K 线与持仓成本线`}
+                    >
                       <div>{priceText(h.livePrice)}</div>
                       <div className="pf-kpi-sub">成本 {priceText(h.avgCost)}</div>
                       {h.assetType === 'ETF' && h.premiumRatePct != null && (
@@ -1056,30 +1081,40 @@ export default function PortfolioPage() {
                         </div>
                       )}
                     </td>
-                    {!overview.readOnly && (
-                      <td className="pf-num">
-                        <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                          <button
-                            type="button"
-                            className="pf-btn pf-btn-sm"
-                            onClick={() => setCalcHolding(h)}
-                            title="测算补仓后的新成本价、仓位占比与回本所需涨幅"
-                          >
-                            补仓测算
-                          </button>
-                          <button type="button" className="pf-btn pf-btn-sm" onClick={() => openAddModal(h)}>
-                            编辑
-                          </button>
-                          <button
-                            type="button"
-                            className="pf-btn pf-btn-sm pf-btn-danger"
-                            onClick={() => handleDeleteHolding(h)}
-                          >
-                            移除
-                          </button>
-                        </div>
-                      </td>
-                    )}
+                    <td className="pf-num">
+                      <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        <button
+                          type="button"
+                          className="pf-btn pf-btn-sm pf-btn-accent"
+                          onClick={() => setKlineCode(h.rawCode)}
+                          title={`打开 ${h.name} 专业 K 线终端，并在左侧列出全部持仓以便一键切换`}
+                        >
+                          看K线
+                        </button>
+                        {!overview.readOnly && (
+                          <>
+                            <button
+                              type="button"
+                              className="pf-btn pf-btn-sm"
+                              onClick={() => setCalcHolding(h)}
+                              title="测算补仓后的新成本价、仓位占比与回本所需涨幅"
+                            >
+                              补仓测算
+                            </button>
+                            <button type="button" className="pf-btn pf-btn-sm" onClick={() => openAddModal(h)}>
+                              编辑
+                            </button>
+                            <button
+                              type="button"
+                              className="pf-btn pf-btn-sm pf-btn-danger"
+                              onClick={() => handleDeleteHolding(h)}
+                            >
+                              移除
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -1691,6 +1726,36 @@ export default function PortfolioPage() {
         cashBalance={overview.cashBalance}
         maxSingleWeightPct={overview.account.maxSingleWeightPct}
         onClose={() => setCalcHolding(null)}
+      />
+
+      {/* 持仓专业 K 线看盘弹窗：左侧自动展示全部实盘持仓，支持点击/↑↓ 联切与成本参考线（ADR-040） */}
+      <MarketKlineTerminal
+        mode="modal"
+        open={klineCode !== null}
+        activeCode={klineCode}
+        items={holdingKlineItems}
+        sidebarTitle="我的实盘持仓"
+        sidebarPlaceholder="过滤持仓或输 6 位股票/ETF代码"
+        enableRemoteSearch={true}
+        isAdmin={user?.role === 'ADMIN'}
+        onSelectCode={(code, extraItem) => {
+          setKlineCode(code)
+          if (extraItem) {
+            const exists = (overview?.holdings ?? []).some(
+              h => h.rawCode.toUpperCase() === code.toUpperCase(),
+            )
+            if (!exists) {
+              setExtraKlineItems(prev => {
+                const rest = prev.filter(p => p.code.toUpperCase() !== code.toUpperCase())
+                return [extraItem, ...rest].slice(0, 8)
+              })
+            }
+          }
+        }}
+        onClose={() => {
+          setKlineCode(null)
+          setExtraKlineItems([])
+        }}
       />
     </div>
   )

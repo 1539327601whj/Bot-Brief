@@ -94,7 +94,7 @@ public final class GlobalBenchmarkKlineRules {
     }
 
     /**
-     * 基于全历史升序日 K 与可选实时快照点位，计算全序列均线、多周期分位与客观位置趋势诊断。
+     * 基于全历史升序日 K 与可选实时快照点位，计算全序列均线、多周期分位与客观位置趋势诊断（全球跨市场 12 项专用入口）。
      */
     public static GlobalBenchmarkKlineView buildView(
             GlobalSpec spec,
@@ -102,8 +102,41 @@ public final class GlobalBenchmarkKlineRules {
             List<DailyBarRow> storedAsc,
             GlobalBenchmarkCard liveCard,
             boolean syncedOnDemand) {
+        return buildInstrumentView(
+                spec.symbol(),
+                spec.name(),
+                spec.regionTag(),
+                rangeInput,
+                priceScaleOf(spec.symbol()),
+                storedAsc,
+                liveCard,
+                syncedOnDemand,
+                isInverseChinaRisk(spec.symbol()),
+                directionNoteOf(spec.symbol()),
+                relatedEtfsOf(spec.symbol()));
+    }
+
+    /**
+     * 通用全市场标的（A 股个股 / ETF / 指数 / 全球风向）全历史日 K 与多周期位置趋势诊断构建入口。
+     */
+    public static GlobalBenchmarkKlineView buildInstrumentView(
+            String symbol,
+            String name,
+            String regionTag,
+            String rangeInput,
+            int priceScale,
+            List<DailyBarRow> storedAsc,
+            GlobalBenchmarkCard liveCard,
+            boolean syncedOnDemand,
+            boolean inverseChinaRisk,
+            String customDirectionNote,
+            List<RelatedEtfLink> relatedEtfs) {
         String range = normalizeRange(rangeInput);
-        int scale = priceScaleOf(spec.symbol());
+        int scale = Math.max(2, Math.min(4, priceScale));
+        String dirNote = (customDirectionNote != null && !customDirectionNote.isBlank())
+                ? customDirectionNote
+                : "价格位置基于多周期历史前复权收盘分位与 MA20/MA60 均线结构综合刻画，适合辅助判断相对位置与趋势节奏。";
+        List<RelatedEtfLink> safeRelated = relatedEtfs == null ? List.of() : relatedEtfs;
 
         List<DailyBarRow> working = new ArrayList<>(storedAsc == null ? List.of() : storedAsc);
         String source = working.isEmpty() ? "" : working.get(working.size() - 1).source();
@@ -129,7 +162,7 @@ public final class GlobalBenchmarkKlineRules {
                         pct = lp.subtract(prevC).multiply(HUNDRED).divide(prevC, 2, RoundingMode.HALF_UP);
                     }
                     working.add(new DailyBarRow(
-                            spec.symbol(), liveDate, prevC, prevC.max(lp), prevC.min(lp), lp,
+                            symbol, liveDate, prevC, prevC.max(lp), prevC.min(lp), lp,
                             null, pct, source, last.fetchedAt()));
                 }
             }
@@ -139,15 +172,15 @@ public final class GlobalBenchmarkKlineRules {
             PositionTrendDiagnosis emptyDiag = new PositionTrendDiagnosis(
                     "UNKNOWN", "暂无历史日K", "UNKNOWN", "趋势待定",
                     null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                    isInverseChinaRisk(spec.symbol()), directionNoteOf(spec.symbol()),
-                    "暂未入库该指标的历史日 K，管理员可点击「同步全部 12 项全历史日K」一键回补全量历史。");
+                    inverseChinaRisk, dirNote,
+                    "暂未获取到该标的的历史日 K，请稍后重试或检查代码是否正确。");
             return new GlobalBenchmarkKlineView(
-                    spec.symbol(), spec.name(), spec.regionTag(), range, scale,
+                    symbol, name, regionTag, range, scale,
                     liveCard == null ? null : liveCard.price(),
                     liveCard == null ? null : liveCard.pctChange(),
                     null, null,
                     liveCard == null ? null : liveCard.quoteTime(),
-                    0, source, syncedOnDemand, emptyDiag, relatedEtfsOf(spec.symbol()),
+                    0, source, syncedOnDemand, emptyDiag, safeRelated,
                     List.of(), GlobalBenchmarkKlineDTO.DISCLAIMER);
         }
 
@@ -186,12 +219,13 @@ public final class GlobalBenchmarkKlineRules {
         BigDecimal latestClose = latest.closePrice().setScale(scale, RoundingMode.HALF_UP);
         BigDecimal latestPct = latest.pctChange() == null ? null : latest.pctChange().setScale(2, RoundingMode.HALF_UP);
 
-        PositionTrendDiagnosis diag = diagnose(spec, working, ma5[n - 1], ma20[n - 1], ma60[n - 1], scale);
+        PositionTrendDiagnosis diag = diagnose(
+                name, working, ma5[n - 1], ma20[n - 1], ma60[n - 1], scale, inverseChinaRisk, dirNote);
 
         return new GlobalBenchmarkKlineView(
-                spec.symbol(),
-                spec.name(),
-                spec.regionTag(),
+                symbol,
+                name,
+                regionTag,
                 range,
                 scale,
                 latestClose,
@@ -203,18 +237,20 @@ public final class GlobalBenchmarkKlineRules {
                 source,
                 syncedOnDemand,
                 diag,
-                relatedEtfsOf(spec.symbol()),
+                safeRelated,
                 views,
                 GlobalBenchmarkKlineDTO.DISCLAIMER);
     }
 
     private static PositionTrendDiagnosis diagnose(
-            GlobalSpec spec,
+            String displayName,
             List<DailyBarRow> asc,
             BigDecimal ma5,
             BigDecimal ma20,
             BigDecimal ma60,
-            int scale) {
+            int scale,
+            boolean inverse,
+            String dirNote) {
         int n = asc.size();
         BigDecimal latest = asc.get(n - 1).closePrice();
 
@@ -280,9 +316,7 @@ public final class GlobalBenchmarkKlineRules {
             trendLabel = "区间震荡";
         }
 
-        boolean inverse = isInverseChinaRisk(spec.symbol());
-        String dirNote = directionNoteOf(spec.symbol());
-        String summary = buildSummary(spec, posLabel, trendLabel, pct1Y, pct3Y, pctAll, ddFromHigh, chg20, inverse);
+        String summary = buildSummary(displayName, posLabel, trendLabel, pct1Y, pct3Y, pctAll, ddFromHigh, chg20, inverse);
 
         return new PositionTrendDiagnosis(
                 posKey,
@@ -309,7 +343,7 @@ public final class GlobalBenchmarkKlineRules {
     }
 
     private static String buildSummary(
-            GlobalSpec spec,
+            String displayName,
             String posLabel,
             String trendLabel,
             BigDecimal pct1Y,
@@ -319,7 +353,7 @@ public final class GlobalBenchmarkKlineRules {
             BigDecimal chg20,
             boolean inverse) {
         StringBuilder sb = new StringBuilder();
-        sb.append(spec.name()).append("当前处于「").append(posLabel).append(" · ").append(trendLabel).append("」");
+        sb.append(displayName).append("当前处于「").append(posLabel).append(" · ").append(trendLabel).append("」");
         if (pct1Y != null) {
             sb.append("，近 1 年价格分位 ").append(pct1Y).append("%");
             if (pct3Y != null) {

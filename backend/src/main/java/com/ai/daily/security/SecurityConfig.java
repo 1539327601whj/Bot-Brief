@@ -75,6 +75,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/code-lookup", "/api/code-lookup/**").authenticated()
                         // 「市场观察 · 大盘与 ETF 消息面看板」：管理员与公开 Demo 可见，细粒度写操作在 Controller 内判定。
                         .requestMatchers("/api/market-pulse", "/api/market-pulse/**").authenticated()
+                        // 「市场行情与全站通用 K 线看盘」：已登录用户均可访问（含我的持仓与行情终端）。
+                        .requestMatchers("/api/market-quotes", "/api/market-quotes/**").authenticated()
                         // 「交易日盘前 ETF 作战简报」：管理员与公开 Demo 可读归档与复盘账本，实时重算/竞价核验/推送在 Controller 内限定仅管理员。
                         .requestMatchers("/api/pre-market", "/api/pre-market/**").authenticated()
                         // 「成交与资金流账本」：管理员与公开 Demo 可读历史账本，手动同步与回补在 Controller 内限定仅管理员。
