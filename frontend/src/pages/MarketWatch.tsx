@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
 import PreMarketBriefingPanel from '../components/PreMarketBriefingPanel'
+import GlobalBenchmarkKlineModal from '../components/GlobalBenchmarkKlineModal'
 import TaskStatusBanner from '../components/TaskStatusBanner'
 import { useAuth } from '../context/AuthContext'
 import {
@@ -468,6 +469,7 @@ export default function MarketWatch() {
   }, [archiveTask?.status, archiveTask?.runId])
 
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL')
+  const [selectedGlobalSymbol, setSelectedGlobalSymbol] = useState<string | null>(null)
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('ALL')
   const [spotlightIndex, setSpotlightIndex] = useState(0)
   const [activeBottomTab, setActiveBottomTab] = useState<'LIVE_FEED' | 'DAILY_REPORTS'>('LIVE_FEED')
@@ -927,10 +929,19 @@ export default function MarketWatch() {
             {/* 全球隔夜与跨市场风向条 */}
             {ov.globalBenchmarks && ov.globalBenchmarks.length > 0 && (
               <div className="mp-global-strip" aria-label="全球隔夜与跨市场风向">
-                <span className="mp-global-label">🌍 全球与跨市场风向</span>
+                <div className="mp-global-head">
+                  <span className="mp-global-label">🌍 全球与跨市场风向</span>
+                  <span className="mp-global-tip">点击任意指标查看全历史日 K、分位与趋势</span>
+                </div>
                 <div className="mp-global-items">
                   {ov.globalBenchmarks.map(g => (
-                    <div key={g.symbol} className="mp-global-chip">
+                    <button
+                      key={g.symbol}
+                      type="button"
+                      className="mp-global-chip is-clickable"
+                      onClick={() => setSelectedGlobalSymbol(g.symbol)}
+                      title={`点击查看「${g.name}」全历史日 K 线、多周期分位与均线趋势`}
+                    >
                       <span className="mp-global-region">{g.regionTag}</span>
                       <span className="mp-global-name">{g.name}</span>
                       <span className="mp-global-price">
@@ -939,7 +950,7 @@ export default function MarketWatch() {
                       <span className={`mp-global-pct ${trendClass(g.pctChange)}`}>
                         {signedNum(g.pctChange, 2, '%')}
                       </span>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </div>
@@ -1668,6 +1679,16 @@ export default function MarketWatch() {
           </div>
         </div>
       )}
+
+      {/* 全球与跨市场风向全历史日 K 弹窗 */}
+      <GlobalBenchmarkKlineModal
+        open={selectedGlobalSymbol !== null}
+        symbol={selectedGlobalSymbol}
+        benchmarks={ov?.globalBenchmarks ?? []}
+        isAdmin={isAdmin}
+        onSelectSymbol={setSelectedGlobalSymbol}
+        onClose={() => setSelectedGlobalSymbol(null)}
+      />
     </div>
   )
 }

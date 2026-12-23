@@ -220,3 +220,97 @@ export async function searchEtfCandidates(query: string) {
   }
   return []
 }
+
+// =====================================================================
+// ADR-039: 全球与跨市场风向全历史日 K、位置分位与趋势诊断
+// =====================================================================
+
+export type GlobalKlineRange = '3m' | '1y' | '3y' | '5y' | 'all'
+
+export interface GlobalDailyBar {
+  tradeDate: string
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number | null
+  pctChange: number | null
+  ma5: number | null
+  ma20: number | null
+  ma60: number | null
+}
+
+export interface GlobalRelatedEtfLink {
+  code: string
+  name: string
+  relationNote: string
+}
+
+export interface GlobalPositionTrendDiagnosis {
+  positionKey: 'LOW' | 'NEUTRAL' | 'HIGH' | 'UNKNOWN'
+  positionLabel: string
+  trendKey: 'UP' | 'SIDEWAYS' | 'DOWN' | 'UNKNOWN'
+  trendLabel: string
+  percentile1Y: number | null
+  percentile3Y: number | null
+  percentile5Y: number | null
+  percentileAll: number | null
+  high1Y: number | null
+  low1Y: number | null
+  drawdownFrom1YHighPct: number | null
+  reboundFrom1YLowPct: number | null
+  change5dPct: number | null
+  change20dPct: number | null
+  change60dPct: number | null
+  ma5: number | null
+  ma20: number | null
+  ma60: number | null
+  inverseChinaRisk: boolean
+  directionNote: string
+  summary: string
+}
+
+export interface GlobalBenchmarkKlineView {
+  symbol: string
+  name: string
+  regionTag: string
+  range: GlobalKlineRange
+  priceScale: number
+  latestPrice: number | null
+  latestPctChange: number | null
+  firstTradeDate: string | null
+  latestDate: string | null
+  liveQuoteTime: string | null
+  totalStoredBars: number
+  source: string
+  syncedOnDemand: boolean
+  diagnosis: GlobalPositionTrendDiagnosis
+  relatedEtfs: GlobalRelatedEtfLink[]
+  bars: GlobalDailyBar[]
+  disclaimer: string
+}
+
+export interface GlobalBenchmarkSyncSummary {
+  totalSymbols: number
+  syncedSymbols: number
+  failedSymbols: number
+  totalUpsertedBars: number
+  details: string[]
+}
+
+export async function fetchGlobalBenchmarkKline(symbol: string, range: GlobalKlineRange = '1y') {
+  const res = await api.get<{ code: number; message?: string; data?: GlobalBenchmarkKlineView }>(
+    `/market-pulse/global/${encodeURIComponent(symbol)}/kline`,
+    { params: { range }, timeout: 25_000 },
+  )
+  return res.data
+}
+
+export async function syncAllGlobalBenchmarks(full = true) {
+  const res = await api.post<{ code: number; message?: string; data?: GlobalBenchmarkSyncSummary }>(
+    '/market-pulse/global/sync',
+    null,
+    { params: { full }, timeout: 120_000 },
+  )
+  return res.data
+}

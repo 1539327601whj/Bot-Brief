@@ -4,10 +4,16 @@
 
 ## 当前阶段
 
-2026-12-23 · 扩展「全球与跨市场风向」至 12 项核心风向锚（新增中国金龙 `usHXC`、布伦特原油 `hf_OIL`、费城半导体 `gb_sox`、美元指数 `DINIW`、日经225 `znb_NKY`）并同步接通盘前 ETF 作战简报与个人持仓三时段研判联动；同日完成同花顺手机截图同名 ETF 现价消歧与多图去重合并全链路修复。
-- 零 DDL 变更；新增 5 项免费实时源均已通过实测探针与解析单测验证，推送后仅需发布后端即可在 `/market-watch` 与盘前简报自动展示。
+2026-12-23 · 完成「全球与跨市场风向 12 项全历史日 K 持久化与交互式位置趋势诊断（ADR-039）」全栈落地，并在本地 MySQL 8.0 实测完成全部 12 项全量回补（共 51,480 根日 K，覆盖 6.5–41 年完整周期）。
+- 新增表 `global_benchmark_daily`（`V28__global_benchmark_kline.sql` + `init.sql` + 启动自愈 `GlobalBenchmarkSchemaRepairRunner`），零改动既有 14 张 `md_*` 数仓表；上线启动后自动异步完成全历史回补并在交易日 `08:30` / `15:40` 自动增量同步。
 
 ## 已完成
+
+- 2026-12-23：完成「全球与跨市场风向 12 项全历史日 K 持久化与交互式位置趋势弹窗（ADR-039）」：
+  - **V28 持久化表与启动自愈**：新增 `backend/sql/V28__global_benchmark_kline.sql`（同步 `init.sql`）与 `GlobalBenchmarkSchemaRepair` / `GlobalBenchmarkSchemaRepairRunner`（`@Order(-4)`），幂等补建 `global_benchmark_daily`（主键 `(symbol, trade_date)`，支持 6 位小数精度兼容离岸人民币汇率）；`GlobalBenchmarkKlineRepository` 采用 500 行分块多行批量 `INSERT ... ON DUPLICATE KEY UPDATE`，5 万余根全历史日 K 写入仅需秒级。
+  - **零付费全历史抓取与防误封隔离**：新增 `GlobalBenchmarkKlineClient`（显式关闭系统代理 `ProxySelector.of(null)`，不消耗东财共享配额），覆盖新浪美股（纳指 5,780 根 / 标普 5,783 根 / 费城半导体 3,252 根 / 中国金龙 1,881 根）、腾讯港股多页翻页（恒指 1989 至今 9,402 根 / 恒生科技发布日至今 1,580 根）、新浪国际期货（富时 A50 2,593 根 / 布伦特原油 2,587 根 / 纽约黄金 2,589 根 / 日经期指 2,235 根，带 OHLC 包络清洗）及新浪外汇（美元指数 1985 至今 10,636 根 / 离岸人民币 3,162 根）；`GlobalBenchmarkKlineService` 支持本地库优先读 + 实时快照当日预览柱叠合、首次启动表空异步回补、工作日 `08:30` / `15:40` 增量调度及管理员单标的按需追平（15 分钟冷却防重），并在 `MarketPulseController` 开放 `GET /api/market-pulse/global/{symbol}/kline?range=3m|1y|3y|5y|all` 与管理员专属 `POST /api/market-pulse/global/sync`。
+  - **全序列均线/多周期分位规则与交互式前端弹窗**：新增纯函数 `GlobalBenchmarkKlineRules`（在全历史序列上先计算 `MA5 / MA20 / MA60` 再截窗，输出 `1Y / 3Y / 5Y / 全历史` 四维价格分位、近 1 年高点回撤/低点反弹、5/20/60 日累计涨跌、均线趋势、关联 ETF 导航及美元/离岸人民币反向风险提示）；前端新增 `GlobalBenchmarkKlineModal.tsx` 并改造 `MarketWatch.tsx` / `MarketWatch.css`（100% 复用 `index.css` 语义 Token、0 硬编码色值），点击风向条任意指标即弹出交互式 ECharts 日 K 蜡烛图与 12 项快捷切换条。
+  - **验证**：新增 `GlobalBenchmarkSchemaRepairTest` 与 `GlobalBenchmarkKlineTest` 并扩展 `MarketPulseServiceAndControllerTest`，30/30 后端单测通过；本地 Docker MySQL 8.0 实测自愈建表 + 12/12 全历史 51,480 根 12 秒落库与读回诊断全绿；前端 `npm run test`、`npm run build`、CSS 硬编码色值扫描与投研合规禁止词扫描均 0 命中。
 
 - 2026-12-23：扩展「全球与跨市场风向」栏与跨市场决策联动（新增 5 项免费实时指标）：
   - **行情接入与解析**：`MarketPulseRuleEngine.GLOBAL_BENCHMARKS` 扩充至 12 项（美股隔夜纳指/标普、全球芯片费城半导体 `gb_sox`、中概隔夜中国金龙 `usHXC`、港股恒指/恒科、亚太日经225 `znb_NKY`、富时 A50、能源地缘布伦特原油 `hf_OIL`、商品避险纽约黄金、美元指数 `DINIW`、离岸人民币）；`MarketPulseClient` 同步补齐腾讯 `usHXC` 与新浪 `gb_*` / `znb_*` / `DINIW` 解析分支并扩展 `MarketPulseAdvancedFeaturesTest` 逐字段回归测试。

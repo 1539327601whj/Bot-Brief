@@ -134,25 +134,36 @@ class MarketPulseServiceAndControllerTest {
         when(service.snapshot(any(), eq(true), eq(true))).thenReturn(dummy);
         when(service.archiveDailyReport(anyString())).thenReturn(true);
 
-        MarketPulseController controller = new MarketPulseController(service);
+        GlobalBenchmarkKlineService klineService = mock(GlobalBenchmarkKlineService.class);
+        when(klineService.getKline(anyString(), anyString(), eq(false))).thenReturn(
+                GlobalBenchmarkKlineRules.buildView(
+                        MarketPulseRuleEngine.GLOBAL_BENCHMARKS.get(0), "1y", List.of(), null, false));
+        when(klineService.syncAll(eq(true))).thenReturn(
+                new GlobalBenchmarkKlineDTO.SyncSummaryResponse(12, 12, 0, 1000, List.of()));
+
+        MarketPulseController controller = new MarketPulseController(service, klineService);
         ReflectionTestUtils.setField(controller, "ingestToken", "secret-token-123");
 
-        // 1. 普通非管理员账号不可读市场观察
+        // 1. 普通非管理员账号不可读市场观察与跨市场日 K
         setPrincipal(10L, "USER", User.ACCOUNT_NORMAL);
         assertThat(controller.getPulse(null).getCode()).isEqualTo(403);
+        assertThat(controller.getGlobalBenchmarkKline("usIXIC", "1y").getCode()).isEqualTo(403);
 
-        // 2. 公开 Demo 可读（且 allowAi=false），但不可强制刷新或手动归档
+        // 2. 公开 Demo 可读（且 allowAi=false、跨市场日 K 只读不触发外部同步），但不可强制刷新/归档/全量同步
         setPrincipal(20L, "USER", User.ACCOUNT_DEMO);
         Result<PulseSnapshot> demoGet = controller.getPulse(List.of("512660"));
         assertThat(demoGet.getCode()).isEqualTo(200);
+        assertThat(controller.getGlobalBenchmarkKline("usIXIC", "1y").getCode()).isEqualTo(200);
         assertThat(controller.refresh(null).getCode()).isEqualTo(403);
         assertThat(controller.archiveToday().getCode()).isEqualTo(403);
+        assertThat(controller.syncAllGlobalBenchmarks(true).getCode()).isEqualTo(403);
 
-        // 3. 管理员可读、可强制刷新、可手动归档
+        // 3. 管理员可读、可强制刷新、可手动归档、可触发全量日 K 同步
         setPrincipal(1L, "ADMIN", User.ACCOUNT_NORMAL);
         assertThat(controller.refresh(new MarketPulseDTO.RefreshRequest(List.of("512660"))).getCode())
                 .isEqualTo(200);
         assertThat(controller.archiveToday().getCode()).isEqualTo(200);
+        assertThat(controller.syncAllGlobalBenchmarks(true).getCode()).isEqualTo(200);
 
         // 4. 定时入库令牌校验
         SecurityContextHolder.clearContext();

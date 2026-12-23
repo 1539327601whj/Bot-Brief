@@ -1,6 +1,8 @@
 package com.ai.daily.screener;
 
 import com.ai.daily.dto.Result;
+import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
+import com.ai.daily.screener.GlobalBenchmarkKlineDTO.SyncSummaryResponse;
 import com.ai.daily.screener.MarketPulseDTO.PulseSnapshot;
 import com.ai.daily.screener.MarketPulseDTO.RefreshRequest;
 import com.ai.daily.security.IngestTokens;
@@ -9,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -37,6 +40,7 @@ import java.util.Map;
 public class MarketPulseController {
 
     private final MarketPulseService marketPulseService;
+    private final GlobalBenchmarkKlineService globalBenchmarkKlineService;
 
     @Value("${report.ingest-token:}")
     private String ingestToken;
@@ -111,6 +115,39 @@ public class MarketPulseController {
         } catch (RuntimeException e) {
             log.error("定时归档消息面日报失败", e);
             return Result.error(500, "定时归档失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/global/{symbol}/kline")
+    public Result<GlobalBenchmarkKlineView> getGlobalBenchmarkKline(
+            @PathVariable("symbol") String symbol,
+            @RequestParam(value = "range", defaultValue = "1y") String range) {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "全球跨市场日 K 仅管理员和公开 Demo 可见");
+        }
+        try {
+            // 公开 Demo 严格只读本地库零外呼；管理员可触发单标的温和按需补齐
+            boolean allowOnDemand = SecurityUtils.isAdmin();
+            return Result.ok(globalBenchmarkKlineService.getKline(symbol, range, allowOnDemand));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("读取全球跨市场日 K 失败 symbol={}", symbol, e);
+            return Result.error(500, "读取跨市场日 K 失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/global/sync")
+    public Result<SyncSummaryResponse> syncAllGlobalBenchmarks(
+            @RequestParam(value = "full", defaultValue = "false") boolean full) {
+        if (!SecurityUtils.isAdmin()) {
+            return Result.error(403, "仅管理员可手工触发全球跨市场全量日 K 同步");
+        }
+        try {
+            return Result.ok(globalBenchmarkKlineService.syncAll(full));
+        } catch (RuntimeException e) {
+            log.error("手工同步全球跨市场日 K 失败", e);
+            return Result.error(500, "同步跨市场日 K 失败：" + e.getMessage());
         }
     }
 }
