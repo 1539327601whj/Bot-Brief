@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
 import PreMarketBriefingPanel from '../components/PreMarketBriefingPanel'
+import IntradayBriefingPanel from '../components/IntradayBriefingPanel'
 import MarketKlineTerminal, { type KlineSidebarItem } from '../components/MarketKlineTerminal'
 import TaskStatusBanner from '../components/TaskStatusBanner'
 import { useAuth } from '../context/AuthContext'
@@ -95,6 +96,16 @@ const CATEGORY_TABS = [
 
 type CategoryFilter = (typeof CATEGORY_TABS)[number]['key']
 type SignalFilter = 'ALL' | PulseSignal | 'LOW_RESONANCE'
+type BriefingMode = 'premarket' | 'intraday'
+
+function defaultBriefingMode(): BriefingMode {
+  const now = new Date()
+  const bj = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60_000)
+  const dow = bj.getDay()
+  if (dow === 0 || dow === 6) return 'premarket'
+  const mins = bj.getHours() * 60 + bj.getMinutes()
+  return mins >= 9 * 60 && mins <= 15 * 60 + 30 ? 'intraday' : 'premarket'
+}
 
 const GROUP_LABEL_MAP: Record<AssetGroup, string> = Object.fromEntries(
   GROUPS.map(g => [g.key, g.label]),
@@ -469,6 +480,7 @@ export default function MarketWatch() {
   }, [archiveTask?.status, archiveTask?.runId])
 
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL')
+  const [briefingMode, setBriefingMode] = useState<BriefingMode>(defaultBriefingMode)
   const [terminalSession, setTerminalSession] = useState<{
     code: string
     title: string
@@ -843,13 +855,54 @@ export default function MarketWatch() {
 
       <TaskStatusBanner tasks={[refreshTask, archiveTask]} showSuccess={true} showError={false} />
 
-      {/* 交易日盘前 ETF 作战简报（隔夜核心消息面 + 短/长线 ETF 进场分级 + 09:26 竞价校验 + 胜率账本） */}
-      <PreMarketBriefingPanel
-        isAdmin={isAdmin}
-        isDemo={isDemo}
-        onNotify={setToastMsg}
-        onError={setErrorMsg}
-      />
+      {/* 盘前 / 盘中 独立作战简报双按钮切换栏（点哪个只展示对应简报，不混放） */}
+      <nav className="mp-briefing-mode-bar" aria-label="作战简报模式切换">
+        <button
+          type="button"
+          className={`mp-briefing-mode-btn ${briefingMode === 'premarket' ? 'is-active' : ''}`}
+          aria-pressed={briefingMode === 'premarket'}
+          onClick={() => setBriefingMode('premarket')}
+        >
+          <span className="mp-briefing-mode-icon" aria-hidden="true">🌅</span>
+          <span className="mp-briefing-mode-text">
+            <span className="mp-briefing-mode-title">盘前 ETF 作战简报</span>
+            <span className="mp-briefing-mode-sub">昨 15:00 → 今 08:40 · 隔夜消息与竞价校验</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`mp-briefing-mode-btn is-intraday ${briefingMode === 'intraday' ? 'is-active' : ''}`}
+          aria-pressed={briefingMode === 'intraday'}
+          onClick={() => setBriefingMode('intraday')}
+        >
+          <span className="mp-briefing-mode-icon" aria-hidden="true">⚡</span>
+          <span className="mp-briefing-mode-text">
+            <span className="mp-briefing-mode-title">
+              盘中实时作战简报
+              <span className="mp-briefing-live-pill">09:00–15:00</span>
+            </span>
+            <span className="mp-briefing-mode-sub">实时搜集当日消息 · 11:35 / 14:25 自动 AI</span>
+          </span>
+        </button>
+      </nav>
+
+      {briefingMode === 'premarket' ? (
+        <PreMarketBriefingPanel
+          isAdmin={isAdmin}
+          isDemo={isDemo}
+          onNotify={setToastMsg}
+          onError={setErrorMsg}
+        />
+      ) : (
+        <IntradayBriefingPanel
+          isAdmin={isAdmin}
+          isDemo={isDemo}
+          onNotify={setToastMsg}
+          onError={setErrorMsg}
+          onOpenKline={(code, title, items) => setTerminalSession({ code, title, items })}
+        />
+      )}
 
       {toastMsg && (
         <div className="mp-banner mp-banner-ok" role="status">

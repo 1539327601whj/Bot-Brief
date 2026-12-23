@@ -474,7 +474,8 @@ public final class MarketPulseRuleEngine {
         StyleCompareView styleCompare = buildStyleCompare(quotes.get(LARGE_CAP_SYMBOL), quotes.get(SMALL_CAP_SYMBOL));
 
         List<PulseNewsItem> cleanedFeed = cleanAndDeduplicateNews(rawNewsList, false);
-        List<PulseNewsItem> spotlight = pickSpotlightNews(cleanedFeed, 5);
+        LocalDate effectiveToday = now != null ? now.toLocalDate() : marketDate;
+        List<PulseNewsItem> spotlight = pickSpotlightNews(cleanedFeed, 5, effectiveToday);
 
         RawQuote shIndex = quotes.get("sh000001");
         BigDecimal marketPct = shIndex != null ? shIndex.pctChange() : null;
@@ -521,7 +522,7 @@ public final class MarketPulseRuleEngine {
         }
         SignalSummary summary = new SignalSummary(cards.size(), bullish, bearish, wait);
 
-        String ruleMarketHeadline = buildRuleMarketHeadline(indexCards, breadth, turnover, spotlight);
+        String ruleMarketHeadline = buildRuleMarketHeadline(indexCards, breadth, turnover, spotlight, effectiveToday);
         String finalMarketHeadline = ruleMarketHeadline;
         if (aiEnhancement != null && isValidAiText(aiEnhancement.marketHeadline(), 140)) {
             finalMarketHeadline = aiEnhancement.marketHeadline().trim();
@@ -1501,19 +1502,30 @@ public final class MarketPulseRuleEngine {
         return new StyleCompareView("沪深300", largePct, "中证1000", smallPct, verdict);
     }
 
-    private static List<PulseNewsItem> pickSpotlightNews(List<PulseNewsItem> feed, int max) {
+    private static List<PulseNewsItem> pickSpotlightNews(List<PulseNewsItem> feed, int max, LocalDate today) {
         if (feed.isEmpty()) return List.of();
+        String todayPrefix = today == null ? "" : today.toString();
         List<PulseNewsItem> prioritized = new ArrayList<>(feed);
-        prioritized.sort(Comparator.comparingInt((PulseNewsItem item) -> spotlightScore(item)).reversed()
+        prioritized.sort(Comparator.comparingInt((PulseNewsItem item) -> spotlightScore(item, todayPrefix)).reversed()
                 .thenComparing(PulseNewsItem::publishedAt, Comparator.reverseOrder()));
         return prioritized.size() <= max ? List.copyOf(prioritized) : List.copyOf(prioritized.subList(0, max));
     }
 
-    private static int spotlightScore(PulseNewsItem item) {
+    private static int spotlightScore(PulseNewsItem item, String todayPrefix) {
         int s = item.important() ? 30 : 0;
         if (MarketPulseDTO.TIER_L1.equals(item.tier())) s += 25;
         String t = item.title();
-        if (t.contains("收评") || t.contains("午评") || t.contains("开盘") || t.contains("三大指数")) s += 50;
+        boolean isToday = !todayPrefix.isEmpty()
+                && item.publishedAt() != null
+                && item.publishedAt().startsWith(todayPrefix);
+        boolean isMarketRecap = t.contains("收评") || t.contains("午评") || t.contains("开盘") || t.contains("三大指数");
+        if (isToday) {
+            s += 45;
+            if (isMarketRecap) s += 50;
+        } else if (isMarketRecap) {
+            // 隔日旧收评/午评在今日开盘后降权，避免次日盘中仍霸占「大盘点评」头条
+            s -= 45;
+        }
         if (t.contains("政治局") || t.contains("国务院") || t.contains("央行") || t.contains("证监会")) s += 40;
         if (item.tags().contains("A股")) s += 25;
         if (item.tags().contains("焦点")) s += 20;
@@ -1521,10 +1533,14 @@ public final class MarketPulseRuleEngine {
     }
 
     private static String buildRuleMarketHeadline(
-            List<IndexCard> indices, BreadthView breadth, TurnoverView turnover, List<PulseNewsItem> spotlight) {
+            List<IndexCard> indices, BreadthView breadth, TurnoverView turnover,
+            List<PulseNewsItem> spotlight, LocalDate today) {
+        String todayPrefix = today == null ? "" : today.toString();
         if (!spotlight.isEmpty()) {
             for (PulseNewsItem item : spotlight) {
-                if (item.title().contains("收评") || item.title().contains("午评")) {
+                boolean isToday = todayPrefix.isEmpty()
+                        || (item.publishedAt() != null && item.publishedAt().startsWith(todayPrefix));
+                if (isToday && (item.title().contains("收评") || item.title().contains("午评"))) {
                     return item.title();
                 }
             }

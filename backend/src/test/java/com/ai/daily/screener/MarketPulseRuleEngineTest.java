@@ -292,6 +292,32 @@ class MarketPulseRuleEngineTest {
         assertThat(semi.tapeVerify().verifyLabel()).contains("盘前");
     }
 
+    @Test
+    void demotesYesterdayClosingSummaryInSpotlightWhenTodayHasFreshNews() {
+        LocalDateTime todayAfternoon = LocalDateTime.of(2026, 12, 23, 13, 31, 0);
+        Map<String, RawQuote> quotes = Map.of(
+                "sh000001", new RawQuote("sh000001", "000001", "上证指数",
+                        new BigDecimal("3586.13"), new BigDecimal("3603.06"),
+                        new BigDecimal("-16.93"), new BigDecimal("-0.47"),
+                        new BigDecimal("383900000000"), null, todayAfternoon, "tencent")
+        );
+        List<RawNews> rawNews = List.of(
+                new RawNews("", "【A股收评：创业板指、科创50指数双双跌超3%，CPO、PCB等算力硬件股跌幅居前】昨日复盘。",
+                        LocalDateTime.of(2026, 12, 22, 15, 2), "新浪财经 7x24", "https://example.com/yday-close", List.of("A股", "焦点")),
+                new RawNews("", "【工信部发布算力基础设施高质量发展行动方案】盘中光模块与国产芯片走强。",
+                        LocalDateTime.of(2026, 12, 23, 10, 28), "新浪财经 7x24", "https://example.com/today-1", List.of("A股", "焦点"))
+        );
+
+        PulseSnapshot snap = MarketPulseRuleEngine.evaluate(
+                todayAfternoon, quotes, null, null, rawNews, Map.of(),
+                List.of(MarketPulseRuleEngine.DEFAULT_ETFS.get(0)), List.of(), null);
+
+        assertThat(snap.overview().spotlightNews()).isNotEmpty();
+        assertThat(snap.overview().spotlightNews().get(0).title()).contains("工信部");
+        assertThat(snap.overview().spotlightNews().get(0).publishedAt()).startsWith("2026-12-23");
+        assertThat(snap.overview().marketHeadline()).doesNotContain("A股收评");
+    }
+
     private static EtfPulseCard findCard(PulseSnapshot snap, String code) {
         return snap.etfs().stream()
                 .filter(c -> code.equals(c.code()))

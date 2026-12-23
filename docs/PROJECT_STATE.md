@@ -4,10 +4,16 @@
 
 ## 当前阶段
 
-2026-12-23 · 完成「市场行情（`/market-quotes`）与全站统一专业 K 线看盘终端（ADR-040）」全栈落地：支持 A 股个股、场内 ETF、大盘核心指数与 12 项全球风向全历史日/周/月 K 线看盘、代码/名称/拼音实时查找，以及「我的持仓」和「市场观察」同组联切看 K 线（含持仓成本参考线、浏览器原生真全屏与窗口放大）。
-- 零新增表结构（完全复用既有 `global_benchmark_daily`、`md_price_daily`、`md_instrument`、`etf_price_history` 及腾讯前复权翻页日线，零东财外呼、零破坏 `md_price_daily` 单源锁）。
+2026-12-23 · 完成交易日「盘中实时 ETF 作战简报（09:00 → 15:00，ADR-041）」全栈落地，并修复 `/market-watch` 大盘点评在盘中误展示昨日 `A股收评` 的置顶缺陷：
+- 新增 `V29__intraday_etf_briefing.sql`（同步 `init.sql`）与启动自愈 `IntradaySchemaRepair`（`@Order(-3)`），零改动既有的 14 张 `md_*` 数仓表；复用 `NewsRadarService` 现有 3 分钟五源爬虫零重复抓站，盘中 5 分钟静默滚刷零 DeepSeek 费用，仅在 `11:35 午间复盘` / `14:25 尾盘决断`（含自动推送）与 `15:05 收盘定稿`（静默归档）及管理员手动点击时触发 DeepSeek 盘中策略。
 
 ## 已完成
+
+- 2026-12-23：完成交易日「盘中实时 ETF 作战简报（09:00 → 15:00）」与昨日收评滞留修复（ADR-041）：
+  - **V29 持久化表与启动自愈**：新增 `backend/sql/V29__intraday_etf_briefing.sql`（同步 `init.sql`）及 `IntradaySchemaRepair` / `IntradaySchemaRepairRunner`（`@Order(-3)`），幂等补建 `intraday_etf_briefing`（按 `trade_date` 唯一主键，零 MySQL 8.0 保留字）；本地 Docker MySQL 8.0 实测建表验证通过。
+  - **盘中实时规则引擎、编排服务与分节调度**：新增 `com.ai.daily.intraday` 包（`IntradayBriefingDTO`、`IntradayBriefingEngine`、`IntradayBriefingRepository`、`IntradayBriefingService`、`IntradayBriefingScheduler`、`IntradayBriefingController`），并在 `SecurityConfig` 开放 `/api/intraday-briefing/**`；严格截取 `今日 09:00 → 此刻（上限 15:00）` 五源新消息（不混入隔夜旧闻），实时聚合 30 只主流 ETF 四档盘中定性（🔥 催化走强 / 👀 低位承接 / ⚡ 冲高·溢价预警 / 🛡️ 利空防守）与「今早盘前预判 vs 盘中实时兑现」对照表；盘中 2 分钟内存热聚合零 DeepSeek 费用并自动保留当日已落库 AI 策略，`11:35` 午间复盘 / `14:25` 尾盘决断自动触发五源拉新 + DeepSeek 研判 + 企微 4096 字节紧凑推送，`15:05` 自动静默定稿收盘归档。
+  - **修复昨日收评在盘中滞留置顶**：`MarketPulseRuleEngine.pickSpotlightNews` 与 `buildRuleMarketHeadline` 对非当日 `A股收评/午评/早评` 与隔日旧闻降权避让，当今日已有新鲜快讯时不再将昨日 `15:02 A股收评` 固定置顶在「大盘点评 · 核心要闻」与「今日主线」。
+  - **独立双按钮前端交互**：新增 `frontend/src/api/intradayBriefing.ts`、`IntradayBriefingPanel.tsx` 与 `IntradayBriefingPanel.css`（100% 复用 `index.css` 语义 Token、0 硬编码色值），在 `/market-watch` 顶部以「🌅 盘前 ETF 作战简报」与「⚡ 盘中实时作战简报」两个独立按钮切换展示（互不混放，交易日 09:00–15:30 默认展示盘中面板），支持 5 分钟静默滚刷、当日新闻筛选、盘前兑现对照、历史日期回看、一键 `看K线` 联动 `MarketKlineTerminal` 及管理员手动刷新/推送。
 
 - 2026-12-23：完成「市场行情独立页面（`/market-quotes`）与全站统一专业 K 线终端（ADR-040）」：
   - **后端通用全市场行情与 K 线服务**：新增 `MarketQuotesDTO`、`MarketQuotesService` 与 `MarketQuotesController`（在 `SecurityConfig` 开放 `/api/market-quotes/**` 给全部已登录用户），提供 `/board`（9 大核心指数 / 40+ 主流 ETF / 16 只龙头个股 / 12 项全球跨市场 30s 缓存实时看板）、`/search`（融合全球 12 项 + 核心指数 + 指数池 + 本地 5,000+ `md_instrument` + 腾讯 smartbox 拼音联想 + 6 位代码直达）与 `/kline`（四合一全历史日 K 接口：全球指标直通 `GlobalBenchmarkKlineService`，个股/ETF/指数优先本地数仓、不足时温和走腾讯前复权翻页拉取并叠合实时报价，复用 `GlobalBenchmarkKlineRules.buildInstrumentView` 输出 1Y/3Y/5Y/全历史分位与均线结构）。

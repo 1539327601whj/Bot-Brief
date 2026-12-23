@@ -79,6 +79,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/market-quotes", "/api/market-quotes/**").authenticated()
                         // 「交易日盘前 ETF 作战简报」：管理员与公开 Demo 可读归档与复盘账本，实时重算/竞价核验/推送在 Controller 内限定仅管理员。
                         .requestMatchers("/api/pre-market", "/api/pre-market/**").authenticated()
+                        // 「交易日盘中实时 ETF 作战简报（09:00-15:00）」：管理员与公开 Demo 可读，实时重算与推送在 Controller 内限定仅管理员。
+                        .requestMatchers("/api/intraday-briefing", "/api/intraday-briefing/**").authenticated()
                         // 「成交与资金流账本」：管理员与公开 Demo 可读历史账本，手动同步与回补在 Controller 内限定仅管理员。
                         .requestMatchers("/api/market-flow", "/api/market-flow/**").authenticated()
                         // 「策略回测实验室」：管理员与公开 Demo 可读预置模板/演示，代码执行与写操作在 Controller 内限定仅管理员。

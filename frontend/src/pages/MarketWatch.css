@@ -1983,6 +1983,106 @@
   background: rgba(var(--accent-rgb), 0.24);
 }
 
+/* ================= 盘前 / 盘中 独立作战简报双按钮栏 ================= */
+.mp-briefing-mode-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.mp-briefing-mode-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: rgba(var(--panel-rgb), 0.82);
+  color: var(--text);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.mp-briefing-mode-btn:hover {
+  border-color: rgba(var(--accent-rgb), 0.45);
+  background: rgba(var(--panel-rgb), 0.96);
+  transform: translateY(-1px);
+}
+
+.mp-briefing-mode-btn.is-active {
+  border-color: rgba(var(--accent-rgb), 0.58);
+  background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.13), rgba(var(--panel-rgb), 0.96));
+  box-shadow: 0 8px 22px -16px rgba(var(--accent-rgb), 0.55);
+}
+
+.mp-briefing-mode-btn.is-intraday.is-active {
+  border-color: rgba(var(--teal-rgb), 0.58);
+  background: linear-gradient(135deg, rgba(var(--teal-rgb), 0.14), rgba(var(--panel-rgb), 0.96));
+  box-shadow: 0 8px 22px -16px rgba(var(--teal-rgb), 0.55);
+}
+
+.mp-briefing-mode-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  font-size: 18px;
+}
+
+.mp-briefing-mode-btn.is-active .mp-briefing-mode-icon {
+  border-color: rgba(var(--accent-rgb), 0.35);
+  background: rgba(var(--accent-rgb), 0.12);
+}
+
+.mp-briefing-mode-btn.is-intraday.is-active .mp-briefing-mode-icon {
+  border-color: rgba(var(--teal-rgb), 0.38);
+  background: rgba(var(--teal-rgb), 0.14);
+}
+
+.mp-briefing-mode-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mp-briefing-mode-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 740;
+  color: var(--text);
+}
+
+.mp-briefing-live-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--teal-rgb), 0.36);
+  background: rgba(var(--teal-rgb), 0.12);
+  color: var(--teal);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.mp-briefing-mode-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ================= 响应式适配（桌面 / 平板 / 390px 手机端零溢出） ================= */
 @media (max-width: 1200px) {
   .mp-index-grid {
@@ -2011,6 +2111,15 @@
 }
 
 @media (max-width: 640px) {
+  .mp-briefing-mode-bar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .mp-briefing-mode-btn {
+    padding: 11px 14px;
+  }
+
   .mp-topbar,
   .mp-board,
   .mp-etf-section,
