@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
 import PreMarketBriefingPanel from '../components/PreMarketBriefingPanel'
 import IntradayBriefingPanel from '../components/IntradayBriefingPanel'
 import MarketKlineTerminal, { type KlineSidebarItem } from '../components/MarketKlineTerminal'
 import TaskStatusBanner from '../components/TaskStatusBanner'
 import { useAuth } from '../context/AuthContext'
+import { fetchIntradayBriefing, type IntradayBriefingView } from '../api/intradayBriefing'
+import { fetchPreMarketBriefing, type PreMarketBriefingView } from '../api/preMarket'
 import {
   fetchPortfolioOverview,
   fetchPortfolioWatchlist,
@@ -96,15 +98,20 @@ const CATEGORY_TABS = [
 
 type CategoryFilter = (typeof CATEGORY_TABS)[number]['key']
 type SignalFilter = 'ALL' | PulseSignal | 'LOW_RESONANCE'
-type BriefingMode = 'premarket' | 'intraday'
+type MarketWatchView = 'overview' | 'premarket' | 'intraday'
 
-function defaultBriefingMode(): BriefingMode {
+function isTradingHoursBeijing(): boolean {
   const now = new Date()
   const bj = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60_000)
   const dow = bj.getDay()
-  if (dow === 0 || dow === 6) return 'premarket'
+  if (dow === 0 || dow === 6) return false
   const mins = bj.getHours() * 60 + bj.getMinutes()
-  return mins >= 9 * 60 && mins <= 15 * 60 + 30 ? 'intraday' : 'premarket'
+  return mins >= 9 * 60 && mins <= 15 * 60 + 30
+}
+
+function parseWatchView(raw: string | null): MarketWatchView {
+  if (raw === 'premarket' || raw === 'intraday' || raw === 'overview') return raw
+  return 'overview'
 }
 
 const GROUP_LABEL_MAP: Record<AssetGroup, string> = Object.fromEntries(
@@ -479,8 +486,58 @@ export default function MarketWatch() {
     }
   }, [archiveTask?.status, archiveTask?.runId])
 
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeView = parseWatchView(searchParams.get('view'))
+  const handleSelectView = useCallback(
+    (next: MarketWatchView) => {
+      setSearchParams(
+        prev => {
+          const updated = new URLSearchParams(prev)
+          if (next === 'overview') updated.delete('view')
+          else updated.set('view', next)
+          return updated
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL')
-  const [briefingMode, setBriefingMode] = useState<BriefingMode>(defaultBriefingMode)
+  const [quickIntraday, setQuickIntraday] = useState<IntradayBriefingView | null>(
+    () => getPageStateCache<IntradayBriefingView>('intraday-briefing:latest') ?? null,
+  )
+  const [quickPreMarket, setQuickPreMarket] = useState<PreMarketBriefingView | null>(
+    () => getPageStateCache<PreMarketBriefingView>('pre-market:latest') ?? null,
+  )
+  const tradingNow = isTradingHoursBeijing()
+
+  // 大盘默认视图顶部 40px 速览条：静默预取当前时段简报摘要，不阻断首屏渲染
+  useEffect(() => {
+    if (!canSeePublicDigest || activeView !== 'overview') return
+    let cancelled = false
+    if (tradingNow) {
+      void fetchIntradayBriefing()
+        .then(res => {
+          if (!cancelled && res.code === 200 && res.data) {
+            setQuickIntraday(res.data)
+            setPageStateCache('intraday-briefing:latest', res.data)
+          }
+        })
+        .catch(() => {})
+    } else {
+      void fetchPreMarketBriefing()
+        .then(res => {
+          if (!cancelled && res.code === 200 && res.data) {
+            setQuickPreMarket(res.data)
+            setPageStateCache('pre-market:latest', res.data)
+          }
+        })
+        .catch(() => {})
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [canSeePublicDigest, activeView, tradingNow])
   const [terminalSession, setTerminalSession] = useState<{
     code: string
     title: string
@@ -855,54 +912,53 @@ export default function MarketWatch() {
 
       <TaskStatusBanner tasks={[refreshTask, archiveTask]} showSuccess={true} showError={false} />
 
-      {/* 盘前 / 盘中 独立作战简报双按钮切换栏（点哪个只展示对应简报，不混放） */}
-      <nav className="mp-briefing-mode-bar" aria-label="作战简报模式切换">
+      {/* 顶部三互斥主视图 Tab（默认实时大盘看板，不上下堆叠；一键秒切盘前/盘中作战台） */}
+      <nav className="mp-view-tabs" role="tablist" aria-label="市场观察主视图切换">
         <button
           type="button"
-          className={`mp-briefing-mode-btn ${briefingMode === 'premarket' ? 'is-active' : ''}`}
-          aria-pressed={briefingMode === 'premarket'}
-          onClick={() => setBriefingMode('premarket')}
+          role="tab"
+          aria-selected={activeView === 'overview'}
+          className={`mp-view-tab ${activeView === 'overview' ? 'is-active' : ''}`}
+          onClick={() => handleSelectView('overview')}
         >
-          <span className="mp-briefing-mode-icon" aria-hidden="true">🌅</span>
-          <span className="mp-briefing-mode-text">
-            <span className="mp-briefing-mode-title">盘前 ETF 作战简报</span>
-            <span className="mp-briefing-mode-sub">昨 15:00 → 今 08:40 · 隔夜消息与竞价校验</span>
+          <span className="mp-view-tab-icon" aria-hidden="true">📡</span>
+          <span className="mp-view-tab-body">
+            <span className="mp-view-tab-title">实时大盘看板</span>
+            <span className="mp-view-tab-sub">6大指数 · 12全球风向 · ETF四象限</span>
           </span>
         </button>
 
         <button
           type="button"
-          className={`mp-briefing-mode-btn is-intraday ${briefingMode === 'intraday' ? 'is-active' : ''}`}
-          aria-pressed={briefingMode === 'intraday'}
-          onClick={() => setBriefingMode('intraday')}
+          role="tab"
+          aria-selected={activeView === 'premarket'}
+          className={`mp-view-tab is-premarket ${activeView === 'premarket' ? 'is-active' : ''}`}
+          onClick={() => handleSelectView('premarket')}
         >
-          <span className="mp-briefing-mode-icon" aria-hidden="true">⚡</span>
-          <span className="mp-briefing-mode-text">
-            <span className="mp-briefing-mode-title">
-              盘中实时作战简报
+          <span className="mp-view-tab-icon" aria-hidden="true">🌅</span>
+          <span className="mp-view-tab-body">
+            <span className="mp-view-tab-title">盘前作战简报</span>
+            <span className="mp-view-tab-sub">昨收至今要闻 · 短长线分级 · 竞价校验</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeView === 'intraday'}
+          className={`mp-view-tab is-intraday ${activeView === 'intraday' ? 'is-active' : ''}`}
+          onClick={() => handleSelectView('intraday')}
+        >
+          <span className="mp-view-tab-icon" aria-hidden="true">⚡</span>
+          <span className="mp-view-tab-body">
+            <span className="mp-view-tab-title">
+              盘中实时简报
               <span className="mp-briefing-live-pill">09:00–15:00</span>
             </span>
-            <span className="mp-briefing-mode-sub">实时搜集当日消息 · 11:35 / 14:25 自动 AI</span>
+            <span className="mp-view-tab-sub">实时精选要闻 · 盘中态势 · 盘前兑现</span>
           </span>
         </button>
       </nav>
-
-      {briefingMode === 'premarket' ? (
-        <PreMarketBriefingPanel
-          isAdmin={isAdmin}
-          isDemo={isDemo}
-          onNotify={setToastMsg}
-          onError={setErrorMsg}
-        />
-      ) : (
-        <IntradayBriefingPanel
-          isAdmin={isAdmin}
-          isDemo={isDemo}
-          onNotify={setToastMsg}
-          onError={setErrorMsg}
-          onOpenKline={(code, title, items) => setTerminalSession({ code, title, items })}
-        />
-      )}
 
       {toastMsg && (
         <div className="mp-banner mp-banner-ok" role="status">
@@ -919,15 +975,143 @@ export default function MarketWatch() {
         </div>
       )}
 
-      {loading && !snapshot ? (
-        <div className="mp-skeleton-box">
-          <div className="mp-spinner" />
-          <p>正在实时抓取大盘点位、全球风向、7×24 财经快讯并计算各 ETF 消息面与估值四象限…</p>
+      {/* ============ 盘前 / 盘中独立视图共享：顶部紧凑实时大盘速览条 ============ */}
+      {(activeView === 'premarket' || activeView === 'intraday') && ov && ov.indices.length > 0 && (
+        <div className="mp-compact-ticker" aria-label="实时大盘速览条">
+          <div className="mp-compact-ticker-items">
+            {ov.indices.slice(0, 4).map(idx => (
+              <button
+                key={idx.symbol}
+                type="button"
+                className={`mp-compact-idx ${trendClass(idx.pctChange)}`}
+                onClick={() =>
+                  setTerminalSession({
+                    code: idx.symbol.toUpperCase(),
+                    title: 'A股核心指数',
+                    items: ov.indices.map(item => ({
+                      code: item.symbol.toUpperCase(),
+                      name: item.name,
+                      subtitle: `${item.symbol.toUpperCase()} · 核心指数`,
+                      assetType: 'INDEX',
+                      price: item.price,
+                      pctChange: item.pctChange,
+                      priceScale: 2,
+                    })),
+                  })
+                }
+                title={`点击查看 ${idx.name} K 线`}
+              >
+                <span className="mp-compact-idx-name">{idx.name}</span>
+                <strong>{plainNum(idx.price, 2)}</strong>
+                <span>{signedNum(idx.pctChange, 2, '%')}</span>
+              </button>
+            ))}
+            {ov.turnover?.totalAmountYi != null && (
+              <span className="mp-compact-turnover">
+                两市成交 <b>{plainNum(ov.turnover.totalAmountYi, 0, '亿')}</b>
+                {ov.turnover.changeLabel ? `（${ov.turnover.changeLabel}）` : ''}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="mp-compact-back"
+            onClick={() => handleSelectView('overview')}
+          >
+            ← 返回大盘看板
+          </button>
         </div>
-      ) : snapshot && ov ? (
+      )}
+
+      {/* ============ 视图二：盘前作战简报独立全页视图 ============ */}
+      {activeView === 'premarket' && (
+        <PreMarketBriefingPanel
+          standalone
+          isAdmin={isAdmin}
+          isDemo={isDemo}
+          onNotify={setToastMsg}
+          onError={setErrorMsg}
+        />
+      )}
+
+      {/* ============ 视图三：盘中实时简报独立全页视图 ============ */}
+      {activeView === 'intraday' && (
+        <IntradayBriefingPanel
+          isAdmin={isAdmin}
+          isDemo={isDemo}
+          onNotify={setToastMsg}
+          onError={setErrorMsg}
+          onOpenKline={(code, title, items) => setTerminalSession({ code, title, items })}
+        />
+      )}
+
+      {/* ============ 视图一（默认）：实时大盘与 ETF 消息面看板 ============ */}
+      {activeView === 'overview' && (
         <>
-          {/* ================= 上半部分：同花顺风格大盘全景 + 全球隔夜风向面板 ================= */}
-          <section className="mp-board" aria-label="大盘点位与市场情绪">
+          {/* 顶部极简单行作战简报直达条（仅 ~40px，不占首屏） */}
+          <div className="mp-quick-briefing-bar" role="region" aria-label="作战简报快捷入口">
+            <div className="mp-quick-briefing-left">
+              {tradingNow ? (
+                <>
+                  <span className="mp-quick-pill is-intraday">⚡ 盘中实时</span>
+                  <span className="mp-quick-text">
+                    {quickIntraday?.available ? (
+                      <>
+                        {quickIntraday.snapshot?.window?.windowEnd?.slice(11, 16) || '实时'} · 精选要闻{' '}
+                        <b>{quickIntraday.newNewsCount}</b> 条 · 催化走强{' '}
+                        <b className="is-up">{quickIntraday.catalystUpCount}</b> / 预警{' '}
+                        <b>{quickIntraday.overheatWarnCount}</b> / 防守{' '}
+                        <b className="is-down">{quickIntraday.defensiveCount}</b>
+                      </>
+                    ) : (
+                      '09:00–15:00 盘中实时搜集五源高纯度消息与 30 只 ETF 态势，11:35 / 14:25 自动 AI 复盘'
+                    )}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="mp-quick-pill is-premarket">🌅 盘前作战</span>
+                  <span className="mp-quick-text">
+                    {quickPreMarket?.available ? (
+                      <>
+                        {quickPreMarket.tradeDate} · 共振 <b>{quickPreMarket.resonanceCount}</b> / 短线催化{' '}
+                        <b>{quickPreMarket.shortTermCount}</b> / 长线低估 <b>{quickPreMarket.longTermCount}</b> / 避坑{' '}
+                        <b>{quickPreMarket.avoidCount}</b>
+                      </>
+                    ) : (
+                      '交易日 08:40 汇总隔夜重磅要闻与短/长线 ETF 进场分级，09:26 竞价防追高校验'
+                    )}
+                  </span>
+                </>
+              )}
+            </div>
+            <div className="mp-quick-briefing-actions">
+              <button
+                type="button"
+                className="mp-quick-link-sub"
+                onClick={() => handleSelectView(tradingNow ? 'premarket' : 'intraday')}
+              >
+                {tradingNow ? '查看盘前' : '回看盘中'}
+              </button>
+              <button
+                type="button"
+                className="mp-quick-link-main"
+                onClick={() => handleSelectView(tradingNow ? 'intraday' : 'premarket')}
+              >
+                {tradingNow ? '进入盘中作战 →' : '进入盘前作战 →'}
+              </button>
+            </div>
+          </div>
+
+          {loading && !snapshot ? (
+            <div className="mp-skeleton-box">
+              <div className="mp-spinner" />
+              <p>正在实时抓取大盘点位、全球风向、7×24 财经快讯并计算各 ETF 消息面与估值四象限…</p>
+            </div>
+          ) : snapshot && ov ? (
+            <>
+              {/* ================= 上半部分：同花顺风格大盘全景 + 全球隔夜风向面板 ================= */}
+              <section className="mp-board" aria-label="大盘点位与市场情绪">
             <div className="mp-board-status-row">
               <div className="mp-status-left">
                 <span className={`mp-status-badge status-${snapshot.marketStatus.toLowerCase()}`}>
@@ -1694,8 +1878,10 @@ export default function MarketWatch() {
           )}
 
           <footer className="mp-disclaimer">{snapshot.disclaimer}</footer>
+            </>
+          ) : null}
         </>
-      ) : null}
+      )}
 
       {/* ================= 新闻详情阅读弹窗 ================= */}
       {selectedNews && (

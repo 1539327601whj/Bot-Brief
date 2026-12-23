@@ -126,4 +126,27 @@ class IntradayBriefingEngineTest {
         assertThat(pushMd.getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(3900);
         assertThat(IntradayBriefingEngine.containsBannedWord(pushMd)).isFalse();
     }
+
+    @Test
+    void filtersOutNonMarketDiplomaticAndProtocolNoiseFromIntradayHeadlines() {
+        List<OvernightEventItem> raw = List.of(
+                new OvernightEventItem("fp-dip1", "王沪宁对柬埔寨进行正式友好访问", "新浪财经 7x24", List.of("同花顺快讯"),
+                        "2026-12-23 11:30", "L1", "L1 重磅政策", 95, NewsRadarDTO.POLARITY_NEUTRAL, "中性", false, null, "",
+                        List.of(new ImpactTarget("510300", "沪深300ETF", "核心宽基", NewsRadarDTO.POLARITY_NEUTRAL, "相关", "宏观", 70))),
+                new OvernightEventItem("fp-dip2", "国台办：欢迎并支持台农台企参与大陆乡村振兴", "同花顺快讯", List.of(),
+                        "2026-12-23 10:29", "L1", "L1 重磅政策", 85, NewsRadarDTO.POLARITY_BULLISH, "利好", false, null, "",
+                        List.of(new ImpactTarget("510300", "沪深300ETF", "核心宽基", NewsRadarDTO.POLARITY_BULLISH, "利好", "宏观", 65))),
+                new OvernightEventItem("fp-rare", "工业和信息化部关于印发《〈稀土管理条例〉设定的相关行政处罚事项裁量权基准表》", "新浪财经 7x24", List.of("同花顺快讯"),
+                        "2026-12-23 12:00", "L1", "L1 重磅政策", 100, NewsRadarDTO.POLARITY_NEUTRAL, "中性", false, null, "",
+                        List.of(new ImpactTarget("159944", "有色材料ETF", "周期能源", NewsRadarDTO.POLARITY_NEUTRAL, "相关", "稀土", 90))),
+                new OvernightEventItem("fp-pboc", "中国央行公开市场开展1170亿元人民币隔夜逆回购操作，操作利率1.25%", "华尔街见闻 7x24", List.of(),
+                        "2026-12-23 09:21", "L1", "L1 重磅政策", 90, NewsRadarDTO.POLARITY_NEUTRAL, "中性", false, null, "",
+                        List.of(new ImpactTarget("510300", "沪深300ETF", "核心宽基", NewsRadarDTO.POLARITY_NEUTRAL, "相关", "流动性", 80)))
+        );
+
+        List<OvernightEventItem> curated = IntradayBriefingEngine.curateIntradayEvents(raw);
+        assertThat(curated).extracting(OvernightEventItem::fingerprint)
+                .containsExactlyInAnyOrder("fp-rare", "fp-pboc")
+                .doesNotContain("fp-dip1", "fp-dip2");
+    }
 }

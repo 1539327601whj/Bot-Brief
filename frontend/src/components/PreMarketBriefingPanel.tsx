@@ -28,6 +28,7 @@ type HorizonTab = 'ACTIONABLE' | 'RESONANCE' | 'SHORT_TERM' | 'LONG_TERM' | 'AVO
 interface Props {
   isAdmin: boolean
   isDemo: boolean
+  standalone?: boolean
   onNotify?: (msg: string) => void
   onError?: (msg: string) => void
 }
@@ -82,7 +83,13 @@ function auctionTone(code?: string) {
   }
 }
 
-export default function PreMarketBriefingPanel({ isAdmin, isDemo, onNotify, onError }: Props) {
+export default function PreMarketBriefingPanel({
+  isAdmin,
+  isDemo,
+  standalone = false,
+  onNotify,
+  onError,
+}: Props) {
   const genTask = useBackgroundTask<PreMarketBriefingView>(PRE_MARKET_GEN_TASK)
   const [briefing, setBriefing] = useState<PreMarketBriefingView | null>(
     () => getPageStateCache<PreMarketBriefingView>(PRE_MARKET_CACHE_KEY) ?? null,
@@ -314,13 +321,15 @@ export default function PreMarketBriefingPanel({ isAdmin, isDemo, onNotify, onEr
             </>
           )}
 
-          <button
-            type="button"
-            className="pm-btn pm-btn-ghost"
-            onClick={() => setExpanded(v => !v)}
-          >
-            {expanded ? '收起盘前 ▴' : '展开盘前 ▾'}
-          </button>
+          {!standalone && (
+            <button
+              type="button"
+              className="pm-btn pm-btn-ghost"
+              onClick={() => setExpanded(v => !v)}
+            >
+              {expanded ? '收起盘前 ▴' : '展开盘前 ▾'}
+            </button>
+          )}
         </div>
       </header>
 
@@ -329,14 +338,14 @@ export default function PreMarketBriefingPanel({ isAdmin, isDemo, onNotify, onEr
       {localHint && <div className="pm-inline-hint">⚡ {localHint}</div>}
 
       {/* 折叠态摘要栏 */}
-      {!expanded && briefing?.available && (
+      {!standalone && !expanded && briefing?.available && (
         <div className="pm-collapsed-bar" onClick={() => setExpanded(true)} role="button" tabIndex={0}>
           <span className="pm-collapsed-summary">{briefing.marketSummary}</span>
           <span className="pm-collapsed-cue">展开查看今日 ETF 短/长线进场清单 →</span>
         </div>
       )}
 
-      {expanded && (
+      {(standalone || expanded) && (
         loading && !briefing ? (
           <div className="pm-empty">正在读取交易日盘前 ETF 作战简报…</div>
         ) : !briefing?.available ? (

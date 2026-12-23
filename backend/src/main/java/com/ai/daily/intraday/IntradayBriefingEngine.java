@@ -133,7 +133,8 @@ public final class IntradayBriefingEngine {
             List<GlobalBenchmarkCard> globals,
             List<EtfIntradayInput> etfInputs,
             List<PreMarketEtfDecision> preMarketDecisions) {
-        List<OvernightEventItem> safeEvents = intradayEvents == null ? List.of() : intradayEvents;
+        List<OvernightEventItem> rawEvents = intradayEvents == null ? List.of() : intradayEvents;
+        List<OvernightEventItem> safeEvents = curateIntradayEvents(rawEvents);
         List<IndexCard> safeIndices = indices == null ? List.of() : indices;
         List<GlobalBenchmarkCard> safeGlobals = globals == null ? List.of() : globals;
         List<EtfIntradayInput> safeInputs = etfInputs == null ? List.of() : etfInputs;
@@ -283,6 +284,91 @@ public final class IntradayBriefingEngine {
                 tradeDate, snapshot, marketSummary,
                 catalystUp, lowAbsorb, overheatWarn, defensive,
                 safeEvents.size(), safeEvents, items);
+    }
+
+    private static final Set<String> BROAD_GENERIC_CODES = Set.of("510300", "510050", "510500", "159915");
+
+    private static final List<String> NON_MARKET_PROTOCOL_KEYWORDS = List.of(
+            "正式友好访问", "国事访问", "致贺电", "慰问电", "致电祝贺", "举行会谈",
+            "会见", "台农台企", "欢迎并支持台", "两党关系", "双边友好", "建交周年",
+            "党际交流", "人大代表团", "政协主席", "出席开幕式", "出席闭幕式"
+    );
+
+    private static final List<String> HARD_MARKET_KEYWORDS = List.of(
+            "央行", "人行", "降准", "降息", "逆回购", "MLF", "LPR", "社融", "贷款", "货币政策",
+            "CPI", "PPI", "GDP", "PMI", "PCE", "非农", "通胀", "财政", "专项债", "国债", "关税", "贸易", "制裁", "出口管制",
+            "美联储", "欧央行", "日央行", "利率", "汇率", "人民币", "美元", "原油", "黄金", "白银", "铜", "稀土", "大宗商品",
+            "半导体", "芯片", "光刻机", "算力", "AI", "人工智能", "机器人", "新能源", "光伏", "锂电", "储能", "汽车",
+            "医药", "创新药", "地产", "房地产", "券商", "银行", "保险", "消费", "军工", "航天", "低空", "通信", "化工", "煤炭",
+            "证监会", "交易所", "IPO", "分红", "回购", "增持", "减持", "并购", "重组", "业绩", "财报", "订单", "涨价", "产能",
+            "A股", "港股", "美股", "纳指", "恒指", "ETF", "北向", "南向", "两融", "放量", "缩量", "午评", "收评"
+    );
+
+    /**
+     * 过滤掉礼节性外交/非财经政务噪音，仅保留与大盘宏观、行业赛道或 ETF 真正相关的盘中要闻，
+     * 并按「有明确方向与高权重优先 + 时间倒序」提纯至前 45 条。
+     */
+    static List<OvernightEventItem> curateIntradayEvents(List<OvernightEventItem> raw) {
+        if (raw == null || raw.isEmpty()) return List.of();
+        List<OvernightEventItem> kept = new ArrayList<>(Math.min(raw.size(), 60));
+        for (OvernightEventItem ev : raw) {
+            if (ev == null || ev.title() == null || ev.title().isBlank()) continue;
+            if (!isMarketRelevantIntradayEvent(ev)) continue;
+            kept.add(ev);
+        }
+        kept.sort(Comparator
+                .comparingInt(IntradayBriefingEngine::eventDisplayScore).reversed()
+                .thenComparing(ev -> ev.publishedAt() == null ? "" : ev.publishedAt(), Comparator.reverseOrder()));
+        return kept.size() <= 45 ? List.copyOf(kept) : List.copyOf(kept.subList(0, 45));
+    }
+
+    static boolean isMarketRelevantIntradayEvent(OvernightEventItem ev) {
+        String title = ev.title() == null ? "" : ev.title();
+        boolean hasMarketKw = containsAny(title, HARD_MARKET_KEYWORDS);
+        boolean isProtocolNoise = containsAny(title, NON_MARKET_PROTOCOL_KEYWORDS);
+        if (isProtocolNoise && !hasMarketKw) {
+            return false;
+        }
+        boolean hasDirectionalPolarity = NewsRadarDTO.POLARITY_BULLISH.equalsIgnoreCase(ev.polarity())
+                || NewsRadarDTO.POLARITY_BEARISH.equalsIgnoreCase(ev.polarity())
+                || NewsRadarDTO.POLARITY_MIXED.equalsIgnoreCase(ev.polarity());
+        boolean hitsSpecificSectorEtf = false;
+        if (ev.impacts() != null) {
+            for (ImpactTarget imp : ev.impacts()) {
+                if (imp == null || imp.code() == null) continue;
+                if (!BROAD_GENERIC_CODES.contains(imp.code())) {
+                    hitsSpecificSectorEtf = true;
+                    break;
+                }
+            }
+        }
+        if (hitsSpecificSectorEtf) return true;
+        if (hasMarketKw && (hasDirectionalPolarity || "L1".equalsIgnoreCase(ev.tier()) || ev.importanceScore() >= 70)) {
+            return true;
+        }
+        return hasDirectionalPolarity && ev.importanceScore() >= 75 && hasMarketKw;
+    }
+
+    private static int eventDisplayScore(OvernightEventItem ev) {
+        int score = ev.importanceScore();
+        if ("L1".equalsIgnoreCase(ev.tier())) score += 25;
+        else if ("L2".equalsIgnoreCase(ev.tier())) score += 12;
+        if (NewsRadarDTO.POLARITY_BULLISH.equalsIgnoreCase(ev.polarity())
+                || NewsRadarDTO.POLARITY_BEARISH.equalsIgnoreCase(ev.polarity())) {
+            score += 18;
+        }
+        if (ev.impacts() != null && ev.impacts().stream().anyMatch(i -> i != null && !BROAD_GENERIC_CODES.contains(i.code()))) {
+            score += 15;
+        }
+        return score;
+    }
+
+    private static boolean containsAny(String text, List<String> kws) {
+        if (text == null || text.isEmpty()) return false;
+        for (String kw : kws) {
+            if (text.contains(kw)) return true;
+        }
+        return false;
     }
 
     private static int stancePriority(String stance) {

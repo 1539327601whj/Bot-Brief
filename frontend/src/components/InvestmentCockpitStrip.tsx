@@ -109,7 +109,7 @@ export default function InvestmentCockpitStrip({ isAdmin, isDemo }: Props) {
       </div>
 
       {(isAdmin || isDemo) && (
-        <Link to="/market-watch" className="cockpit-premarket-bar">
+        <Link to="/market-watch?view=premarket" className="cockpit-premarket-bar">
           <div className="cockpit-pm-left">
             <span className="cockpit-tag is-teal">🌅 盘前 ETF 作战简报</span>
             {preMarket?.available ? (
