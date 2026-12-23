@@ -181,16 +181,39 @@ class MarketPulseAdvancedFeaturesTest {
         gf[3] = "24186.78";
         gf[30] = "2026-12-04 17:15:59";
         gf[32] = "-2.37";
-        MarketPulseClient.parseTencentGlobalQuotes("v_usIXIC=\"" + String.join("~", gf) + "\";", specBySym, globals);
+        String[] hxc = new String[36];
+        for (int i = 0; i < hxc.length; i++) hxc[i] = "0";
+        hxc[1] = "纳斯达克中国金龙指数";
+        hxc[2] = ".HXC";
+        hxc[3] = "5492.09";
+        hxc[30] = "2026-12-22 17:15:59";
+        hxc[32] = "1.24";
+        MarketPulseClient.parseTencentGlobalQuotes(
+                "v_usIXIC=\"" + String.join("~", gf) + "\";\nv_usHXC=\"" + String.join("~", hxc) + "\";",
+                specBySym, globals);
 
         String sinaGlobal = """
+                var hq_str_gb_sox="费交所半导体股指数,9662.6352,-4.57,2026-12-23 06:16:01,-462.9811";
+                var hq_str_znb_NKY="日经225,60413.3100,-600.29,-0.98,2:12 AM,1759126320,2026-12-23,09:50:05";
                 var hq_str_hf_CHA50CFD="12673.090,,12670.000,12672.000,12690.000,12651.000,20:34:44,12660.000,12662.000,982777,59,22,2026-12-07,富时中国A50期货";
+                var hq_str_hf_OIL="90.966,,90.970,90.980,91.440,90.920,09:50:28,91.340,91.300,0,1,12,2026-12-23,布伦特原油,4609";
+                var hq_str_DINIW="09:50:40,106.1664,106.1664,106.1310,885,106.1468,106.1825,106.0940,106.1664,美元指数,2026-12-23";
                 var hq_str_fx_susdcnh="20:34:38,6.666200,6.666300,6.665000,78,6.664500,6.670300,6.662500,6.666200,离岸人民币（香港）,0.020000";
                 """;
         MarketPulseClient.parseSinaGlobalQuotes(sinaGlobal, specBySym, globals);
 
-        assertThat(globals).containsKeys("usIXIC", "hf_CHA50CFD", "fx_susdcnh");
+        assertThat(globals).containsKeys("usIXIC", "usHXC", "gb_sox", "znb_NKY", "hf_CHA50CFD", "hf_OIL", "DINIW", "fx_susdcnh");
         assertThat(globals.get("usIXIC").pctChange()).isEqualByComparingTo("-2.37");
+        assertThat(globals.get("usHXC").price()).isEqualByComparingTo("5492.09");
+        assertThat(globals.get("usHXC").pctChange()).isEqualByComparingTo("1.24");
+        assertThat(globals.get("gb_sox").price()).isEqualByComparingTo("9662.64");
+        assertThat(globals.get("gb_sox").pctChange()).isEqualByComparingTo("-4.57");
+        assertThat(globals.get("znb_NKY").price()).isEqualByComparingTo("60413.31");
+        assertThat(globals.get("znb_NKY").pctChange()).isEqualByComparingTo("-0.98");
+        assertThat(globals.get("hf_OIL").price()).isEqualByComparingTo("90.97");
+        assertThat(globals.get("hf_OIL").pctChange()).isEqualByComparingTo("-0.41");
+        assertThat(globals.get("DINIW").price()).isEqualByComparingTo("106.17");
+        assertThat(globals.get("DINIW").pctChange()).isEqualByComparingTo("0.03");
         assertThat(globals.get("hf_CHA50CFD").price()).isEqualByComparingTo("12673.09");
         assertThat(globals.get("fx_susdcnh").price()).isEqualByComparingTo("6.6662");
     }

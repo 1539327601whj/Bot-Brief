@@ -41,7 +41,7 @@ import java.util.TreeMap;
  * <ul>
  *   <li>腾讯行情（88 字段）：[3]现价、[4]昨收、[5]今开、[31]涨跌额、[32]涨跌幅%、[33]最高、[34]最低、
  *       [37]成交额(万)、[45]总市值/规模(亿)、[49]量比、[77]ETF实时折溢价率%、[78]ETF实时IOPV参考净值。</li>
- *   <li>全球隔夜风向：腾讯 {@code usIXIC,usINX,hkHSI,hkHSTECH} + 新浪 {@code hf_CHA50CFD,hf_GC,fx_susdcnh}。</li>
+ *   <li>全球隔夜风向：腾讯 {@code usIXIC,usINX,usHXC,hkHSI,hkHSTECH} + 新浪 {@code gb_sox,znb_NKY,hf_CHA50CFD,hf_OIL,hf_GC,DINIW,fx_susdcnh}。</li>
  * </ul>
  */
 @Slf4j
@@ -68,8 +68,8 @@ public class MarketPulseClient {
     static final String SINA_QUOTE_URL = "https://hq.sinajs.cn/list=";
     static final String SINA_REFERER = "https://finance.sina.com.cn/";
 
-    static final String TENCENT_GLOBAL_QUERY = "usIXIC,usINX,hkHSI,hkHSTECH";
-    static final String SINA_GLOBAL_QUERY = "hf_CHA50CFD,hf_GC,fx_susdcnh";
+    static final String TENCENT_GLOBAL_QUERY = "usIXIC,usINX,usHXC,hkHSI,hkHSTECH";
+    static final String SINA_GLOBAL_QUERY = "gb_sox,znb_NKY,hf_CHA50CFD,hf_OIL,hf_GC,DINIW,fx_susdcnh";
 
     static final String SOHU_HIS_HQ_URL = "https://q.stock.sohu.com/hisHq";
     static final String SOHU_REFERER = "https://q.stock.sohu.com/";
@@ -319,7 +319,7 @@ public class MarketPulseClient {
             String[] f = payload.split(",", -1);
 
             if (rawSym.startsWith("hf_") && f.length >= 13) {
-                // 新浪国际期货：[0]最新价, [6]时间, [7]昨结算, [12]日期
+                // 新浪国际期货（A50/原油/黄金）：[0]最新价, [6]时间, [7]昨结算, [12]日期
                 BigDecimal price = positiveOrNull(MarketDataClient.parseDecimal(f[0]));
                 BigDecimal prevSettle = positiveOrNull(MarketDataClient.parseDecimal(f[7]));
                 if (price == null) continue;
@@ -329,16 +329,43 @@ public class MarketPulseClient {
                         spec.symbol(), spec.name(), spec.regionTag(),
                         price.setScale(2, RoundingMode.HALF_UP), pct, qt
                 ));
-            } else if ("fx_susdcnh".equals(rawSym) && f.length >= 10) {
-                // 新浪外汇：[0]时间, [1]现价, [3]昨收, [8]现价
+            } else if (rawSym.startsWith("gb_") && f.length >= 4) {
+                // 新浪美股/行业指数（如费城半导体 gb_sox）：[0]名称, [1]最新价, [2]涨跌幅%, [3]时间
+                BigDecimal price = positiveOrNull(MarketDataClient.parseDecimal(f[1]));
+                BigDecimal pct = MarketDataClient.parseDecimal(f[2]);
+                if (price == null) continue;
+                out.put(spec.symbol(), new GlobalBenchmarkCard(
+                        spec.symbol(), spec.name(), spec.regionTag(),
+                        price.setScale(2, RoundingMode.HALF_UP),
+                        pct == null ? null : pct.setScale(2, RoundingMode.HALF_UP),
+                        f[3].trim()
+                ));
+            } else if ((rawSym.startsWith("znb_") || rawSym.startsWith("b_")) && f.length >= 4) {
+                // 新浪亚太/全球指数（如日经225 znb_NKY）：[0]名称, [1]最新价, [2]涨跌额, [3]涨跌幅%, [6]日期, [7]时间
+                BigDecimal price = positiveOrNull(MarketDataClient.parseDecimal(f[1]));
+                BigDecimal pct = MarketDataClient.parseDecimal(f[3]);
+                if (price == null) continue;
+                String qt = f.length >= 8 ? (f[6].trim() + " " + f[7].trim()).trim() : null;
+                out.put(spec.symbol(), new GlobalBenchmarkCard(
+                        spec.symbol(), spec.name(), spec.regionTag(),
+                        price.setScale(2, RoundingMode.HALF_UP),
+                        pct == null ? null : pct.setScale(2, RoundingMode.HALF_UP),
+                        qt
+                ));
+            } else if (("fx_susdcnh".equals(rawSym) || "DINIW".equals(rawSym)) && f.length >= 10) {
+                // 新浪外汇/美元指数：[0]时间, [1]现价, [3]昨收, [8]现价
                 BigDecimal price = positiveOrNull(MarketDataClient.parseDecimal(f[8]));
                 if (price == null) price = positiveOrNull(MarketDataClient.parseDecimal(f[1]));
                 BigDecimal prev = positiveOrNull(MarketDataClient.parseDecimal(f[3]));
                 if (price == null) continue;
                 BigDecimal pct = AltQuoteSource.derivedPctChange(price, prev);
+                int scale = "fx_susdcnh".equals(rawSym) ? 4 : 2;
+                String qt = f.length >= 11 && !f[10].isBlank() && f[10].trim().matches("\\d{4}-\\d{2}-\\d{2}")
+                        ? (f[10].trim() + " " + f[0].trim()).trim()
+                        : f[0].trim();
                 out.put(spec.symbol(), new GlobalBenchmarkCard(
                         spec.symbol(), spec.name(), spec.regionTag(),
-                        price.setScale(4, RoundingMode.HALF_UP), pct, f[0].trim()
+                        price.setScale(scale, RoundingMode.HALF_UP), pct, qt
                 ));
             }
         }

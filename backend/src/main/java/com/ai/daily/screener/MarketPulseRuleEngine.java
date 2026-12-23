@@ -83,14 +83,19 @@ public final class MarketPulseRuleEngine {
             new IndexSpec("bj899050", "899050", "北证50")
     );
 
-    /** 顶部全球隔夜与跨市场风向指标定义。 */
+    /** 顶部全球隔夜与跨市场风向指标定义（12 项：美股/芯片/中概/港股/亚太/A50/油金/美元与人民币）。 */
     public static final List<GlobalSpec> GLOBAL_BENCHMARKS = List.of(
             new GlobalSpec("usIXIC", "纳斯达克", "美股隔夜"),
             new GlobalSpec("usINX", "标普500", "美股隔夜"),
+            new GlobalSpec("gb_sox", "费城半导体", "全球芯片"),
+            new GlobalSpec("usHXC", "中国金龙", "中概隔夜"),
             new GlobalSpec("hkHSI", "恒生指数", "港股联动"),
             new GlobalSpec("hkHSTECH", "恒生科技", "港股联动"),
+            new GlobalSpec("znb_NKY", "日经225", "亚太风向"),
             new GlobalSpec("hf_CHA50CFD", "富时A50期指", "期指风向"),
+            new GlobalSpec("hf_OIL", "布伦特原油", "能源地缘"),
             new GlobalSpec("hf_GC", "纽约黄金", "商品避险"),
+            new GlobalSpec("DINIW", "美元指数", "美元强弱"),
             new GlobalSpec("fx_susdcnh", "离岸人民币", "汇率风向")
     );
 

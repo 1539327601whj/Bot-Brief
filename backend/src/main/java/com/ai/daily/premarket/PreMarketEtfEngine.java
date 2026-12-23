@@ -822,14 +822,36 @@ public final class PreMarketEtfEngine {
                 addGlobal(map, "512480", g.name(), g.pctChange(), up, "纳指隔夜" + pctText);
             } else if ("usINX".equals(sym)) {
                 addGlobal(map, "513500", g.name(), g.pctChange(), up, "标普隔夜" + pctText);
+            } else if ("gb_sox".equals(sym)) {
+                addGlobal(map, "512480", g.name(), g.pctChange(), up, "费城半导体" + pctText);
+                addGlobal(map, "588000", g.name(), g.pctChange(), up, "费城半导体" + pctText);
+                addGlobal(map, "515070", g.name(), g.pctChange(), up, "全球芯片" + pctText);
+            } else if ("usHXC".equals(sym)) {
+                addGlobal(map, "513050", g.name(), g.pctChange(), up, "中国金龙" + pctText);
+                addGlobal(map, "513180", g.name(), g.pctChange(), up, "中国金龙" + pctText);
             } else if ("hkHSTECH".equals(sym) || "hkHSI".equals(sym)) {
                 addGlobal(map, "513180", g.name(), g.pctChange(), up, g.name() + pctText);
                 addGlobal(map, "513050", g.name(), g.pctChange(), up, g.name() + pctText);
+            } else if ("hf_OIL".equals(sym)) {
+                // 油价大幅波动（>= 2%）才纳入能源与地缘避险联动，避免日常小幅波动产生噪音
+                if (g.pctChange().abs().compareTo(new BigDecimal("2.00")) >= 0) {
+                    addGlobal(map, "159981", g.name(), g.pctChange(), up, "布伦特原油" + pctText);
+                    if (up) {
+                        addGlobal(map, "518880", g.name(), g.pctChange(), true, "油价走高/地缘避险" + pctText);
+                    }
+                }
             } else if ("hf_GC".equals(sym)) {
                 addGlobal(map, "518880", g.name(), g.pctChange(), up, "国际金价" + pctText);
             } else if ("hf_CHA50CFD".equals(sym)) {
                 addGlobal(map, "510300", g.name(), g.pctChange(), up, "富时A50" + pctText);
                 addGlobal(map, "510050", g.name(), g.pctChange(), up, "富时A50" + pctText);
+            } else if ("DINIW".equals(sym)) {
+                // 美元走弱（下跌）通常偏利好港股/新兴市场与黄金，美元走强偏压制
+                boolean positiveRisk = !up;
+                addGlobal(map, "513180", g.name(), g.pctChange(), positiveRisk,
+                        positiveRisk ? "美元走弱" + pctText : "美元走强" + pctText);
+                addGlobal(map, "518880", g.name(), g.pctChange(), positiveRisk,
+                        positiveRisk ? "美元走弱" + pctText : "美元走强" + pctText);
             } else if ("fx_susdcnh".equals(sym)) {
                 // 离岸人民币升值（USDCNH 下跌）偏利好中国核心资产
                 boolean positiveChina = !up;
@@ -856,10 +878,16 @@ public final class PreMarketEtfEngine {
         StringBuilder sb = new StringBuilder();
         sb.append("隔夜精选 ").append(headlines.size()).append(" 条核心消息");
         for (GlobalBenchmarkCard g : globals) {
-            if ("usIXIC".equals(g.symbol()) || "hf_CHA50CFD".equals(g.symbol()) || "hf_GC".equals(g.symbol())) {
-                if (g.pctChange() != null) {
-                    sb.append(" · ").append(g.name()).append(" ").append(signedPct(g.pctChange()));
-                }
+            boolean coreAnchor = "usIXIC".equals(g.symbol())
+                    || "usHXC".equals(g.symbol())
+                    || "hf_CHA50CFD".equals(g.symbol())
+                    || "hf_OIL".equals(g.symbol())
+                    || "hf_GC".equals(g.symbol());
+            boolean strongChipMove = "gb_sox".equals(g.symbol())
+                    && g.pctChange() != null
+                    && g.pctChange().abs().compareTo(new BigDecimal("1.50")) >= 0;
+            if ((coreAnchor || strongChipMove) && g.pctChange() != null) {
+                sb.append(" · ").append(g.name()).append(" ").append(signedPct(g.pctChange()));
             }
         }
         if (flow != null && flow.totalAmountYi() != null) {

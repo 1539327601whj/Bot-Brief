@@ -99,8 +99,9 @@ public final class PortfolioBriefingEngine {
             for (GlobalBenchmarkCard g : pulse.overview().globalBenchmarks()) {
                 if (g.pctChange() == null) continue;
                 if (g.pctChange().abs().compareTo(GLOBAL_MOVE_THRESHOLD) < 0) continue;
-                boolean positive = "fx_susdcnh".equals(g.symbol())
-                        ? g.pctChange().signum() < 0   // 离岸人民币升值（汇率下行）偏利好中国资产
+                boolean inverseRisk = "fx_susdcnh".equals(g.symbol()) || "DINIW".equals(g.symbol());
+                boolean positive = inverseRisk
+                        ? g.pctChange().signum() < 0   // 离岸人民币升值或美元走弱偏利好中国/新兴市场资产
                         : g.pctChange().signum() > 0;
                 String pctStr = (g.pctChange().signum() > 0 ? "+" : "") + g.pctChange().setScale(2, RoundingMode.HALF_UP) + "%";
                 String title = g.name() + " " + pctStr + "（" + (g.regionTag() != null ? g.regionTag() : "外盘风向") + "）";
@@ -782,8 +783,30 @@ public final class PortfolioBriefingEngine {
         if (globalId.contains("hf_GC")) {
             return "gold".equals(h.assetGroup()) || name.contains("黄金");
         }
+        if (globalId.contains("hf_OIL")) {
+            return name.contains("油") || name.contains("能源") || name.contains("化工")
+                    || name.contains("煤炭") || name.contains("航运");
+        }
+        if (globalId.contains("usHXC")) {
+            return name.contains("中概") || name.contains("恒生") || name.contains("恒指")
+                    || name.contains("恒科") || name.contains("港股");
+        }
+        if (globalId.contains("gb_sox")) {
+            return name.contains("半导体") || name.contains("芯片") || name.contains("科创")
+                    || name.contains("人工智能") || name.contains("AI") || name.contains("算力")
+                    || name.contains("纳指");
+        }
+        if (globalId.contains("znb_NKY")) {
+            return name.contains("日经") || name.contains("日本");
+        }
+        if (globalId.contains("DINIW")) {
+            return "overseas".equals(h.assetGroup()) || "gold".equals(h.assetGroup())
+                    || name.contains("港股") || name.contains("恒生") || name.contains("恒指")
+                    || name.contains("中概") || name.contains("黄金");
+        }
         if (globalId.contains("hkHSTECH") || globalId.contains("hkHSI")) {
-            return name.contains("恒生") || name.contains("恒科") || name.contains("中概") || name.contains("港股");
+            return name.contains("恒生") || name.contains("恒指") || name.contains("恒科")
+                    || name.contains("中概") || name.contains("港股");
         }
         if (globalId.contains("usIXIC") || globalId.contains("usINX")) {
             return name.contains("纳指") || name.contains("标普") || name.contains("中概")
