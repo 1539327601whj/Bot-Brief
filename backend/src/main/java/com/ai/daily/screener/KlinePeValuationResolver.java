@@ -2,16 +2,19 @@ package com.ai.daily.screener;
 
 import com.ai.daily.entity.MarketValuationHistory;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.PeValuationSummary;
+import com.ai.daily.screener.OffPoolIndexClient.CsindexMatch;
+import com.ai.daily.screener.OffPoolIndexClient.DanjuanCatalogEntry;
+import com.ai.daily.screener.v2.FactsSnapshot;
+import com.ai.daily.screener.v2.FundProfileClient;
 import com.ai.daily.service.MarketValuationHistoryService;
 import com.ai.daily.warehouse.InstrumentCode;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
-import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -21,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -28,20 +32,22 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <ul>
  *   <li><b>严守同源纪律</b>：中证系指数/ETF 只读中证口径、蛋卷系只读蛋卷口径、A 股个股只读本地东财估值分析，绝不跨源拼接；</li>
- *   <li><b>严守零东财外呼</b>：个股 100% 仅读本地 {@code md_valuation_daily}（缺失时可展示腾讯实时 PE 快照并提示去代码查询同步）；</li>
+ *   <li><b>广泛覆盖场内 ETF</b>：不仅支持 47 只指数池代表 ETF，还通过本地档案表 {@code etf_product_profile} / 天天基金档案识别
+ *       全市场 ETF 真实跟踪标的，依次精确匹配 47 指数池 → 中证官网追踪股票指数（覆盖畜牧养殖/基建工程/卫星产业/科创半导体/白酒/光伏/A500 等数百只指数）→ 蛋卷 63 指数目录；</li>
  *   <li><b>10 年完整优先</b>：指数/ETF 优先读本地 {@code market_valuation_history}，仅当本地跨度不足 10 年或滞后时，温和向同一官方源（中证/蛋卷）拉取长历史并做 30 分钟进程内缓存；</li>
  *   <li><b>绝对隔离容错</b>：任何估值读库或外呼异常均温和降级，绝不影响 K 线主链返回。</li>
  * </ul>
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class KlinePeValuationResolver {
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
     private static final long LIVE_CACHE_OK_MINUTES = 30;
     private static final long LIVE_CACHE_FAIL_MINUTES = 3;
-    private static final int LIVE_CACHE_MAX = 128;
+    private static final long NAME_CACHE_HOURS = 24;
+    private static final long CATALOG_CACHE_HOURS = 6;
+    private static final int LIVE_CACHE_MAX = 256;
     private static final int FULL_10Y_BUFFER_DAYS = 45;
 
     private static final Map<String, String> GLOBAL_TO_POOL_INDEX = Map.of(
@@ -49,11 +55,87 @@ public class KlinePeValuationResolver {
             "hkHSTECH", "HKHSTECH"
     );
 
+    private static final Map<String, String> TRACKING_ALIAS_TO_POOL = Map.ofEntries(
+            Map.entry("纳斯达克100", "NDX"),
+            Map.entry("NASDAQ-100", "NDX"),
+            Map.entry("NASDAQ100", "NDX"),
+            Map.entry("纳指100", "NDX"),
+            Map.entry("标准普尔500", "SP500"),
+            Map.entry("标普500", "SP500"),
+            Map.entry("德国DAX30", "GDAXI"),
+            Map.entry("DAX", "GDAXI"),
+            Map.entry("科创50", "SH000688"),
+            Map.entry("科创100", "SH000698"),
+            Map.entry("科创创业50", "CSI931643"),
+            Map.entry("双创50", "CSI931643"),
+            Map.entry("恒生中国企业", "HKHSCEI"),
+            Map.entry("恒生国企", "HKHSCEI"),
+            Map.entry("恒生港股通新经济", "HKHSSCNE"),
+            Map.entry("恒生中国25", "HSFML25"),
+            Map.entry("中国互联网50", "CSIH30533"),
+            Map.entry("海外中国互联网50", "CSIH30533"),
+            Map.entry("中概互联网50", "CSIH30533"),
+            Map.entry("半导体产品与设备", "CSIH30184"),
+            Map.entry("证券公司", "SZ399975"),
+            Map.entry("可选消费", "SH000989"),
+            Map.entry("信息技术", "SH000993"),
+            Map.entry("原材料", "SH000987"),
+            Map.entry("800金融地产", "SH000934"),
+            Map.entry("央视财经50", "SZ399550"),
+            Map.entry("500行业中性低波动", "CSI930782"),
+            Map.entry("500低波动", "CSI930782"),
+            Map.entry("沪深300红利", "SH000821"),
+            Map.entry("沪深300价值", "SH000919"),
+            Map.entry("锐联基本面50", "SH000925"),
+            Map.entry("基本面50", "SH000925"),
+            Map.entry("人工智能", "CSI930713"),
+            Map.entry("新能源汽车", "CSI930997"),
+            Map.entry("新能源车", "CSI930997"),
+            Map.entry("5G通信", "CSI931079"),
+            Map.entry("动漫游戏", "CSI930901"),
+            Map.entry("红利低波动", "CSIH30269"),
+            Map.entry("红利低波", "CSIH30269"),
+            Map.entry("MSCI中国A股人民币", "CSI716567")
+    );
+
     private final IndexFundPool indexFundPool;
     private final MarketValuationHistoryService valuationHistoryService;
     private final WarehouseRepository warehouseRepository;
     private final OffPoolIndexClient offPoolIndexClient;
     private final ScreenerCache screenerCache;
+    @Nullable
+    private final FundProfileClient fundProfileClient;
+    @Nullable
+    private final EtfObservationStore etfObservationStore;
+
+    @Autowired
+    public KlinePeValuationResolver(
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            WarehouseRepository warehouseRepository,
+            OffPoolIndexClient offPoolIndexClient,
+            ScreenerCache screenerCache,
+            @Nullable FundProfileClient fundProfileClient,
+            @Nullable EtfObservationStore etfObservationStore) {
+        this.indexFundPool = indexFundPool;
+        this.valuationHistoryService = valuationHistoryService;
+        this.warehouseRepository = warehouseRepository;
+        this.offPoolIndexClient = offPoolIndexClient;
+        this.screenerCache = screenerCache;
+        this.fundProfileClient = fundProfileClient;
+        this.etfObservationStore = etfObservationStore;
+    }
+
+    /** 兼容既有 5 参构造器（历史单测零修改）。 */
+    public KlinePeValuationResolver(
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            WarehouseRepository warehouseRepository,
+            OffPoolIndexClient offPoolIndexClient,
+            ScreenerCache screenerCache) {
+        this(indexFundPool, valuationHistoryService, warehouseRepository,
+                offPoolIndexClient, screenerCache, null, null);
+    }
 
     private record CachedLiveSeries(
             List<RollingPercentile.Point> points,
@@ -64,7 +146,16 @@ public class KlinePeValuationResolver {
             boolean ok
     ) {}
 
+    private record CachedTargetInfo(String trackingTarget, String fundType, LocalDateTime at) {}
+
+    private record CachedCsindexLookup(CsindexMatch match, LocalDateTime at) {}
+
+    private record CachedDanjuanCatalog(List<DanjuanCatalogEntry> entries, LocalDateTime at) {}
+
     private final Map<String, CachedLiveSeries> liveSeriesCache = new ConcurrentHashMap<>();
+    private final Map<String, CachedTargetInfo> etfTargetCache = new ConcurrentHashMap<>();
+    private final Map<String, CachedCsindexLookup> csindexNameCache = new ConcurrentHashMap<>();
+    private volatile CachedDanjuanCatalog danjuanCatalogCache;
 
     /**
      * 解析 A 股个股 / 场内 ETF / A 股指数的 PE(TTM) 多周期估值与分位。
@@ -101,19 +192,37 @@ public class KlinePeValuationResolver {
         if (symbol == null || symbol.isBlank()) {
             return GlobalBenchmarkKlineRules.peUnavailable("当前全球指标暂无 PE 口径。");
         }
-        String poolIndexCode = GLOBAL_TO_POOL_INDEX.get(symbol.trim());
+        String sym = symbol.trim();
+        String poolIndexCode = GLOBAL_TO_POOL_INDEX.get(sym);
         if (poolIndexCode != null) {
             IndexFundPool.Fund fund = indexFundPool.byIndexCode(poolIndexCode);
             if (fund != null && fund.hasValuation()) {
                 try {
                     return resolvePoolFund(fund, LocalDate.now(SHANGHAI));
                 } catch (Exception e) {
-                    log.warn("解析全球指标 PE 估值降级 symbol={}: {}", symbol, e.getMessage());
+                    log.warn("解析全球指标 PE 估值降级 symbol={}: {}", sym, e.getMessage());
                 }
             }
         }
-        if ("hf_GC".equals(symbol) || "hf_OIL".equals(symbol) || "DINIW".equals(symbol)
-                || "fx_susdcnh".equals(symbol) || "hf_CHA50CFD".equals(symbol)) {
+        if ("hkHSI".equals(sym)) {
+            CachedLiveSeries live = fetchLiveIndexSeriesCached(
+                    IndexFundPool.SOURCE_DANJUAN, "HKHSI", "蛋卷（蛋卷口径）");
+            if (live != null && live.ok() && live.points().size() >= 2) {
+                return GlobalBenchmarkKlineRules.buildPeValuation(
+                        live.points(), "HKHSI", "恒生指数",
+                        live.source(), live.sourceLabel(), live.frequency(), null);
+            }
+        }
+        if ("usIXIC".equals(sym)) {
+            return GlobalBenchmarkKlineRules.peUnavailable(
+                    "纳斯达克综合指数暂未接入同口径 10 年历史 PE；如需看纳指估值分位，可查看右侧关联标的「纳指ETF国泰」（跟踪纳指100）。");
+        }
+        if ("usHXC".equals(sym)) {
+            return GlobalBenchmarkKlineRules.peUnavailable(
+                    "中国金龙指数暂未接入同口径 10 年历史 PE；如需看中概估值分位，可查看右侧关联标的「中概互联网ETF易方达」。");
+        }
+        if ("hf_GC".equals(sym) || "hf_OIL".equals(sym) || "DINIW".equals(sym)
+                || "fx_susdcnh".equals(sym) || "hf_CHA50CFD".equals(sym)) {
             return GlobalBenchmarkKlineRules.peUnavailable(
                     "商品、外汇与期指类品种无市盈率 PE 口径，下方已保留多周期历史价格分位参考。");
         }
@@ -172,7 +281,7 @@ public class KlinePeValuationResolver {
     }
 
     // ------------------------------------------------------------------
-    // ETF（映射跟踪指数，同源读库/补长）
+    // ETF（四级漏斗：池内直达 → tracking_index_code → 档案跟踪标的匹配池/中证/蛋卷）
     // ------------------------------------------------------------------
 
     private PeValuationSummary resolveEtf(
@@ -180,7 +289,9 @@ public class KlinePeValuationResolver {
             @Nullable WarehouseRows.Instrument meta,
             @Nullable MarketDataClient.EtfQuote liveQuote,
             LocalDate today) {
+        // 1) 指数池代表 ETF 直接命中
         IndexFundPool.Fund fund = indexFundPool.byEtfCode(instrument.rawCode());
+        // 2) 数仓 tracking_index_code 命中
         if (fund == null && meta != null && meta.trackingIndexCode() != null) {
             String tracking = normalizeTrackingIndex(meta.trackingIndexCode());
             if (tracking != null) {
@@ -194,11 +305,61 @@ public class KlinePeValuationResolver {
         String displayName = firstNonBlank(
                 liveQuote == null ? null : liveQuote.name(),
                 meta == null ? null : meta.name());
-        if (displayName != null && displayName.matches(".*(?:黄金|金价|商品|豆粕|有色期货|能化|国债|政金债|城投债|可转债|货币|短融|REIT).*")
-                && !displayName.matches(".*(?:黄金股|黄金产业|金矿).*")) {
+        if (isNonEquityName(displayName)) {
             return GlobalBenchmarkKlineRules.peUnavailable(
                     "商品、黄金、债券及货币类 ETF 无市盈率 PE 口径，下方已保留多周期历史价格分位参考。");
         }
+
+        // 3) 池外 ETF：读取本地 etf_product_profile 或天天基金档案里的真实「跟踪标的」
+        CachedTargetInfo targetInfo = resolveEtfTrackingTarget(instrument.rawCode());
+        if (targetInfo != null && isNonEquityFundType(targetInfo.fundType())) {
+            return GlobalBenchmarkKlineRules.peUnavailable(
+                    "商品、黄金、债券及货币类 ETF 无市盈率 PE 口径，下方已保留多周期历史价格分位参考。");
+        }
+
+        String trackingTarget = targetInfo == null ? null : targetInfo.trackingTarget();
+        if (trackingTarget != null && !trackingTarget.isBlank()) {
+            if (isNonEquityName(trackingTarget)) {
+                return GlobalBenchmarkKlineRules.peUnavailable(
+                        "跟踪「" + trackingTarget + "」（商品/黄金/债券类），无市盈率 PE 口径，下方已保留多周期价格分位参考。");
+            }
+
+            // 3a) 优先按跟踪标的匹配 47 指数池（打通 159928 消费ETF汇添富 -> SH000932 等全部同指数兄弟 ETF）
+            IndexFundPool.Fund matchedPool = matchPoolByTrackingTarget(trackingTarget);
+            if (matchedPool != null && matchedPool.hasValuation()) {
+                return resolvePoolFund(matchedPool, today);
+            }
+
+            // 3b) 池外中证/上证/沪深/科创系股票指数：向中证官网按名称检索 6 位代码并拉取 10~15 年日频 PE
+            if (isCsindexEligibleTarget(trackingTarget)) {
+                CsindexMatch csiMatch = searchCsindexByNameCached(trackingTarget);
+                if (csiMatch != null) {
+                    CachedLiveSeries live = fetchLiveIndexSeriesCached(
+                            IndexFundPool.SOURCE_CSINDEX, csiMatch.indexCode(), "中证官网（中证口径）");
+                    if (live != null && live.ok() && live.points().size() >= 2) {
+                        return GlobalBenchmarkKlineRules.buildPeValuation(
+                                live.points(), csiMatch.indexCode(), csiMatch.indexName(),
+                                live.source(), live.sourceLabel(), live.frequency(), null);
+                    }
+                }
+            }
+
+            // 3c) 蛋卷 63 指数全量目录精确匹配（覆盖深证100、深证红利、恒生指数、国证食品、标普红利等）
+            DanjuanCatalogEntry djMatch = matchDanjuanCatalogByName(trackingTarget);
+            if (djMatch != null) {
+                CachedLiveSeries live = fetchLiveIndexSeriesCached(
+                        IndexFundPool.SOURCE_DANJUAN, djMatch.indexCode(), "蛋卷（蛋卷口径）");
+                if (live != null && live.ok() && live.points().size() >= 2) {
+                    return GlobalBenchmarkKlineRules.buildPeValuation(
+                            live.points(), djMatch.indexCode(), djMatch.name(),
+                            live.source(), live.sourceLabel(), live.frequency(), null);
+                }
+            }
+
+            return GlobalBenchmarkKlineRules.peUnavailable(
+                    "跟踪「" + trackingTarget + "」，该指数暂未接入免费公开历史 PE 数据源，下方已保留多周期价格分位参考。");
+        }
+
         return GlobalBenchmarkKlineRules.peUnavailable(
                 "该场内 ETF 暂未匹配到含历史 PE 的跟踪指数，下方已保留多周期历史价格分位参考。");
     }
@@ -214,7 +375,6 @@ public class KlinePeValuationResolver {
             return resolvePoolFund(fund, today);
         }
 
-        // 池外指数仅按确定性规则路由单一官方源（例如 SH000001 -> 中证 000001；SZ399001 -> 蛋卷 SZ399001），绝不跨源切换
         String indexName = null;
         for (var s : MarketQuotesService.CORE_INDICES) {
             if (s.code().equalsIgnoreCase(code)) {
@@ -266,7 +426,6 @@ public class KlinePeValuationResolver {
                     null);
         }
 
-        // 本地缺失、不足 10 年跨度或滞后时，向同一钉死来源（中证/蛋卷）拉取长历史并走 30 分钟缓存
         CachedLiveSeries live = null;
         if (IndexFundPool.SOURCE_CSINDEX.equals(source) && fund.hasCsindexCode()) {
             live = fetchLiveIndexSeriesCached(IndexFundPool.SOURCE_CSINDEX, fund.csindexCode(), sourceLabel);
@@ -309,6 +468,190 @@ public class KlinePeValuationResolver {
 
         return GlobalBenchmarkKlineRules.peUnavailable(
                 "暂未获取到跟踪指数「" + fund.indexName() + "」的历史 PE 数据，下方已保留多周期价格分位参考。");
+    }
+
+    // ------------------------------------------------------------------
+    // ETF 跟踪标的解析 & 名称匹配工具
+    // ------------------------------------------------------------------
+
+    private CachedTargetInfo resolveEtfTrackingTarget(String etfCode) {
+        if (etfCode == null || etfCode.isBlank()) return null;
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        CachedTargetInfo hit = etfTargetCache.get(etfCode);
+        if (hit != null && Duration.between(hit.at(), now).toHours() < 12) {
+            return hit;
+        }
+
+        // 1) 优先读本地 etf_product_profile（零外呼）
+        if (etfObservationStore != null) {
+            try {
+                Optional<String> storedTarget = etfObservationStore.findTargetName(etfCode);
+                if (storedTarget.isPresent() && !storedTarget.get().isBlank()) {
+                    CachedTargetInfo info = new CachedTargetInfo(storedTarget.get().trim(), null, now);
+                    cacheTarget(etfCode, info);
+                    return info;
+                }
+            } catch (Exception e) {
+                log.debug("读取本地 etf_product_profile 跳过 code={}: {}", etfCode, e.getMessage());
+            }
+        }
+
+        // 2) 回退天天基金档案（FundProfileClient 内置 12h 缓存）
+        if (fundProfileClient != null) {
+            try {
+                FundProfileClient.Result res = fundProfileClient.fetch(etfCode);
+                FactsSnapshot.FundProfile profile = res == null ? null : res.profile();
+                if (profile != null) {
+                    CachedTargetInfo info = new CachedTargetInfo(
+                            profile.trackingTarget(), profile.fundType(), now);
+                    cacheTarget(etfCode, info);
+                    return info;
+                }
+            } catch (Exception e) {
+                log.debug("拉取基金档案跟踪标的跳过 code={}: {}", etfCode, e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    private void cacheTarget(String etfCode, CachedTargetInfo info) {
+        if (etfTargetCache.size() >= LIVE_CACHE_MAX) {
+            etfTargetCache.clear();
+        }
+        etfTargetCache.put(etfCode, info);
+    }
+
+    IndexFundPool.Fund matchPoolByTrackingTarget(String target) {
+        if (target == null || target.isBlank()) return null;
+        String key = OffPoolIndexClient.cleanIndexName(target);
+        if (key.isEmpty()) return null;
+
+        List<IndexFundPool.Fund> exact = indexFundPool.funds().stream()
+                .filter(f -> key.equals(OffPoolIndexClient.cleanIndexName(f.tracking()))
+                        || key.equals(OffPoolIndexClient.cleanIndexName(f.indexName())))
+                .toList();
+        if (exact.size() == 1) {
+            return exact.get(0);
+        }
+
+        // 国证 / 中华交易服务等非中证同主题指数绝不混同冒充池内中证指数
+        String compact = target.replaceAll("\\s+", "");
+        if (compact.startsWith("国证") || compact.startsWith("中华交易服务")) {
+            return null;
+        }
+
+        String canonical = OffPoolIndexClient.canonicalIndexKey(target);
+        if (canonical.isEmpty()) return null;
+
+        String aliased = TRACKING_ALIAS_TO_POOL.get(canonical);
+        if (aliased != null) {
+            IndexFundPool.Fund f = indexFundPool.byIndexCode(aliased);
+            if (f != null) return f;
+        }
+
+        List<IndexFundPool.Fund> canonicalMatches = indexFundPool.funds().stream()
+                .filter(f -> canonical.equals(OffPoolIndexClient.canonicalIndexKey(f.tracking()))
+                        || canonical.equals(OffPoolIndexClient.canonicalIndexKey(f.indexName())))
+                .toList();
+        return canonicalMatches.size() == 1 ? canonicalMatches.get(0) : null;
+    }
+
+    static boolean isCsindexEligibleTarget(String target) {
+        if (target == null || target.isBlank()) return false;
+        String s = target.replaceAll("\\s+", "");
+        if (s.startsWith("国证") || s.startsWith("中华交易服务") || s.startsWith("标普")
+                || s.startsWith("标准普尔") || s.startsWith("纳斯达克") || s.startsWith("道琼斯")
+                || s.startsWith("东京") || s.startsWith("日经") || s.startsWith("富时")
+                || s.startsWith("恒生") || s.startsWith("德国") || s.startsWith("法国")
+                || s.toUpperCase(Locale.ROOT).startsWith("MSCI")
+                || s.toUpperCase(Locale.ROOT).startsWith("NASDAQ")) {
+            return false;
+        }
+        return s.contains("中证") || s.contains("上证") || s.contains("沪深") || s.contains("科创");
+    }
+
+    private CsindexMatch searchCsindexByNameCached(String trackingTarget) {
+        if (offPoolIndexClient == null) return null;
+        String key = OffPoolIndexClient.cleanIndexName(trackingTarget);
+        if (key.isEmpty()) return null;
+
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        CachedCsindexLookup hit = csindexNameCache.get(key);
+        if (hit != null && Duration.between(hit.at(), now).toHours() < NAME_CACHE_HOURS) {
+            return hit.match();
+        }
+        if (screenerCache != null && screenerCache.inCooldown(IndexFundPool.SOURCE_CSINDEX)) {
+            return hit == null ? null : hit.match();
+        }
+        try {
+            CsindexMatch match = offPoolIndexClient.searchCsindexByName(trackingTarget).orElse(null);
+            if (csindexNameCache.size() >= LIVE_CACHE_MAX) {
+                csindexNameCache.clear();
+            }
+            csindexNameCache.put(key, new CachedCsindexLookup(match, now));
+            return match;
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            if (screenerCache != null) {
+                screenerCache.enterCooldown(IndexFundPool.SOURCE_CSINDEX);
+            }
+            return hit == null ? null : hit.match();
+        } catch (Exception e) {
+            log.debug("中证名称检索跳过 target={}: {}", trackingTarget, e.getMessage());
+            return null;
+        }
+    }
+
+    private DanjuanCatalogEntry matchDanjuanCatalogByName(String trackingTarget) {
+        List<DanjuanCatalogEntry> catalog = fetchDanjuanCatalogCached();
+        if (catalog.isEmpty()) return null;
+
+        String cleanTarget = OffPoolIndexClient.cleanIndexName(trackingTarget);
+        String canonTarget = OffPoolIndexClient.canonicalIndexKey(trackingTarget);
+        if (cleanTarget.isEmpty()) return null;
+
+        // 1) 精确匹配
+        for (DanjuanCatalogEntry e : catalog) {
+            if (cleanTarget.equalsIgnoreCase(OffPoolIndexClient.cleanIndexName(e.name()))) {
+                return e;
+            }
+        }
+        // 2) 规范名唯一匹配（仅在非国证或蛋卷本身即为国证项时允许）
+        boolean targetIsGuozheng = trackingTarget.replaceAll("\\s+", "").startsWith("国证");
+        List<DanjuanCatalogEntry> matches = catalog.stream()
+                .filter(e -> {
+                    boolean entryIsGuozheng = e.name().startsWith("国证");
+                    if (targetIsGuozheng != entryIsGuozheng) return false;
+                    return !canonTarget.isEmpty()
+                            && canonTarget.equals(OffPoolIndexClient.canonicalIndexKey(e.name()));
+                })
+                .toList();
+        return matches.size() == 1 ? matches.get(0) : null;
+    }
+
+    private List<DanjuanCatalogEntry> fetchDanjuanCatalogCached() {
+        if (offPoolIndexClient == null) return List.of();
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        CachedDanjuanCatalog hit = danjuanCatalogCache;
+        if (hit != null && Duration.between(hit.at(), now).toHours() < CATALOG_CACHE_HOURS) {
+            return hit.entries();
+        }
+        if (screenerCache != null && screenerCache.inCooldown(IndexFundPool.SOURCE_DANJUAN)) {
+            return hit == null ? List.of() : hit.entries();
+        }
+        try {
+            List<DanjuanCatalogEntry> entries = offPoolIndexClient.fetchDanjuanCatalog();
+            if (entries != null && !entries.isEmpty()) {
+                danjuanCatalogCache = new CachedDanjuanCatalog(List.copyOf(entries), now);
+                return entries;
+            }
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            if (screenerCache != null) {
+                screenerCache.enterCooldown(IndexFundPool.SOURCE_DANJUAN);
+            }
+        } catch (Exception e) {
+            log.debug("拉取蛋卷全量目录跳过: {}", e.getMessage());
+        }
+        return hit == null ? List.of() : hit.entries();
     }
 
     private List<RollingPercentile.Point> loadDbIndexPePoints(
@@ -417,6 +760,16 @@ public class KlinePeValuationResolver {
         long spanDays = ChronoUnit.DAYS.between(asc.get(0).date(), asc.get(asc.size() - 1).date());
         double avgGap = spanDays / (double) (asc.size() - 1);
         return avgGap >= 4.5 ? "weekly" : "daily";
+    }
+
+    private static boolean isNonEquityName(String name) {
+        if (name == null || name.isBlank()) return false;
+        return name.matches(".*(?:黄金|金价|上海金|Au99|商品|豆粕|有色期货|能化期货|国债|政金债|城投债|信用债|可转债|货币|短融|REIT).*")
+                && !name.matches(".*(?:黄金股|黄金产业|金矿).*");
+    }
+
+    private static boolean isNonEquityFundType(String fundType) {
+        return fundType != null && fundType.matches(".*(?:债券|货币|商品|黄金|REIT).*");
     }
 
     private static String sourceLabelOf(IndexFundPool.Fund fund) {

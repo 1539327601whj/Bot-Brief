@@ -3,6 +3,9 @@ package com.ai.daily.screener;
 import com.ai.daily.entity.MarketValuationHistory;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.PeHorizonWindow;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.PeValuationSummary;
+import com.ai.daily.screener.OffPoolIndexClient.CsindexMatch;
+import com.ai.daily.screener.v2.FactsSnapshot;
+import com.ai.daily.screener.v2.FundProfileClient;
 import com.ai.daily.service.MarketValuationHistoryService;
 import com.ai.daily.warehouse.InstrumentCode;
 import com.ai.daily.warehouse.WarehouseRepository;
@@ -15,6 +18,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -217,9 +222,119 @@ class KlinePeValuationResolverTest {
         assertThat(catl.hasHistory()).isFalse();
         assertThat(catl.currentPe()).isEqualByComparingTo("21.85");
 
-        // 场景 E：全球指标 纽约黄金 无 PE，标普 500 映射 SP500
+        // 场景 E：全球指标 纽约黄金 无 PE，纳斯达克综合提示右侧纳指ETF
         PeValuationSummary gc = resolver.resolveForGlobalSymbol("hf_GC");
         assertThat(gc.available()).isFalse();
         assertThat(gc.note()).contains("商品、外汇");
+
+        PeValuationSummary ixic = resolver.resolveForGlobalSymbol("usIXIC");
+        assertThat(ixic.available()).isFalse();
+        assertThat(ixic.note()).contains("纳指ETF");
+    }
+
+    @Test
+    void resolvesOffPoolEtfsViaTrackingTargetAndGlobalHangSengViaDanjuan() {
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        MarketValuationHistoryService valSvc = mock(MarketValuationHistoryService.class);
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        OffPoolIndexClient offPool = mock(OffPoolIndexClient.class);
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        FundProfileClient profileClient = mock(FundProfileClient.class);
+        EtfObservationStore obsStore = mock(EtfObservationStore.class);
+
+        KlinePeValuationResolver resolver = new KlinePeValuationResolver(
+                pool, valSvc, repo, offPool, cache, profileClient, obsStore);
+        LocalDate today = LocalDate.now();
+
+        // 1) 159928（消费ETF汇添富）不在 47 池内，但通过跟踪标的「中证主要消费指数」精确命中池内 SH000932
+        when(obsStore.findTargetName("159928")).thenReturn(Optional.of("中证主要消费指数"));
+        List<MarketValuationHistory> consDb = new ArrayList<>();
+        for (LocalDate d = today.minusYears(10).minusMonths(3); !d.isAfter(today); d = d.plusDays(5)) {
+            MarketValuationHistory h = new MarketValuationHistory();
+            h.setIndexCode("SH000932");
+            h.setTradeDate(d);
+            h.setPeTtm(new BigDecimal("23.70"));
+            h.setPePercentile(new BigDecimal("22.0"));
+            consDb.add(h);
+        }
+        when(valSvc.historyBetween(eq("SH000932"), eq(IndexFundPool.METHOD_CSINDEX_ROLLING_10Y), any(), any()))
+                .thenReturn(consDb);
+
+        PeValuationSummary cons = resolver.resolveForInstrument(InstrumentCode.etf("159928", "SZ"), null, null);
+        assertThat(cons.available()).isTrue();
+        assertThat(cons.targetIndexCode()).isEqualTo("SH000932");
+        assertThat(cons.windows()).allMatch(PeHorizonWindow::covered);
+        verify(offPool, never()).searchCsindexByName(any());
+
+        // 2) 159865（养殖ETF国泰）通过基金档案识别「中证畜牧养殖指数」→ 中证名称检索 930707 → 完整 10 年日频 PE
+        when(obsStore.findTargetName("159865")).thenReturn(Optional.empty());
+        FactsSnapshot.FundProfile pigProfile = new FactsSnapshot.FundProfile(
+                "159865", "养殖ETF", "国泰中证畜牧养殖ETF", "指数型-股票",
+                null, null, null, null, null, null, null, null, null, null,
+                "中证畜牧养殖指数", null, null, null, "test");
+        when(profileClient.fetch("159865")).thenReturn(new FundProfileClient.Result(pigProfile, null, false));
+        when(offPool.searchCsindexByName("中证畜牧养殖指数"))
+                .thenReturn(Optional.of(new CsindexMatch("930707", "中证畜牧养殖指数")));
+
+        List<RollingPercentile.Point> pigPe = new ArrayList<>();
+        for (LocalDate d = today.minusYears(10).minusMonths(4); !d.isAfter(today); d = d.plusDays(3)) {
+            pigPe.add(new RollingPercentile.Point(d, new BigDecimal("24.47")));
+        }
+        when(offPool.fetch(new OffPoolIndexResolver.Route(OffPoolIndexResolver.Source.CSINDEX, "930707", "中证口径")))
+                .thenReturn(OffPoolIndexClient.Result.ok(
+                        IndexFundPool.SOURCE_CSINDEX, "中证口径", IndexFundPool.METHOD_CSINDEX_ROLLING_10Y,
+                        "中证畜牧养殖指数", new BigDecimal("24.47"), new BigDecimal("40.0"), today, pigPe));
+
+        PeValuationSummary pig = resolver.resolveForInstrument(InstrumentCode.etf("159865", "SZ"), null, null);
+        assertThat(pig.available()).isTrue();
+        assertThat(pig.targetIndexCode()).isEqualTo("930707");
+        assertThat(pig.currentPe()).isEqualByComparingTo("24.47");
+        assertThat(pig.windows()).allMatch(PeHorizonWindow::covered);
+
+        // 3) 159530（机器人ETF，跟踪国证机器人产业指数）绝不误查中证，诚实说明跟踪标的
+        when(obsStore.findTargetName("159530")).thenReturn(Optional.of("国证机器人产业指数"));
+        when(offPool.fetchDanjuanCatalog()).thenReturn(List.of());
+        PeValuationSummary robot = resolver.resolveForInstrument(InstrumentCode.etf("159530", "SZ"), null, null);
+        assertThat(robot.available()).isFalse();
+        assertThat(robot.note()).contains("国证机器人产业指数");
+        verify(offPool, never()).searchCsindexByName("国证机器人产业指数");
+
+        // 4) 全球指标 hkHSI（恒生指数）命中蛋卷 HKHSI 10 年周频 PE
+        List<RollingPercentile.Point> hsiPe = new ArrayList<>();
+        for (LocalDate d = today.minusYears(10).minusDays(7); !d.isAfter(today); d = d.plusWeeks(1)) {
+            hsiPe.add(new RollingPercentile.Point(d, new BigDecimal("10.06")));
+        }
+        when(offPool.fetchDanjuanHistory("HKHSI")).thenReturn(OffPoolIndexClient.Result.ok(
+                IndexFundPool.SOURCE_DANJUAN, "蛋卷口径", IndexFundPool.METHOD_DANJUAN,
+                "恒生指数", new BigDecimal("10.06"), new BigDecimal("35.0"), today, hsiPe));
+        PeValuationSummary hsi = resolver.resolveForGlobalSymbol("hkHSI");
+        assertThat(hsi.available()).isTrue();
+        assertThat(hsi.targetIndexCode()).isEqualTo("HKHSI");
+        assertThat(hsi.windows()).allMatch(PeHorizonWindow::covered);
+    }
+
+    @Test
+    void picksExactCsindexEquityMatchAndRejectsBondsAndFalsePositives() {
+        // 中证国防指数不能被中证国安截胡
+        List<Map<String, Object>> defenseRows = List.of(
+                Map.of("indexCode", "399813", "indexName", "中证国安", "assetsClassify", "股票", "currency", "人民币"),
+                Map.of("indexCode", "399973", "indexName", "中证国防", "assetsClassify", "股票", "currency", "人民币")
+        );
+        assertThat(OffPoolIndexClient.pickBestCsindexMatch("中证国防指数", defenseRows))
+                .contains(new CsindexMatch("399973", "中证国防"));
+
+        // 科创板前缀规范化匹配 950125 科创半导体材料设备，且过滤固定收益债指
+        List<Map<String, Object>> starSemiRows = List.of(
+                Map.of("indexCode", "932229", "indexName", "科创半导体信用债", "assetsClassify", "固定收益", "currency", "人民币"),
+                Map.of("indexCode", "950125", "indexName", "科创半导体材料设备", "assetsClassify", "股票", "currency", "人民币")
+        );
+        assertThat(OffPoolIndexClient.pickBestCsindexMatch("上证科创板半导体材料设备主题指数", starSemiRows))
+                .contains(new CsindexMatch("950125", "科创半导体材料设备"));
+
+        // 无关名称不得误匹配
+        List<Map<String, Object>> unrelated = List.of(
+                Map.of("indexCode", "399813", "indexName", "中证国安", "assetsClassify", "股票", "currency", "人民币")
+        );
+        assertThat(OffPoolIndexClient.pickBestCsindexMatch("中证国防指数", unrelated)).isEmpty();
     }
 }

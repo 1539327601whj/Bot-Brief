@@ -1,12 +1,21 @@
 package com.ai.daily.screener;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -14,7 +23,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -48,7 +59,13 @@ public class OffPoolIndexClient {
 
     static final String CSINDEX_URL =
             "https://www.csindex.com.cn/csindex-home/perf/indexCsiDsPe";
+    static final String CSINDEX_SEARCH_URL =
+            "https://www.csindex.com.cn/csindex-home/index-list/query-index-item";
+    static final String CSINDEX_BASIC_INFO_URL =
+            "https://www.csindex.com.cn/csindex-home/indexInfo/index-basic-info/";
     static final String CSINDEX_REFERER = "https://www.csindex.com.cn/";
+    private static final Pattern CSINDEX_CODE = Pattern.compile("[0-9A-Za-z]{6}");
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     /** 中证官网的 {@code tradeDate} 是**紧凑的 YYYYMMDD**（{@code 20110628}），不是 ISO。 */
     static final Pattern CSINDEX_DAY = Pattern.compile("\\d{8}");
@@ -421,6 +438,231 @@ public class OffPoolIndexClient {
             return null;
         }
         return raw.multiply(BigDecimal.valueOf(100));
+    }
+
+    // ------------------------------------------------------------------
+    // 池外 ETF 跟踪指数名称解析（中证追踪股票指数检索 + 蛋卷全量目录）
+    // ------------------------------------------------------------------
+
+    public record CsindexMatch(String indexCode, String indexName) {}
+
+    public record DanjuanCatalogEntry(String indexCode, String name) {}
+
+    /**
+     * 按官方跟踪指数名称在中证官网检索已发产品的股票指数代码（如「中证畜牧养殖指数」→ {@code 930707}）。
+     * 仅返回严格名称匹配的股票类指数，杜绝跨类或模糊误配。
+     */
+    @SuppressWarnings("unchecked")
+    public Optional<CsindexMatch> searchCsindexByName(String trackingTarget) {
+        String cleanQuery = cleanIndexName(trackingTarget);
+        if (cleanQuery.isBlank()) return Optional.empty();
+        try {
+            Map<String, Object> filter = new LinkedHashMap<>();
+            filter.put("ifCustomized", null);
+            filter.put("ifTracked", "是");
+            filter.put("ifWeightCapped", null);
+            filter.put("indexCompliance", null);
+            filter.put("hotSpot", null);
+            filter.put("indexClassify", null);
+            filter.put("currency", null);
+            filter.put("region", null);
+            filter.put("assetClass", null);
+            filter.put("indexSeries", null);
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("sorter", Map.of("sortField", "null"));
+            payload.put("pager", Map.of("pageNum", 1, "pageSize", 10));
+            payload.put("indexFilter", filter);
+            payload.put("searchInput", cleanQuery);
+
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.set("Referer", CSINDEX_REFERER);
+            headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+            headers.set("Accept", "application/json, text/plain, */*");
+
+            byte[] reqBytes = JSON.writeValueAsBytes(payload);
+            ResponseEntity<byte[]> resp = restTemplate.exchange(
+                    URI.create(CSINDEX_SEARCH_URL),
+                    HttpMethod.POST,
+                    new HttpEntity<>(reqBytes, headers),
+                    byte[].class);
+            byte[] raw = resp.getBody();
+            if (raw == null || raw.length == 0) return Optional.empty();
+
+            Map<String, Object> body = JSON.readValue(
+                    new String(raw, StandardCharsets.UTF_8),
+                    new TypeReference<Map<String, Object>>() {});
+            if (!"200".equals(String.valueOf(body.get("code"))) || !Boolean.TRUE.equals(body.get("success"))) {
+                return Optional.empty();
+            }
+            Object data = body.get("data");
+            if (!(data instanceof List<?> list) || list.isEmpty()) {
+                return Optional.empty();
+            }
+            List<Map<String, Object>> rows = new ArrayList<>(list.size());
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> m) {
+                    rows.add((Map<String, Object>) m);
+                }
+            }
+            return resolveCsindexCandidate(trackingTarget, rows);
+        } catch (HttpStatusCodeException e) {
+            if (e.getStatusCode().value() == 429 || e.getStatusCode().value() == 403) {
+                throw new MarketDataException.MarketDataRateLimitedException(
+                        "中证指数检索被限流（HTTP " + e.getStatusCode().value() + "）");
+            }
+            log.debug("中证指数名检索失败 target={}: {}", trackingTarget, e.getMessage());
+            return Optional.empty();
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            throw e;
+        } catch (Exception e) {
+            log.debug("中证指数名检索跳过 target={}: {}", trackingTarget, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * 先按简称精确匹配；若存在多个候选股票指数且简称均未精确命中（如「中证畜牧养殖指数」同时返回
+     * 930707 中证畜牧 与 931946 畜牧养殖），调用官方 basic-info 核对 {@code indexFullNameCn} 全称消歧，
+     * 杜绝把「中证畜牧养殖产业指数」当成「中证畜牧养殖指数」。
+     */
+    private Optional<CsindexMatch> resolveCsindexCandidate(
+            String trackingTarget, List<Map<String, Object>> rows) {
+        String cleanQuery = cleanIndexName(trackingTarget);
+        List<CsindexMatch> equityRows = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            if (!"股票".equals(text(r.get("assetsClassify")))) continue;
+            String code = text(r.get("indexCode"));
+            String name = text(r.get("indexName"));
+            if (code == null || !CSINDEX_CODE.matcher(code).matches() || name == null) continue;
+            CsindexMatch m = new CsindexMatch(code.toUpperCase(Locale.ROOT), name);
+            if (cleanIndexName(name).equalsIgnoreCase(cleanQuery)) {
+                return Optional.of(m);
+            }
+            equityRows.add(m);
+        }
+        if (equityRows.size() >= 2) {
+            int probeLimit = Math.min(3, equityRows.size());
+            for (int i = 0; i < probeLimit; i++) {
+                CsindexMatch candidate = equityRows.get(i);
+                String fullName = fetchCsindexFullName(candidate.indexCode());
+                if (fullName != null && cleanIndexName(fullName).equalsIgnoreCase(cleanQuery)) {
+                    return Optional.of(new CsindexMatch(candidate.indexCode(), fullName));
+                }
+            }
+        }
+        return pickBestCsindexMatch(trackingTarget, rows);
+    }
+
+    @SuppressWarnings("unchecked")
+    private String fetchCsindexFullName(String indexCode) {
+        try {
+            Map<String, Object> body = MarketDataClient.fetchJson(
+                    restTemplate, URI.create(CSINDEX_BASIC_INFO_URL + indexCode), CSINDEX_REFERER);
+            if (!"200".equals(String.valueOf(body.get("code")))) return null;
+            Object data = body.get("data");
+            if (data instanceof Map<?, ?> m) {
+                return text(((Map<String, Object>) m).get("indexFullNameCn"));
+            }
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            throw e;
+        } catch (Exception e) {
+            log.debug("查询中证指数全称跳过 code={}: {}", indexCode, e.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * 从中证检索结果中挑选唯一精确匹配的股票指数（纯函数可单测）。
+     * 严格过滤非股票指数，且要求精确/规范/子串命中，拦截「中证国防」误命中「中证国安」类错配。
+     */
+    static Optional<CsindexMatch> pickBestCsindexMatch(
+            String trackingTarget, List<Map<String, Object>> rows) {
+        if (trackingTarget == null || trackingTarget.isBlank() || rows == null || rows.isEmpty()) {
+            return Optional.empty();
+        }
+        String cleanQuery = cleanIndexName(trackingTarget);
+        String canonQuery = canonicalIndexKey(trackingTarget);
+        boolean wantsForeignCurrency = trackingTarget.contains("港元") || trackingTarget.contains("美元")
+                || trackingTarget.toUpperCase(Locale.ROOT).contains("HKD")
+                || trackingTarget.toUpperCase(Locale.ROOT).contains("USD");
+
+        CsindexMatch best = null;
+        int bestScore = 0;
+
+        for (int i = 0; i < rows.size(); i++) {
+            Map<String, Object> r = rows.get(i);
+            String classify = text(r.get("assetsClassify"));
+            if (!"股票".equals(classify)) continue;
+            String code = text(r.get("indexCode"));
+            String name = text(r.get("indexName"));
+            if (code == null || !CSINDEX_CODE.matcher(code).matches() || name == null) continue;
+
+            String cleanName = cleanIndexName(name);
+            String canonName = canonicalIndexKey(name);
+            int base = 0;
+            if (cleanName.equalsIgnoreCase(cleanQuery)) {
+                base = 1000;
+            } else if (!canonName.isEmpty() && canonName.equals(canonQuery)) {
+                base = 800;
+            } else if (canonName.length() >= 2
+                    && (cleanQuery.toUpperCase(Locale.ROOT).contains(canonName)
+                    || canonQuery.contains(canonName))) {
+                base = 500 + Math.min(180, canonName.length() * 20);
+                if (cleanName.startsWith("中证") && cleanQuery.startsWith("中证")) {
+                    base += 30;
+                }
+            }
+            if (base < 500) continue;
+
+            String curr = text(r.get("currency"));
+            if (!wantsForeignCurrency && "人民币".equals(curr)) {
+                base += 15;
+            }
+            // 同分时尊重中证官网自身相关度排序
+            int score = base - i;
+            if (score > bestScore) {
+                bestScore = score;
+                best = new CsindexMatch(code.toUpperCase(Locale.ROOT), name);
+            }
+        }
+        return Optional.ofNullable(best);
+    }
+
+    /** 拉取蛋卷全量指数目录（单次请求覆盖全部 63 个指数，供池外匹配缓存复用）。 */
+    public List<DanjuanCatalogEntry> fetchDanjuanCatalog() {
+        Map<String, Object> body =
+                MarketDataClient.fetchJson(restTemplate, URI.create(DANJUAN_URL), DANJUAN_REFERER);
+        Map<String, Map<String, Object>> items = danjuanItems(body);
+        List<DanjuanCatalogEntry> out = new ArrayList<>(items.size());
+        for (Map.Entry<String, Map<String, Object>> e : items.entrySet()) {
+            String name = text(e.getValue().get("name"));
+            if (name != null) {
+                out.add(new DanjuanCatalogEntry(e.getKey(), name));
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    static String cleanIndexName(String value) {
+        if (value == null) return "";
+        return value.replaceAll("\\s+", "")
+                .replaceAll("[（(](?:价格|净收益|全收益|港元|人民币|美元|HKD|CNY|USD)[)）]$", "")
+                .replaceFirst("指数$", "")
+                .replaceAll("[（(](?:价格|净收益|全收益|港元|人民币|美元|HKD|CNY|USD)[)）]$", "");
+    }
+
+    static String canonicalIndexKey(String value) {
+        if (value == null) return "";
+        String s = cleanIndexName(value)
+                .replaceAll("[（(][^）)]*[）)]", "")
+                .replace("上证科创板", "科创")
+                .replace("科创板", "科创")
+                .toUpperCase(Locale.ROOT);
+        s = s.replaceFirst("^(?:中证全指|中证|上证|深证|沪深|CS)", "");
+        s = s.replaceAll("(?:成份|成分|主题|产业|行业|指数|指)$", "");
+        s = s.replaceAll("(?:成份|成分|主题|产业)$", "");
+        return s;
     }
 
     private static String text(Object raw) {

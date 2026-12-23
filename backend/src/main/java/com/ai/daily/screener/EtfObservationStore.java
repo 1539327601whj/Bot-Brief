@@ -46,6 +46,15 @@ public class EtfObservationStore implements ApplicationRunner {
                 """, (rs,i) -> new Listing(rs.getString(1), rs.getString(2), rs.getString(3)));
     }
 
+    Optional<String> findTargetName(String etfCode) {
+        if (etfCode == null || etfCode.isBlank()) return Optional.empty();
+        List<String> rows = jdbc.query(
+                "SELECT target_name FROM etf_product_profile WHERE etf_code = ? AND target_name IS NOT NULL AND TRIM(target_name) <> '' LIMIT 1",
+                (rs, i) -> rs.getString(1),
+                etfCode.trim());
+        return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(rows.get(0));
+    }
+
     Map<String,Profile> profiles() {
         Map<String, Profile> out = new LinkedHashMap<>();
         jdbc.query("SELECT * FROM etf_product_profile ORDER BY etf_code", rs -> {
