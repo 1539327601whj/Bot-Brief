@@ -49,6 +49,7 @@ import com.ai.daily.screener.MarketPulseDTO;
 import com.ai.daily.screener.MarketPulseDTO.GlobalBenchmarkCard;
 import com.ai.daily.screener.MarketPulseRuleEngine;
 import com.ai.daily.screener.MarketPulseRuleEngine.RawQuote;
+import com.ai.daily.screener.MarketWatchPushSettingsService;
 import com.ai.daily.screener.PricePosition;
 import com.ai.daily.screener.PricePositionCalculator;
 import com.ai.daily.service.AiClientService;
@@ -128,6 +129,8 @@ public class PreMarketEtfService {
     private final PushDispatcher pushDispatcher;
     @Nullable
     private final UserMapper userMapper;
+    @Nullable
+    private final MarketWatchPushSettingsService pushSettingsService;
     private final Clock clock;
 
     @Autowired
@@ -146,11 +149,12 @@ public class PreMarketEtfService {
             @Nullable AiClientService aiClientService,
             @Nullable PushChannelService pushChannelService,
             @Nullable PushDispatcher pushDispatcher,
-            @Nullable UserMapper userMapper) {
+            @Nullable UserMapper userMapper,
+            @Nullable MarketWatchPushSettingsService pushSettingsService) {
         this(repository, newsRadarRepository, macroCalendarService, marketPulseClient, indexFundPool,
                 valuationHistoryService, etfPriceHistoryService, etfResearch, marketFlowRepository,
                 portfolioRepository, watchlistRepository, aiClientService, pushChannelService,
-                pushDispatcher, userMapper, Clock.system(SHANGHAI));
+                pushDispatcher, userMapper, pushSettingsService, Clock.system(SHANGHAI));
     }
 
     PreMarketEtfService(
@@ -170,6 +174,30 @@ public class PreMarketEtfService {
             @Nullable PushDispatcher pushDispatcher,
             @Nullable UserMapper userMapper,
             Clock clock) {
+        this(repository, newsRadarRepository, macroCalendarService, marketPulseClient, indexFundPool,
+                valuationHistoryService, etfPriceHistoryService, etfResearch, marketFlowRepository,
+                portfolioRepository, watchlistRepository, aiClientService, pushChannelService,
+                pushDispatcher, userMapper, null, clock);
+    }
+
+    PreMarketEtfService(
+            PreMarketEtfRepository repository,
+            NewsRadarRepository newsRadarRepository,
+            @Nullable MacroCalendarService macroCalendarService,
+            MarketPulseClient marketPulseClient,
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable EtfResearch etfResearch,
+            @Nullable MarketFlowRepository marketFlowRepository,
+            @Nullable PortfolioRepository portfolioRepository,
+            @Nullable WatchlistRepository watchlistRepository,
+            @Nullable AiClientService aiClientService,
+            @Nullable PushChannelService pushChannelService,
+            @Nullable PushDispatcher pushDispatcher,
+            @Nullable UserMapper userMapper,
+            @Nullable MarketWatchPushSettingsService pushSettingsService,
+            Clock clock) {
         this.repository = repository;
         this.newsRadarRepository = newsRadarRepository;
         this.macroCalendarService = macroCalendarService;
@@ -185,6 +213,7 @@ public class PreMarketEtfService {
         this.pushChannelService = pushChannelService;
         this.pushDispatcher = pushDispatcher;
         this.userMapper = userMapper;
+        this.pushSettingsService = pushSettingsService;
         this.clock = clock;
     }
 
@@ -469,6 +498,10 @@ public class PreMarketEtfService {
 
         int pushedUsers = 0;
         for (Long uid : targetUsers) {
+            if (pushSettingsService != null && !pushSettingsService.isPreMarketPushEnabled(uid)) {
+                log.info("用户 {} 已手动关闭 08:40 盘前 ETF 作战简报定时推送，跳过外发", uid);
+                continue;
+            }
             try {
                 List<PushChannel> channels = resolveChannelsForUser(uid);
                 if (channels.isEmpty()) continue;
@@ -860,6 +893,10 @@ public class PreMarketEtfService {
         String title = "⚠️【09:26 集合竞价防追高】" + tradeDate + " · " + overheatedCount + "只利好ETF竞价透支";
         Report r = buildVirtualReport(tradeDate, now, title, "集合竞价高开/高溢价风控提醒", md.toString());
         for (Long uid : collectScheduledRecipientUserIds()) {
+            if (pushSettingsService != null && !pushSettingsService.isAuctionAlertPushEnabled(uid)) {
+                log.info("用户 {} 已手动关闭 09:26 集合竞价防追高预警推送，跳过外发", uid);
+                continue;
+            }
             try {
                 List<PushChannel> channels = resolveChannelsForUser(uid);
                 if (channels.isEmpty()) continue;

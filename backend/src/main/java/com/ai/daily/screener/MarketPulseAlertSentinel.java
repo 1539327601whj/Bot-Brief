@@ -19,6 +19,7 @@ import com.ai.daily.service.push.PushDispatcher;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -63,6 +64,8 @@ public class MarketPulseAlertSentinel {
     private final PushChannelService pushChannelService;
     private final PushLogService pushLogService;
     private final PushDispatcher pushDispatcher;
+    @Nullable
+    private final MarketWatchPushSettingsService pushSettingsService;
 
     private final boolean enabled;
     private final int dailyLimit;
@@ -80,6 +83,7 @@ public class MarketPulseAlertSentinel {
             PushChannelService pushChannelService,
             PushLogService pushLogService,
             PushDispatcher pushDispatcher,
+            @Nullable MarketWatchPushSettingsService pushSettingsService,
             @Value("${market.pulse.sentinel-enabled:true}") boolean enabled,
             @Value("${market.pulse.sentinel-daily-limit:3}") int dailyLimit,
             @Value("${market.pulse.sentinel-move-pct:2.5}") double etfMoveThresholdPct) {
@@ -88,9 +92,23 @@ public class MarketPulseAlertSentinel {
         this.pushChannelService = pushChannelService;
         this.pushLogService = pushLogService;
         this.pushDispatcher = pushDispatcher;
+        this.pushSettingsService = pushSettingsService;
         this.enabled = enabled;
         this.dailyLimit = Math.max(1, Math.min(dailyLimit, 10));
         this.etfMoveThresholdPct = Math.max(1.2, etfMoveThresholdPct);
+    }
+
+    MarketPulseAlertSentinel(
+            SubscriptionService subscriptionService,
+            SubscriptionPreferences subscriptionPreferences,
+            PushChannelService pushChannelService,
+            PushLogService pushLogService,
+            PushDispatcher pushDispatcher,
+            boolean enabled,
+            int dailyLimit,
+            double etfMoveThresholdPct) {
+        this(subscriptionService, subscriptionPreferences, pushChannelService,
+                pushLogService, pushDispatcher, null, enabled, dailyLimit, etfMoveThresholdPct);
     }
 
     public record AlertCandidate(
@@ -249,6 +267,10 @@ public class MarketPulseAlertSentinel {
 
             for (Subscription sub : enabledSubs) {
                 if (sub.getUserId() == null) continue;
+                if (pushSettingsService != null && !pushSettingsService.isSentinelPushEnabled(sub.getUserId())) {
+                    log.info("用户 {} 已手动关闭盘中突发哨兵推送，跳过外发 key={}", sub.getUserId(), candidate.alertKey());
+                    continue;
+                }
                 List<SubscriptionDTO.TopicScheduleItemDTO> pulseItems = subscriptionPreferences
                         .enabledTopicItems(sub).stream()
                         .filter(item -> DigestTopics.isMarketPulse(item.getTopic()))

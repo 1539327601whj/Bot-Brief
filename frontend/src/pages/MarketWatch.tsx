@@ -4,11 +4,18 @@ import MarketMarkdown from '../components/MarketMarkdown'
 import PreMarketBriefingPanel from '../components/PreMarketBriefingPanel'
 import IntradayBriefingPanel from '../components/IntradayBriefingPanel'
 import SectorMoneyFlowPanel from '../components/SectorMoneyFlowPanel'
+import MarketWatchPushSettingsModal, {
+  countEnabledPushSwitches,
+} from '../components/MarketWatchPushSettingsModal'
 import MarketKlineTerminal, { type KlineSidebarItem } from '../components/MarketKlineTerminal'
 import TaskStatusBanner from '../components/TaskStatusBanner'
 import { useAuth } from '../context/AuthContext'
 import { fetchIntradayBriefing, type IntradayBriefingView } from '../api/intradayBriefing'
 import { fetchPreMarketBriefing, type PreMarketBriefingView } from '../api/preMarket'
+import {
+  fetchMarketWatchPushSettings,
+  type MarketWatchPushSettings,
+} from '../api/marketWatchPushSettings'
 import {
   fetchPortfolioOverview,
   fetchPortfolioWatchlist,
@@ -551,6 +558,9 @@ export default function MarketWatch() {
   const [selectedNews, setSelectedNews] = useState<SelectedNewsModalState | null>(null)
   const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({})
   const [sectorRefreshTick, setSectorRefreshTick] = useState(0)
+  const [pushSettings, setPushSettings] = useState<MarketWatchPushSettings | null>(null)
+  const [pushSettingsLoading, setPushSettingsLoading] = useState(false)
+  const [pushModalOpen, setPushModalOpen] = useState(false)
 
   const [searchInput, setSearchInput] = useState('')
   const [searchHits, setSearchHits] = useState<EtfSearchCandidate[]>([])
@@ -646,6 +656,25 @@ export default function MarketWatch() {
     loadPulse(effectiveRequestCodes, false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canSeePublicDigest, effectiveRequestCodes])
+
+  useEffect(() => {
+    if (!canSeePublicDigest) return
+    let cancelled = false
+    setPushSettingsLoading(true)
+    void fetchMarketWatchPushSettings()
+      .then(res => {
+        if (!cancelled && res.code === 200 && res.data) {
+          setPushSettings(res.data)
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setPushSettingsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [canSeePublicDigest])
 
   useEffect(() => {
     if (!canSeePublicDigest || !autoRefresh) return
@@ -862,19 +891,27 @@ export default function MarketWatch() {
               </span>
             )}
             {snapshot?.sentinelStatus && (
-              <span
-                className={`mp-sentinel-pill ${snapshot.sentinelStatus.enabled ? 'is-on' : 'is-off'}`}
+              <button
+                type="button"
+                className={`mp-sentinel-pill ${
+                  snapshot.sentinelStatus.enabled && (pushSettings?.sentinelPushEnabled ?? true)
+                    ? 'is-on'
+                    : 'is-off'
+                }`}
+                onClick={() => setPushModalOpen(true)}
                 title={
                   snapshot.sentinelStatus.lastAlertTitle
-                    ? `最近突发推送 (${snapshot.sentinelStatus.lastAlertTime})：${snapshot.sentinelStatus.lastAlertTitle}`
-                    : '盘中遇 L1 国家级重磅政策或核心 ETF ±2.5% 异动伴随焦点快讯时，自动向已订阅渠道即时推送'
+                    ? `最近突发推送 (${snapshot.sentinelStatus.lastAlertTime})：${snapshot.sentinelStatus.lastAlertTitle}（点击管理盘前/盘中推送开关）`
+                    : '点击管理盘前简报、集合竞价、盘中复盘与突发哨兵推送开关'
                 }
               >
                 🛡️ 盘中突发哨兵{' '}
-                {snapshot.sentinelStatus.enabled
-                  ? `守护中 (${snapshot.sentinelStatus.todayTriggeredCount}/${snapshot.sentinelStatus.dailyLimit})`
-                  : '已关闭'}
-              </span>
+                {!snapshot.sentinelStatus.enabled
+                  ? '全局已关'
+                  : pushSettings && !pushSettings.sentinelPushEnabled
+                    ? '推送已关'
+                    : `守护中 (${snapshot.sentinelStatus.todayTriggeredCount}/${snapshot.sentinelStatus.dailyLimit})`}
+              </button>
             )}
           </div>
           <p className="mp-subtitle">
@@ -891,6 +928,17 @@ export default function MarketWatch() {
             />
             <span>盘中自动刷新</span>
           </label>
+
+          <button
+            type="button"
+            className="mp-btn mp-btn-secondary"
+            onClick={() => setPushModalOpen(true)}
+            title="手动开启或关闭盘前作战简报、集合竞价防追高、盘中复盘与突发哨兵自动推送"
+          >
+            {countEnabledPushSwitches(pushSettings) === 0
+              ? '🔕 推送已关 (0/5)'
+              : `🔔 推送开关 (${countEnabledPushSwitches(pushSettings)}/5)`}
+          </button>
 
           <Link
             to="/market-flow"
@@ -2027,6 +2075,16 @@ export default function MarketWatch() {
           </div>
         </div>
       )}
+
+      <MarketWatchPushSettingsModal
+        open={pushModalOpen}
+        settings={pushSettings}
+        loading={pushSettingsLoading}
+        isAdmin={isAdmin}
+        onUpdated={next => setPushSettings(next)}
+        onNotify={msg => setToastMsg(msg)}
+        onClose={() => setPushModalOpen(false)}
+      />
 
       {/* 统一专业 K 线终端弹窗：支持 A 股 6 大指数、12 项全球风向与 ETF 列表同组联切（ADR-039 / ADR-040） */}
       <MarketKlineTerminal

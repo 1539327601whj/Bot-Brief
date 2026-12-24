@@ -44,6 +44,7 @@ import com.ai.daily.screener.MarketPulseRuleEngine;
 import com.ai.daily.screener.MarketPulseRuleEngine.IndexSpec;
 import com.ai.daily.screener.MarketPulseRuleEngine.RawQuote;
 import com.ai.daily.screener.MarketPulseService;
+import com.ai.daily.screener.MarketWatchPushSettingsService;
 import com.ai.daily.screener.PricePosition;
 import com.ai.daily.screener.PricePositionCalculator;
 import com.ai.daily.service.AiClientService;
@@ -126,6 +127,8 @@ public class IntradayBriefingService {
     private final PushDispatcher pushDispatcher;
     @Nullable
     private final UserMapper userMapper;
+    @Nullable
+    private final MarketWatchPushSettingsService pushSettingsService;
     private final Clock clock;
 
     private record LiveCacheEntry(LocalDate date, ComputedIntraday computed, LocalDateTime computedAt) {}
@@ -148,11 +151,12 @@ public class IntradayBriefingService {
             @Nullable AiClientService aiClientService,
             @Nullable PushChannelService pushChannelService,
             @Nullable PushDispatcher pushDispatcher,
-            @Nullable UserMapper userMapper) {
+            @Nullable UserMapper userMapper,
+            @Nullable MarketWatchPushSettingsService pushSettingsService) {
         this(repository, newsRadarRepository, newsRadarService, marketPulseClient, marketPulseService,
                 preMarketEtfService, indexFundPool, valuationHistoryService, etfPriceHistoryService,
                 etfResearch, portfolioRepository, watchlistRepository, aiClientService,
-                pushChannelService, pushDispatcher, userMapper, Clock.system(SHANGHAI));
+                pushChannelService, pushDispatcher, userMapper, pushSettingsService, Clock.system(SHANGHAI));
     }
 
     IntradayBriefingService(
@@ -173,6 +177,31 @@ public class IntradayBriefingService {
             @Nullable PushDispatcher pushDispatcher,
             @Nullable UserMapper userMapper,
             Clock clock) {
+        this(repository, newsRadarRepository, newsRadarService, marketPulseClient, marketPulseService,
+                preMarketEtfService, indexFundPool, valuationHistoryService, etfPriceHistoryService,
+                etfResearch, portfolioRepository, watchlistRepository, aiClientService,
+                pushChannelService, pushDispatcher, userMapper, null, clock);
+    }
+
+    IntradayBriefingService(
+            IntradayBriefingRepository repository,
+            NewsRadarRepository newsRadarRepository,
+            @Nullable NewsRadarService newsRadarService,
+            MarketPulseClient marketPulseClient,
+            @Nullable MarketPulseService marketPulseService,
+            @Nullable PreMarketEtfService preMarketEtfService,
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable EtfResearch etfResearch,
+            @Nullable PortfolioRepository portfolioRepository,
+            @Nullable WatchlistRepository watchlistRepository,
+            @Nullable AiClientService aiClientService,
+            @Nullable PushChannelService pushChannelService,
+            @Nullable PushDispatcher pushDispatcher,
+            @Nullable UserMapper userMapper,
+            @Nullable MarketWatchPushSettingsService pushSettingsService,
+            Clock clock) {
         this.repository = repository;
         this.newsRadarRepository = newsRadarRepository;
         this.newsRadarService = newsRadarService;
@@ -189,6 +218,7 @@ public class IntradayBriefingService {
         this.pushChannelService = pushChannelService;
         this.pushDispatcher = pushDispatcher;
         this.userMapper = userMapper;
+        this.pushSettingsService = pushSettingsService;
         this.clock = clock;
     }
 
@@ -398,6 +428,10 @@ public class IntradayBriefingService {
 
         int pushedUsers = 0;
         for (Long uid : targetUsers) {
+            if (!isIntradayPushEnabledForUser(uid, checkpoint)) {
+                log.info("用户 {} 已手动关闭盘中简报（{}）定时推送，跳过外发", uid, checkpoint);
+                continue;
+            }
             List<PushChannel> channels = resolveChannelsForUser(uid);
             boolean anySent = false;
             for (PushChannel ch : channels) {
@@ -414,6 +448,18 @@ public class IntradayBriefingService {
             repository.markPushed(today, now);
         }
         return pushedUsers;
+    }
+
+    private boolean isIntradayPushEnabledForUser(Long uid, String checkpoint) {
+        if (pushSettingsService == null) return true;
+        if ("MIDDAY_1135".equals(checkpoint)) {
+            return pushSettingsService.isIntradayMiddayPushEnabled(uid);
+        }
+        if ("LATE_1425".equals(checkpoint)) {
+            return pushSettingsService.isIntradayLatePushEnabled(uid);
+        }
+        return pushSettingsService.isIntradayMiddayPushEnabled(uid)
+                || pushSettingsService.isIntradayLatePushEnabled(uid);
     }
 
     // =========================================================================

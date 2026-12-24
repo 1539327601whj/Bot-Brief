@@ -5,6 +5,8 @@ import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.SyncSummaryResponse;
 import com.ai.daily.screener.MarketPulseDTO.PulseSnapshot;
 import com.ai.daily.screener.MarketPulseDTO.RefreshRequest;
+import com.ai.daily.screener.MarketWatchPushSettingsDTO.PushSettingsView;
+import com.ai.daily.screener.MarketWatchPushSettingsDTO.UpdatePushSettingsRequest;
 import com.ai.daily.screener.SectorMoneyFlowDTO.ArchiveResult;
 import com.ai.daily.screener.SectorMoneyFlowDTO.SectorFlowSnapshot;
 import com.ai.daily.screener.SectorMoneyFlowDTO.SectorHistoryView;
@@ -13,9 +15,11 @@ import com.ai.daily.security.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -46,21 +50,32 @@ public class MarketPulseController {
     private final MarketPulseService marketPulseService;
     private final GlobalBenchmarkKlineService globalBenchmarkKlineService;
     private final SectorMoneyFlowService sectorMoneyFlowService;
+    @Nullable
+    private final MarketWatchPushSettingsService pushSettingsService;
 
     @Autowired
     public MarketPulseController(
             MarketPulseService marketPulseService,
             GlobalBenchmarkKlineService globalBenchmarkKlineService,
-            SectorMoneyFlowService sectorMoneyFlowService) {
+            SectorMoneyFlowService sectorMoneyFlowService,
+            @Nullable MarketWatchPushSettingsService pushSettingsService) {
         this.marketPulseService = marketPulseService;
         this.globalBenchmarkKlineService = globalBenchmarkKlineService;
         this.sectorMoneyFlowService = sectorMoneyFlowService;
+        this.pushSettingsService = pushSettingsService;
+    }
+
+    MarketPulseController(
+            MarketPulseService marketPulseService,
+            GlobalBenchmarkKlineService globalBenchmarkKlineService,
+            SectorMoneyFlowService sectorMoneyFlowService) {
+        this(marketPulseService, globalBenchmarkKlineService, sectorMoneyFlowService, null);
     }
 
     MarketPulseController(
             MarketPulseService marketPulseService,
             GlobalBenchmarkKlineService globalBenchmarkKlineService) {
-        this(marketPulseService, globalBenchmarkKlineService, null);
+        this(marketPulseService, globalBenchmarkKlineService, null, null);
     }
 
     @Value("${report.ingest-token:}")
@@ -239,6 +254,41 @@ public class MarketPulseController {
         } catch (RuntimeException e) {
             log.error("手动归档板块资金流向失败", e);
             return Result.error(500, "收盘归档失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/push-settings")
+    public Result<PushSettingsView> getPushSettings() {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "市场观察推送开关仅管理员和公开 Demo 可见");
+        }
+        if (pushSettingsService == null) {
+            return Result.error(503, "推送开关服务暂不可用");
+        }
+        try {
+            boolean readOnly = !SecurityUtils.isAdmin();
+            return Result.ok(pushSettingsService.getForUser(SecurityUtils.currentUserId(), readOnly));
+        } catch (RuntimeException e) {
+            log.error("读取市场观察推送开关失败", e);
+            return Result.error(500, "读取推送开关失败：" + e.getMessage());
+        }
+    }
+
+    @PutMapping("/push-settings")
+    public Result<PushSettingsView> updatePushSettings(@RequestBody(required = false) UpdatePushSettingsRequest req) {
+        if (!SecurityUtils.isAdmin()) {
+            return Result.error(403, "仅管理员可修改盘前/盘中推送开关");
+        }
+        if (pushSettingsService == null) {
+            return Result.error(503, "推送开关服务暂不可用");
+        }
+        try {
+            return Result.ok(pushSettingsService.updateForUser(SecurityUtils.currentUserId(), req));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("保存市场观察推送开关失败", e);
+            return Result.error(500, "保存推送开关失败：" + e.getMessage());
         }
     }
 }
