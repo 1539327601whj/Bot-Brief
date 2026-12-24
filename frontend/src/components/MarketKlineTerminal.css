@@ -720,7 +720,7 @@
 .mp-kterm-sub-overlay,
 .mp-kterm-flow-overlay {
   position: absolute;
-  left: 68px;
+  left: 74px;
   right: 72px;
   top: calc(76% - 17px);
   display: flex;

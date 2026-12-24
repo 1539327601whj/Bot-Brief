@@ -817,16 +817,16 @@ export default function MarketKlineTerminal({
 
       const grids = hasThreePanes
         ? [
-            { left: 60, right: 66, top: 24, bottom: '45%' },
-            { left: 60, right: 66, top: '59%', bottom: '28%' },
-            { left: 60, right: 66, top: '77%', bottom: 52 },
+            { left: 68, right: 66, top: 24, bottom: '45%' },
+            { left: 68, right: 66, top: '59%', bottom: '28%' },
+            { left: 68, right: 66, top: '77%', bottom: 52 },
           ]
         : showSubPane || renderFlowPane
           ? [
-              { left: 60, right: 66, top: 26, bottom: '28%' },
-              { left: 60, right: 66, top: '76%', bottom: 52 },
+              { left: 68, right: 66, top: 26, bottom: '28%' },
+              { left: 68, right: 66, top: '76%', bottom: 52 },
             ]
-          : [{ left: 60, right: 66, top: 26, bottom: 52 }]
+          : [{ left: 68, right: 66, top: 26, bottom: 52 }]
 
       const makeXAxis = (gridIndex: number, isMain: boolean) => {
         const isBottom = gridIndex === bottomGridIdx
@@ -843,7 +843,7 @@ export default function MarketKlineTerminal({
           splitLine: isMain
             ? { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } }
             : { show: false },
-          axisPointer: isBottom ? undefined : { label: { show: false } },
+          ...(isBottom ? {} : { axisPointer: { label: { show: false } } }),
           min: 'dataMin' as const,
           max: 'dataMax' as const,
         }
@@ -1142,7 +1142,7 @@ export default function MarketKlineTerminal({
             ...zoomSpan,
             height: 26,
             bottom: 6,
-            left: 60,
+            left: 68,
             right: 66,
             borderColor: p.borderStrong,
             backgroundColor: p.bgCanvas,
