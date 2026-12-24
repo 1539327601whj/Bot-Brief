@@ -147,6 +147,37 @@ public class PortfolioAnalyticsRepository {
                 userId, lim);
     }
 
+    public int deleteTradeLog(Long userId, Long id) {
+        return jdbcTemplate.update(
+                "DELETE FROM user_portfolio_trade_log WHERE id = ? AND user_id = ?",
+                id, userId);
+    }
+
+    public int deleteTradeLogsByIds(Long userId, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        String placeholders = ids.stream().map(x -> "?").collect(java.util.stream.Collectors.joining(","));
+        Object[] args = new Object[ids.size() + 1];
+        args[0] = userId;
+        for (int i = 0; i < ids.size(); i++) {
+            args[i + 1] = ids.get(i);
+        }
+        return jdbcTemplate.update(
+                "DELETE FROM user_portfolio_trade_log WHERE user_id = ? AND id IN (" + placeholders + ")",
+                args);
+    }
+
+    public int deleteTradeLogsByDate(Long userId, LocalDate tradeDate) {
+        return jdbcTemplate.update(
+                "DELETE FROM user_portfolio_trade_log WHERE user_id = ? AND trade_date = ?",
+                userId, Date.valueOf(tradeDate));
+    }
+
+    public int deleteAllTradeLogs(Long userId) {
+        return jdbcTemplate.update(
+                "DELETE FROM user_portfolio_trade_log WHERE user_id = ?",
+                userId);
+    }
+
     // ------------------------------------------------------------------
     // 3. 单标的条件预警闹钟
     // ------------------------------------------------------------------

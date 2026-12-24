@@ -179,7 +179,34 @@ public final class InvestmentScoreModel {
         metrics.add(ScoreMetric.of("dividend_yield", "股息率", dividend,
                 fmt(dividend, "%"), ScoreAnchors.higherBetter(dividend, 0, 1.5, 4.0),
                 dyWeight, "东财估值分析的最新股息率", "ev:val:dividend"));
-        return DimensionScore.of("valuation", "估值", 22, metrics, List.of());
+
+        // PE × PB 分位交叉验证（零额外外呼，复用 ValuationMath 同源双分位，识别周期顶/盈利低谷背离）
+        List<String> reasons = new ArrayList<>();
+        LocalDate obsDate = ctx.peObservationDate != null
+                ? ctx.peObservationDate
+                : (ctx.latestValuation == null ? null : ctx.latestValuation.tradeDate());
+        BigDecimal pbPercentile = (obsDate == null || pb == null || pb.signum() <= 0)
+                ? null : percentiles.pb().get(obsDate);
+        if (pePercentile != null && pbPercentile != null) {
+            if (pePercentile.compareTo(BigDecimal.valueOf(30)) <= 0
+                    && pbPercentile.compareTo(BigDecimal.valueOf(70)) >= 0) {
+                reasons.add("PE/PB 分位背离（PE " + fmt(pePercentile, "%") + " 偏低但 PB " + fmt(pbPercentile, "%")
+                        + " 偏高）：需核验是否处于盈利高点或存在一次性高 ROE 不可持续风险");
+            } else if (pePercentile.compareTo(BigDecimal.valueOf(70)) >= 0
+                    && pbPercentile.compareTo(BigDecimal.valueOf(30)) <= 0) {
+                reasons.add("PE/PB 分位背离（PE " + fmt(pePercentile, "%") + " 偏高但 PB " + fmt(pbPercentile, "%")
+                        + " 偏低）：可能处于盈利低谷或行业承压期，建议等待业绩拐点确认");
+            } else if (pePercentile.compareTo(BigDecimal.valueOf(20)) <= 0
+                    && pbPercentile.compareTo(BigDecimal.valueOf(20)) <= 0) {
+                reasons.add("PE/PB 双低分位区间（PE " + fmt(pePercentile, "%") + " · PB " + fmt(pbPercentile, "%")
+                        + "），历史估值处于低位带，可结合盈利质量与现金流复核");
+            } else if (pePercentile.compareTo(BigDecimal.valueOf(80)) >= 0
+                    && pbPercentile.compareTo(BigDecimal.valueOf(80)) >= 0) {
+                reasons.add("PE/PB 双高分位区间（PE " + fmt(pePercentile, "%") + " · PB " + fmt(pbPercentile, "%")
+                        + "），历史估值偏高，注意回撤弹性");
+            }
+        }
+        return DimensionScore.of("valuation", "估值", 22, metrics, reasons);
     }
 
     private static DimensionScore growthDimension(Context ctx) {

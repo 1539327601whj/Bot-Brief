@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -289,7 +290,7 @@ public class MarketFlowRepository {
     }
 
     public List<EtfShareFlowRow> findEtfShareFlowHistory(String etfCode, int limit) {
-        int safe = Math.max(5, Math.min(limit, 365));
+        int safe = Math.max(5, Math.min(limit, 800));
         List<EtfShareFlowRow> desc = jdbc.query("""
                 SELECT etf_code, trade_date, exchange, etf_name, total_units,
                        units_delta, ref_price, est_net_flow, turnover_amount, source
@@ -300,6 +301,40 @@ public class MarketFlowRepository {
                 """, (rs, i) -> mapEtfFlowRow(rs), etfCode, safe);
         Collections.reverse(desc);
         return desc;
+    }
+
+    public List<EtfShareFlowRow> findEtfShareFlowHistoryBetween(String etfCode, LocalDate fromDate, LocalDate toDate) {
+        if (etfCode == null || etfCode.isBlank()) return List.of();
+        LocalDate safeFrom = fromDate == null ? LocalDate.now().minusYears(3) : fromDate;
+        LocalDate safeTo = toDate == null ? LocalDate.now() : toDate;
+        return jdbc.query("""
+                SELECT etf_code, trade_date, exchange, etf_name, total_units,
+                       units_delta, ref_price, est_net_flow, turnover_amount, source
+                FROM etf_share_flow_daily
+                WHERE etf_code = ? AND trade_date BETWEEN ? AND ?
+                ORDER BY trade_date ASC
+                """, (rs, i) -> mapEtfFlowRow(rs), etfCode.trim(), Date.valueOf(safeFrom), Date.valueOf(safeTo));
+    }
+
+    public int countEtfShareFlowDays(String etfCode, LocalDate fromDate) {
+        if (etfCode == null || etfCode.isBlank()) return 0;
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM etf_share_flow_daily WHERE etf_code = ? AND trade_date >= ?",
+                Integer.class, etfCode.trim(), Date.valueOf(fromDate));
+        return n == null ? 0 : n;
+    }
+
+    public Set<LocalDate> findExistingEtfDatesByExchange(String exchange, LocalDate fromDate) {
+        if (exchange == null || exchange.isBlank()) return Set.of();
+        List<LocalDate> dates = jdbc.query(
+                "SELECT DISTINCT trade_date FROM etf_share_flow_daily WHERE exchange = ? AND trade_date >= ?",
+                (rs, i) -> rs.getObject("trade_date", LocalDate.class),
+                exchange, Date.valueOf(fromDate));
+        Set<LocalDate> out = new HashSet<>(dates.size() * 2);
+        for (LocalDate d : dates) {
+            if (d != null) out.add(d);
+        }
+        return out;
     }
 
     public int updateComputedEtfFlows(List<Object[]> updates) {
@@ -365,6 +400,54 @@ public class MarketFlowRepository {
                 log.debug("读取 md_price_daily ETF 价格参考跳过：{}", e.getMessage());
             }
 
+            // 1b. 加载全量持久化 K 线表 market_quotes_kline_daily（覆盖全部 134 旗舰 ETF 与云端持仓近 10 年收盘价）
+            try {
+                List<String> syms = new ArrayList<>(chunk.size());
+                for (String c : chunk) {
+                    syms.add((c.startsWith("5") ? "sh" : "sz") + c);
+                }
+                List<Object> params = new ArrayList<>(syms.size() + 1);
+                params.addAll(syms);
+                params.add(Date.valueOf(fromDate));
+                jdbc.query("SELECT symbol, trade_date, close_price "
+                                + "FROM market_quotes_kline_daily WHERE symbol IN (" + ph + ") "
+                                + "AND trade_date >= ? ORDER BY trade_date ASC",
+                        rs -> {
+                            String sym = rs.getString("symbol");
+                            if (sym == null || sym.length() < 8) return;
+                            String code = sym.substring(2);
+                            LocalDate d = rs.getObject("trade_date", LocalDate.class);
+                            BigDecimal close = rs.getBigDecimal("close_price");
+                            if (d != null && close != null && close.signum() > 0) {
+                                out.computeIfAbsent(code, k -> new HashMap<>())
+                                        .putIfAbsent(d, new EtfPriceRef(close, null));
+                            }
+                        }, params.toArray());
+            } catch (Exception e) {
+                log.debug("读取 market_quotes_kline_daily ETF 价格参考跳过：{}", e.getMessage());
+            }
+
+            // 1c. 兜底读取 etf_price_history（前复权收盘价）
+            try {
+                List<Object> params = new ArrayList<>(chunk.size() + 1);
+                params.addAll(chunk);
+                params.add(Date.valueOf(fromDate));
+                jdbc.query("SELECT fund_code, trade_date, close_price "
+                                + "FROM etf_price_history WHERE fund_code IN (" + ph + ") "
+                                + "AND adjustment_type = 'QFQ' AND trade_date >= ? ORDER BY trade_date ASC",
+                        rs -> {
+                            String code = rs.getString("fund_code");
+                            LocalDate d = rs.getObject("trade_date", LocalDate.class);
+                            BigDecimal close = rs.getBigDecimal("close_price");
+                            if (code != null && d != null && close != null && close.signum() > 0) {
+                                out.computeIfAbsent(code, k -> new HashMap<>())
+                                        .putIfAbsent(d, new EtfPriceRef(close, null));
+                            }
+                        }, params.toArray());
+            } catch (Exception e) {
+                log.debug("读取 etf_price_history ETF 价格参考跳过：{}", e.getMessage());
+            }
+
             // 2. 用 etf_observation 的未复权收盘价/IOPV 覆盖参考价（保留已取到的成交额）
             try {
                 List<Object> params = new ArrayList<>(chunk.size() + 1);
@@ -392,14 +475,34 @@ public class MarketFlowRepository {
     }
 
     /**
-     * 收集用户持仓、自选和本地观测表中已关注的 ETF 代码，确保这些标的无论规模大小都被每日纳入份额追踪。
+     * 收集用户持仓、自选、全行业 134 旗舰 ETF 与本地观测表中已关注的 ETF 代码，确保这些标的无论规模大小都被每日纳入份额追踪。
      */
     public Set<String> loadTrackedExtraEtfCodes() {
         Set<String> codes = new HashSet<>();
+        for (com.ai.daily.screener.MarketQuotesEtfCatalog.Entry e : com.ai.daily.screener.MarketQuotesEtfCatalog.ALL) {
+            if (e.code() != null && e.code().matches("^[15][0-9]{5}$")) {
+                codes.add(e.code());
+            }
+        }
         collectCodesQuietly(codes, "SELECT DISTINCT etf_code FROM etf_observation");
         collectCodesQuietly(codes, "SELECT DISTINCT raw_code FROM md_instrument WHERE asset_type = 'ETF' AND tracking_index_code IS NOT NULL");
-        collectCodesQuietly(codes, "SELECT DISTINCT code FROM user_portfolio_holding WHERE code REGEXP '^[15][0-9]{5}$'");
-        collectCodesQuietly(codes, "SELECT DISTINCT code FROM user_watchlist_item WHERE code REGEXP '^[15][0-9]{5}$'");
+        collectCodesQuietly(codes, "SELECT DISTINCT raw_code FROM user_portfolio_holding WHERE shares > 0 AND raw_code REGEXP '^[15][0-9]{5}$'");
+        collectCodesQuietly(codes, "SELECT DISTINCT raw_code FROM user_watchlist_item WHERE raw_code REGEXP '^[15][0-9]{5}$'");
+        return codes;
+    }
+
+    /**
+     * 收集需每日收盘更新主力资金流的 A 股个股代码（龙头个股 + 用户持仓/自选个股）。
+     */
+    public Set<String> loadTrackedStockCodesForFlow() {
+        Set<String> codes = new LinkedHashSet<>();
+        for (String code : com.ai.daily.screener.MarketQuotesService.bellwetherStockCodes()) {
+            if (code != null && code.matches("^[036][0-9]{5}$")) {
+                codes.add(code);
+            }
+        }
+        collectCodesQuietly(codes, "SELECT DISTINCT raw_code FROM user_portfolio_holding WHERE shares > 0 AND asset_type = 'STOCK' AND raw_code REGEXP '^[036][0-9]{5}$'");
+        collectCodesQuietly(codes, "SELECT DISTINCT raw_code FROM user_watchlist_item WHERE asset_type = 'STOCK' AND raw_code REGEXP '^[036][0-9]{5}$'");
         return codes;
     }
 

@@ -93,6 +93,29 @@ class EtfResearchTest {
         verify(rates).compareGold(TODAY, TODAY.minusDays(20), TODAY, new BigDecimal("0.00"));
     }
 
+    @Test
+    void summarizesWeightedAnnualizedRoeAndLeavesNullWhenMissing() {
+        // 1. Q3 报告（9 月末，年化系数 4/3）：A 权重 12 ROE 9% -> 年化 12%；B 权重 8 ROE 12% -> 年化 16%；C 权重 5 ROE 15% -> 年化 20%
+        // 加权年化 ROE = (12*12 + 8*16 + 5*20) / 25 = (144 + 128 + 100) / 25 = 372 / 25 = 14.88%
+        var withRoe = List.of(
+                new ConstituentEarnings("index", TODAY.minusDays(10), "A", BigDecimal.valueOf(12),
+                        REPORT, BigDecimal.TEN, BigDecimal.valueOf(5), BigDecimal.TEN, BigDecimal.ONE, BigDecimal.valueOf(9)),
+                new ConstituentEarnings("index", TODAY.minusDays(10), "B", BigDecimal.valueOf(8),
+                        REPORT, BigDecimal.TEN, BigDecimal.valueOf(10), BigDecimal.TEN, BigDecimal.ONE, BigDecimal.valueOf(12)),
+                new ConstituentEarnings("index", TODAY.minusDays(10), "C", BigDecimal.valueOf(5),
+                        REPORT, BigDecimal.TEN, BigDecimal.valueOf(20), BigDecimal.TEN, BigDecimal.ONE, BigDecimal.valueOf(15))
+        );
+        var res = EtfResearch.summarize(withRoe, TODAY);
+        assertThat(res.weightedRoe()).isEqualByComparingTo("14.88");
+        assertThat(res.roeSampleWeight()).isEqualByComparingTo("25.00");
+
+        // 2. 缺失 ROE 时严禁造 0，必须保持 null
+        var withoutRoe = List.of(row("A", 12, REPORT, 5), row("B", 8, REPORT, 10), row("C", 5, REPORT, 20));
+        var resNull = EtfResearch.summarize(withoutRoe, TODAY);
+        assertThat(resNull.weightedRoe()).isNull();
+        assertThat(resNull.roeSampleWeight()).isNull();
+    }
+
     private static ConstituentEarnings row(String stock, int weight, LocalDate report, int profitYoy) {
         return new ConstituentEarnings("index", TODAY.minusDays(10), stock, BigDecimal.valueOf(weight),
                 report, BigDecimal.TEN, BigDecimal.valueOf(profitYoy), BigDecimal.TEN, BigDecimal.ONE);

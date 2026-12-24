@@ -284,4 +284,50 @@ class NewsRadarRuleEngineTest {
         LocalDateTime nationalDay = LocalDateTime.of(2026, 10, 1, 10, 30);
         assertEquals(15, NewsRadarService.resolveMinCrawlIntervalMinutes(nationalDay));
     }
+
+    @Test
+    void foreignCentralBankIsNotMisclassifiedAsChinaBroadMacroL1() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 23, 15, 30);
+
+        // 1. 泰国央行维持利率不变：必须判定为海外本土/外国央行，不得抬升为 L1，也不得映射到中国宽基
+        AnalyzedNews thaiCb = NewsRadarRuleEngine.analyzeSingle(
+                "fp-thai-cb",
+                "泰国央行维持基准利率不变 上调2027年经济增长预期",
+                "泰国央行宣布维持基准利率不变，同时小幅上调2027年经济增长预期。",
+                NewsRadarDTO.SOURCE_SINA, null, now, List.of("宏观"), false, List.of());
+        assertTrue(NewsRadarRuleEngine.isForeignCentralBank(thaiCb.title(), thaiCb.content()));
+        assertTrue(NewsRadarRuleEngine.isForeignDomesticContext(thaiCb.title(), thaiCb.content()));
+        assertEquals(NewsRadarDTO.TIER_L3, thaiCb.tier());
+        assertTrue(thaiCb.impacts().isEmpty());
+
+        // 2. 韩国央行降息：同样归海外央行快讯 L3，不污染 A 股宽基
+        AnalyzedNews koreaCb = NewsRadarRuleEngine.analyzeSingle(
+                "fp-kr-cb",
+                "韩国央行宣布降息25个基点以提振内需",
+                "韩国央行货币政策委员会决定下调基准利率25个基点。",
+                NewsRadarDTO.SOURCE_WSCN, null, now, List.of(), false, List.of());
+        assertTrue(NewsRadarRuleEngine.isForeignCentralBank(koreaCb.title(), koreaCb.content()));
+        assertEquals(NewsRadarDTO.TIER_L3, koreaCb.tier());
+        assertTrue(koreaCb.impacts().stream().noneMatch(i -> "510300".equals(i.code())));
+
+        // 3. 日本央行作为海外主要央行保留 L2，但同样不污染 A 股宽基
+        AnalyzedNews boj = NewsRadarRuleEngine.analyzeSingle(
+                "fp-boj",
+                "日本央行维持政策利率不变，日元短线波动",
+                "日本央行结束货币政策会议，维持短期政策利率目标不变。",
+                NewsRadarDTO.SOURCE_WSCN, null, now, List.of(), false, List.of());
+        assertTrue(NewsRadarRuleEngine.isForeignCentralBank(boj.title(), boj.content()));
+        assertEquals(NewsRadarDTO.TIER_L2, boj.tier());
+        assertTrue(boj.impacts().stream().noneMatch(i -> "510300".equals(i.code())));
+
+        // 4. 中国央行逆回购/降准依然稳妥判为 L1 并映射 A 股宽基
+        AnalyzedNews pboc = NewsRadarRuleEngine.analyzeSingle(
+                "fp-pboc",
+                "央行今日开展3000亿元逆回购操作，维护流动性合理充裕",
+                "中国人民银行公告称，为维护银行体系流动性合理充裕，今日开展3000亿元逆回购操作。",
+                NewsRadarDTO.SOURCE_SINA, null, now, List.of("宏观"), true, List.of());
+        assertFalse(NewsRadarRuleEngine.isForeignCentralBank(pboc.title(), pboc.content()));
+        assertEquals(NewsRadarDTO.TIER_L1, pboc.tier());
+        assertTrue(pboc.impacts().stream().anyMatch(i -> "510300".equals(i.code())));
+    }
 }

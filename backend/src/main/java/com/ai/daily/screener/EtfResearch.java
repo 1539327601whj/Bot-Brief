@@ -82,7 +82,16 @@ public class EtfResearch {
     public record Earnings(String state, LocalDate holdingsDate, LocalDate reportDate,
                            int companies, BigDecimal sampleWeight, BigDecimal knownWeight,
                            BigDecimal revenueYoy, BigDecimal profitYoy,
-                           BigDecimal resilientWeightShare, String note, Growth growth) {
+                           BigDecimal resilientWeightShare, String note, Growth growth,
+                           BigDecimal weightedRoe, BigDecimal roeSampleWeight) {
+        public Earnings(String state, LocalDate holdingsDate, LocalDate reportDate,
+                        int companies, BigDecimal sampleWeight, BigDecimal knownWeight,
+                        BigDecimal revenueYoy, BigDecimal profitYoy,
+                        BigDecimal resilientWeightShare, String note, Growth growth) {
+            this(state, holdingsDate, reportDate, companies, sampleWeight, knownWeight,
+                    revenueYoy, profitYoy, resilientWeightShare, note, growth, null, null);
+        }
+
         public boolean supported() {
             return "SUPPORTED".equals(state);
         }
@@ -523,12 +532,28 @@ public class EtfResearch {
             BigDecimal revenue = BigDecimal.ZERO;
             BigDecimal profit = BigDecimal.ZERO;
             BigDecimal resilient = BigDecimal.ZERO;
+            BigDecimal roeWeightedSum = BigDecimal.ZERO;
+            BigDecimal roeWeight = BigDecimal.ZERO;
+            int roeCount = 0;
+            BigDecimal roeAnnualFactor = annualizeFactor(reportDate);
             for (ConstituentEarnings row : sample) {
                 revenue = revenue.add(row.revenueYoy().multiply(row.weight()));
                 profit = profit.add(row.profitYoy().multiply(row.weight()));
                 if (row.profit().signum() > 0 && row.profitYoy().signum() >= 0) {
                     resilient = resilient.add(row.weight());
                 }
+                if (row.roe() != null && roeAnnualFactor != null) {
+                    BigDecimal annRoe = row.roe().multiply(roeAnnualFactor);
+                    roeWeightedSum = roeWeightedSum.add(annRoe.multiply(row.weight()));
+                    roeWeight = roeWeight.add(row.weight());
+                    roeCount++;
+                }
+            }
+            BigDecimal weightedRoe = null;
+            BigDecimal roeSampleWeight = null;
+            if (enoughCoverage(roeCount, roeWeight, knownWeight)) {
+                weightedRoe = divide(roeWeightedSum, roeWeight);
+                roeSampleWeight = roeWeight.setScale(2, RoundingMode.HALF_UP);
             }
             boolean supported = revenue.signum() >= 0 && profit.signum() >= 0
                     && resilient.multiply(HUNDRED).compareTo(weight.multiply(SUPPORT_SHARE)) >= 0;
@@ -537,9 +562,21 @@ public class EtfResearch {
                     divide(revenue, weight), divide(profit, weight),
                     divide(resilient.multiply(HUNDRED), weight),
                     "按当前指数权重计算成分样本同比增速，财报期与指数权重日期各自列出",
-                    growth(sample, reportDate, byPeriod.get(reportDate.minusYears(3)), knownWeight));
+                    growth(sample, reportDate, byPeriod.get(reportDate.minusYears(3)), knownWeight),
+                    weightedRoe, roeSampleWeight);
         }
         return insufficient;
+    }
+
+    private static BigDecimal annualizeFactor(LocalDate reportDate) {
+        if (reportDate == null) return null;
+        return switch (reportDate.getMonthValue()) {
+            case 12 -> BigDecimal.ONE;
+            case 9 -> BigDecimal.valueOf(4).divide(BigDecimal.valueOf(3), 6, RoundingMode.HALF_UP);
+            case 6 -> BigDecimal.valueOf(2);
+            case 3 -> BigDecimal.valueOf(4);
+            default -> null;
+        };
     }
 
     private static boolean enoughCoverage(int companies, BigDecimal weight, BigDecimal knownWeight) {

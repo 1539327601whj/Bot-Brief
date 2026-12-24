@@ -238,8 +238,18 @@ public final class PortfolioDTO {
             String syncMode,          // REPLACE / MERGE
             Boolean updateCashBalance,
             BigDecimal cashBalance,
-            List<ImportConfirmRow> rows
-    ) {}
+            List<ImportConfirmRow> rows,
+            Boolean skipTradeLog
+    ) {
+        public ImportConfirmRequest(
+                String source,
+                String syncMode,
+                Boolean updateCashBalance,
+                BigDecimal cashBalance,
+                List<ImportConfirmRow> rows) {
+            this(source, syncMode, updateCashBalance, cashBalance, rows, Boolean.FALSE);
+        }
+    }
 
     public record ImportConfirmResponse(
             Long syncLogId,

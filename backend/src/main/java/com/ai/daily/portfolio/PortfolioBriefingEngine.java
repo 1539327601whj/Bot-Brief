@@ -163,11 +163,15 @@ public final class PortfolioBriefingEngine {
 
             List<String> hitCodes = new ArrayList<>();
             List<String> hitNames = new ArrayList<>();
-            boolean isBroadL1 = MarketPulseDTO.TIER_L1.equals(ev.tier())
-                    && containsAny(normTitle, BROAD_MACRO_KEYWORDS);
-            boolean hasPreMapped = ev.affectedCodes() != null && !ev.affectedCodes().isEmpty();
             boolean foreignDomestic = !"GLOBAL".equals(ev.tier())
                     && NewsRadarRuleEngine.isForeignDomesticContext(normTitle, "");
+            boolean foreignCb = !"GLOBAL".equals(ev.tier())
+                    && NewsRadarRuleEngine.isForeignCentralBank(normTitle, "");
+            boolean isBroadL1 = MarketPulseDTO.TIER_L1.equals(ev.tier())
+                    && !foreignDomestic
+                    && !foreignCb
+                    && containsAny(normTitle, BROAD_MACRO_KEYWORDS);
+            boolean hasPreMapped = ev.affectedCodes() != null && !ev.affectedCodes().isEmpty();
 
             for (HoldingView h : holdings) {
                 boolean matched = false;
@@ -175,13 +179,21 @@ public final class PortfolioBriefingEngine {
                 if ("GLOBAL".equals(ev.tier())) {
                     matched = matchesGlobalToHolding(ev.id(), h);
                 } else if (hasPreMapped) {
-                    String canon = NewsRadarRuleEngine.canonicalTargetCode(h.rawCode(), h.name());
-                    int idx = findMappedIndex(ev.affectedCodes(), h.rawCode(), canon);
-                    if (idx >= 0) {
-                        matched = true;
-                        matchedEv = overridePolarityFromMappedName(ev, idx);
-                    } else if (isBroadL1 && !foreignDomestic && !"bond".equals(h.assetGroup()) && !"gold".equals(h.assetGroup())) {
-                        matched = true;
+                    if (foreignDomestic || foreignCb) {
+                        // 兜底拦截历史库残留误映射：外国本土/央行事件仅允许关键词直接命中的对应海外标的（如日本央行→日经ETF）
+                        boolean globalPriced = "gold".equals(h.assetGroup()) || "overseas".equals(h.assetGroup());
+                        if (globalPriced && containsAny(normTitle, holdingKeywords.getOrDefault(h.rawCode(), List.of()))) {
+                            matched = true;
+                        }
+                    } else {
+                        String canon = NewsRadarRuleEngine.canonicalTargetCode(h.rawCode(), h.name());
+                        int idx = findMappedIndex(ev.affectedCodes(), h.rawCode(), canon);
+                        if (idx >= 0) {
+                            matched = true;
+                            matchedEv = overridePolarityFromMappedName(ev, idx);
+                        } else if (isBroadL1 && !"bond".equals(h.assetGroup()) && !"gold".equals(h.assetGroup())) {
+                            matched = true;
+                        }
                     }
                 } else {
                     boolean globalPriced = "gold".equals(h.assetGroup()) || "overseas".equals(h.assetGroup());
@@ -189,7 +201,8 @@ public final class PortfolioBriefingEngine {
                         List<String> kws = holdingKeywords.getOrDefault(h.rawCode(), List.of());
                         if (containsAny(normTitle, kws)) {
                             matched = true;
-                        } else if (isBroadL1 && !"bond".equals(h.assetGroup()) && !"gold".equals(h.assetGroup())) {
+                        } else if (isBroadL1 && !foreignDomestic && !foreignCb
+                                && !"bond".equals(h.assetGroup()) && !"gold".equals(h.assetGroup())) {
                             matched = true;
                         }
                     }
@@ -761,6 +774,9 @@ public final class PortfolioBriefingEngine {
         }
         if (containsAny(text, "纳指", "纳斯达克", "标普", "美股")) {
             kws.addAll(List.of("纳指", "纳斯达克", "标普", "美股", "英伟达", "苹果", "微软", "谷歌", "美联储", "非农", "美国CPI"));
+        }
+        if (containsAny(text, "日经", "日本")) {
+            kws.addAll(List.of("日经", "日经225", "日股", "日本央行", "日央行", "日元", "东京股市"));
         }
         if (containsAny(text, "医药", "医疗", "创新药")) {
             kws.addAll(List.of("医药", "医疗", "创新药", "集采", "医保", "CXO", "药监局"));

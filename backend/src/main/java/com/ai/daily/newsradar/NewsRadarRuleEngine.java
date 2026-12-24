@@ -61,7 +61,8 @@ public final class NewsRadarRuleEngine {
 
     /** 强金融/政策豁免词：命中任一词时绝不被硬噪音规则误杀。 */
     private static final List<String> HARD_FINANCE_SAFEGUARD_WORDS = List.of(
-            "央行", "降准", "降息", "国常会", "政治局", "国务院", "财政部", "证监会", "金融监管总局",
+            "中国央行", "人民银行", "央行公开市场", "央行开展", "央行购金", "MLF", "逆回购",
+            "降准", "降息", "国常会", "政治局", "国务院", "财政部", "证监会", "金融监管总局",
             "美联储", "A股", "沪深300", "上证指数", "创业板", "科创板", "港股", "中概", "美股", "ETF",
             "涨停", "跌停", "业绩预告", "业绩快报", "增持", "回购", "减持", "分红", "IPO", "并购重组",
             "集采", "LPR", "PMI", "社融", "CPI", "PPI", "GDP", "非农", "金价", "油价", "人民币", "关税", "芯片禁令"
@@ -96,10 +97,33 @@ public final class NewsRadarRuleEngine {
             "乐天", "全日空", "韩元", "日元", "欧莱雅"
     );
 
+    /** 外国/区域央行显式词表（区分中国央行，避免泰国/韩国/印尼等海外央行误判为 A 股 L1 宏观重磅）。 */
+    private static final List<String> FOREIGN_CENTRAL_BANK_WORDS = List.of(
+            "泰国央行", "泰央行", "韩国央行", "韩央行", "日本央行", "日央行", "英国央行", "英央行", "英格兰银行",
+            "欧洲央行", "欧央行", "印尼央行", "印度尼西亚央行", "印度央行", "澳洲央行", "澳大利亚央行", "澳联储",
+            "新西兰央行", "纽联储", "加拿大央行", "加央行", "巴西央行", "墨西哥央行", "阿根廷央行",
+            "土耳其央行", "土央行", "俄罗斯央行", "俄央行", "瑞士央行", "瑞央行", "瑞典央行", "挪威央行",
+            "波兰央行", "南非央行", "菲律宾央行", "马来西亚央行", "越南央行", "捷克央行", "匈牙利央行",
+            "智利央行", "哥伦比亚央行", "秘鲁央行", "埃及央行", "以色列央行", "沙特央行", "阿联酋央行",
+            "巴基斯坦央行", "斯里兰卡央行", "哈萨克斯坦央行", "冰岛央行", "丹麦央行", "乌克兰央行", "新加坡金管局"
+    );
+
+    /** 海外主要发达经济体央行（全球流动性外溢较强，分级保留 L2，但绝不广播为中国 A 股广谱利好）。 */
+    private static final List<String> MAJOR_FOREIGN_CENTRAL_BANK_WORDS = List.of(
+            "日本央行", "日央行", "欧洲央行", "欧央行", "英国央行", "英央行", "英格兰银行"
+    );
+
+    /** 中国央行专属锚点（避免裸词「央行」把外国央行误认为中国央行）。 */
+    private static final List<String> CHINA_CENTRAL_BANK_ANCHORS = List.of(
+            "中国央行", "人民银行", "央行公开市场", "央行开展", "央行公告", "央行行长", "央行主管",
+            "央行购金", "央行降准", "央行降息", "潘功胜", "MLF", "LPR", "逆回购"
+    );
+
     /** 中国/中资/跨境直接关联锚点词。 */
     private static final List<String> CHINA_ANCHOR_WORDS = List.of(
             "中国", "我国", "国内", "A股", "沪深", "港股", "中概", "对华", "人民币", "离岸人民币",
-            "国务院", "商务部", "发改委", "工信部", "央行", "海关", "出口", "进口",
+            "国务院", "商务部", "发改委", "工信部", "中国央行", "人民银行", "央行公开市场", "央行开展",
+            "央行公告", "央行购金", "潘功胜", "MLF", "LPR", "逆回购", "海关", "出口", "进口",
             "腾讯", "阿里巴巴", "阿里云", "拼多多", "美团", "小米", "京东", "比亚迪", "宁德时代",
             "华为", "茅台", "中芯国际", "百度", "网易", "哔哩哔哩", "南向资金", "北向资金"
     );
@@ -657,7 +681,7 @@ public final class NewsRadarRuleEngine {
         String combined = title + "\n" + content;
 
         // 1. 重要度分级（L1 硬核 / L2 政策数据 / L3 常规快讯）
-        TierInfo tier = detectTier(combined, cleanTags);
+        TierInfo tier = detectTier(title, content, cleanTags);
 
         // 2. 文本基础极性
         BasePolarity basePol = detectBasePolarity(combined);
@@ -957,8 +981,28 @@ public final class NewsRadarRuleEngine {
     private record ValidityInfo(int hours, String label) {}
     private record TitleBody(String title, String content) {}
 
-    private static TierInfo detectTier(String text, List<String> tags) {
+    private static TierInfo detectTier(String title, String content, List<String> tags) {
+        String safeTitle = title == null ? "" : title;
+        String safeContent = content == null ? "" : content;
+        String text = safeTitle + "\n" + safeContent;
+
+        boolean foreignCb = isForeignCentralBank(safeTitle, safeContent);
+        boolean foreignDomestic = isForeignDomesticContext(safeTitle, safeContent);
+        if ((foreignCb || foreignDomestic)
+                && !containsAny(text, "美联储", "对华", "出口管制", "芯片禁令", "制裁")
+                && !containsAny(text, CHINA_CENTRAL_BANK_ANCHORS)) {
+            if (isMajorForeignCentralBank(text)) {
+                return new TierInfo(NewsRadarDTO.TIER_L2, "L2 海外主要央行");
+            }
+            if (foreignCb) {
+                return new TierInfo(NewsRadarDTO.TIER_L3, "L3 海外央行快讯");
+            }
+        }
+
         if (containsAny(text, POLICY_LONG_WORDS)) {
+            if (foreignDomestic && !containsAny(text, "美联储", "关税", "出口管制", "制裁")) {
+                return new TierInfo(NewsRadarDTO.TIER_L3, "L3 海外宏观快讯");
+            }
             return new TierInfo(NewsRadarDTO.TIER_L1, "L1 重磅政策");
         }
         if ((text.contains("亿元") || text.contains("万亿"))
@@ -1156,11 +1200,36 @@ public final class NewsRadarRuleEngine {
 
     /** 检测是否为纯海外本土非中资事件（标题含具体外国地名/主体且全文无任何中国/中资锚点）。 */
     public static boolean isForeignDomesticContext(String title, String content) {
-        if (!containsAny(title, FOREIGN_COUNTRY_WORDS)) {
+        String safeTitle = title == null ? "" : title;
+        String safeContent = content == null ? "" : content;
+        if (!containsAny(safeTitle, FOREIGN_COUNTRY_WORDS) && !containsAny(safeTitle, FOREIGN_CENTRAL_BANK_WORDS)) {
             return false;
         }
-        String combined = title + "\n" + content;
+        String combined = safeTitle + "\n" + safeContent;
         return !containsAny(combined, CHINA_ANCHOR_WORDS);
+    }
+
+    /** 检测新闻主角是否为外国央行（如泰国/韩国/日本/欧洲/英国等央行，且不涉中国央行或美联储）。 */
+    public static boolean isForeignCentralBank(String title, String content) {
+        String safeTitle = title == null ? "" : title;
+        String safeContent = content == null ? "" : content;
+        String combined = safeTitle + "\n" + safeContent;
+        if (containsAny(combined, CHINA_CENTRAL_BANK_ANCHORS) || containsAny(combined, "美联储")) {
+            return false;
+        }
+        if (containsAny(safeTitle, FOREIGN_CENTRAL_BANK_WORDS)) {
+            return true;
+        }
+        if (containsAny(safeTitle, FOREIGN_COUNTRY_WORDS)
+                && containsAny(safeTitle, "央行", "降息", "加息", "基准利率", "货币政策", "利率决议")) {
+            return true;
+        }
+        return containsAny(safeContent, FOREIGN_CENTRAL_BANK_WORDS) && !containsAny(safeTitle, CHINA_ANCHOR_WORDS);
+    }
+
+    /** 检测是否涉及欧/日/英等海外主要发达经济体央行。 */
+    public static boolean isMajorForeignCentralBank(String text) {
+        return containsAny(text, MAJOR_FOREIGN_CENTRAL_BANK_WORDS);
     }
 
     /** 针对易误伤 ETF 的专项场景排除。 */

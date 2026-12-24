@@ -8,6 +8,7 @@ import com.ai.daily.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -62,5 +63,19 @@ public class MarketQuotesController {
             log.error("读取通用 K 线失败 code={}", code, e);
             return Result.error(500, "读取 K 线失败：" + e.getMessage());
         }
+    }
+
+    @GetMapping("/kline/sync-status")
+    public Result<MarketQuotesService.KlinePersistStatus> klineSyncStatus() {
+        return Result.ok(marketQuotesService.getKlinePersistStatus());
+    }
+
+    @PostMapping("/kline/sync")
+    public Result<MarketQuotesService.KlinePersistStatus> triggerKlineSync(
+            @RequestParam(value = "full", defaultValue = "false") boolean full) {
+        if (!SecurityUtils.isAdmin()) {
+            return Result.error(403, "仅管理员可手动触发全市场日 K 持久化补齐");
+        }
+        return Result.ok(marketQuotesService.triggerAsyncKlineSync(full));
     }
 }

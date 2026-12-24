@@ -17,6 +17,7 @@ public final class PortfolioAnalyticsDTO {
     public static final String COND_PREMIUM_ABOVE = "PREMIUM_ABOVE";
     public static final String COND_PNL_PCT_BELOW = "PNL_PCT_BELOW";
     public static final String COND_PNL_PCT_ABOVE = "PNL_PCT_ABOVE";
+    public static final String COND_RECLAIM_MA20 = "RECLAIM_MA20";
 
     private PortfolioAnalyticsDTO() {}
 
@@ -30,6 +31,7 @@ public final class PortfolioAnalyticsDTO {
             case COND_PREMIUM_ABOVE -> "IOPV 溢价高于（%）";
             case COND_PNL_PCT_BELOW -> "累计浮亏触及（%）";
             case COND_PNL_PCT_ABOVE -> "累计浮盈达到（%）";
+            case COND_RECLAIM_MA20 -> "企稳重新站上 MA20（偏离 %）";
             default -> type;
         };
     }

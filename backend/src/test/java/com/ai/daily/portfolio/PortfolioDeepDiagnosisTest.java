@@ -90,4 +90,73 @@ class PortfolioDeepDiagnosisTest {
             assertThat(fallbackMd).doesNotContain(banned);
         }
     }
+
+    @Test
+    void correlationMatrixIncludesFifteenHoldingsWithoutTruncatingAtTwelve() {
+        List<PortfolioDTO.HoldingView> holdings = new ArrayList<>();
+        Map<String, List<PricePositionCalculator.Bar>> series = new java.util.LinkedHashMap<>();
+        LocalDate start = LocalDate.of(2026, 9, 1);
+
+        for (int idx = 1; idx <= 15; idx++) {
+            String code = String.format("51%04d", idx);
+            String name = "测试ETF" + idx;
+            holdings.add(new PortfolioDTO.HoldingView(
+                    (long) idx, "ETF:" + code, code, "ETF", "SH", name, "technology", "科技/半导体",
+                    1000L, 1000L, BigDecimal.ONE, new BigDecimal("1000"), BigDecimal.ONE, BigDecimal.ONE,
+                    BigDecimal.ZERO, null, null, BigDecimal.valueOf(2000 - idx * 50L),
+                    BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("6.5"),
+                    "MANUAL", null, null, null));
+
+            List<PricePositionCalculator.Bar> bars = new ArrayList<>();
+            double p = 1.0;
+            for (int d = 0; d < 40; d++) {
+                // 让第 14 和第 15 只高度同向波动，验证尾部持仓不再被 12 上限静默砍掉
+                double wave = (idx == 14 || idx == 15)
+                        ? Math.sin(d * 0.4) * 0.025 + (d % 2 == 0 ? 0.006 : -0.003)
+                        : Math.cos((d + idx * 3) * 0.5) * 0.015;
+                p *= (1.0 + wave);
+                bars.add(new PricePositionCalculator.Bar(start.plusDays(d), BigDecimal.valueOf(p)));
+            }
+            series.put(code, bars);
+        }
+
+        PortfolioDeepDiagnosis.CorrelationMatrixResult res =
+                PortfolioDeepDiagnosis.computeCorrelations(holdings, series, 60);
+        assertThat(res.codes()).hasSize(15);
+        assertThat(res.matrix()).hasSize(15);
+        assertThat(res.pairs()).anySatisfy(pair -> {
+            assertThat(pair.codeA()).isEqualTo("510014");
+            assertThat(pair.codeB()).isEqualTo("510015");
+            assertThat(pair.riskLevel()).isEqualTo("HIGH");
+        });
+    }
+
+    @Test
+    void freshestLocalBarSelectionOverridesStaleWarehouseWithPersistedMarketQuotes() {
+        // 模拟 md_price_daily 停更在 2026-10-21（共 120 根），market_quotes_kline_daily 更新到 2026-12-23（共 160 根）
+        List<com.ai.daily.warehouse.WarehouseRows.PriceBar> staleWarehouse = new ArrayList<>();
+        LocalDate oldStart = LocalDate.of(2026, 5, 1);
+        for (int i = 0; i < 120; i++) {
+            LocalDate d = oldStart.plusDays(i);
+            staleWarehouse.add(new com.ai.daily.warehouse.WarehouseRows.PriceBar(
+                    "ETF:159915", d, "QFQ", BigDecimal.valueOf(2.8), BigDecimal.valueOf(2.9),
+                    BigDecimal.valueOf(2.7), BigDecimal.valueOf(2.8), null, null, null, null,
+                    "eastmoney-kline", LocalDateTime.now()));
+        }
+        List<com.ai.daily.warehouse.WarehouseRows.PriceBar> freshPersisted = new ArrayList<>();
+        LocalDate newStart = LocalDate.of(2026, 7, 16);
+        for (int i = 0; i < 160; i++) {
+            LocalDate d = newStart.plusDays(i);
+            freshPersisted.add(new com.ai.daily.warehouse.WarehouseRows.PriceBar(
+                    "ETF:159915", d, "QFQ", BigDecimal.valueOf(2.2), BigDecimal.valueOf(2.3),
+                    BigDecimal.valueOf(2.1), BigDecimal.valueOf(2.25), null, null, null, null,
+                    "tencent-qfq-kline", LocalDateTime.now()));
+        }
+
+        List<com.ai.daily.warehouse.WarehouseRows.PriceBar> chosen =
+                PortfolioService.pickBestSingleSourceBars(staleWarehouse, List.of(), freshPersisted);
+        assertThat(chosen).hasSize(160);
+        assertThat(chosen.get(chosen.size() - 1).source()).isEqualTo("tencent-qfq-kline");
+        assertThat(chosen.get(chosen.size() - 1).tradeDate()).isEqualTo(newStart.plusDays(159));
+    }
 }

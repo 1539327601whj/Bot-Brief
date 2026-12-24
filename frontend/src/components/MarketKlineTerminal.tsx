@@ -30,10 +30,12 @@ import {
   computeBetweenBarsStats,
   computeSinceBarStats,
   computeWindowIndices,
+  formatCompactFlowYuan,
   formatCompactVol,
   formatPrice,
   formatSignedPct,
   formatSignedPrice,
+  formatSignedUnits,
   type KlineTimeframe,
   type KlineWindowPreset,
   type TerminalBar,
@@ -190,6 +192,16 @@ function formatPeWindowTooltip(currentPe: number | null | undefined, w: PeHorizo
   return `${w.label} PE(TTM)：当前 ${formatPe(currentPe)} · 分位 ${w.percentile.toFixed(1)}% · 中位 ${formatPe(w.medianPe)} · 均值 ${formatPe(w.avgPe)} · 区间 ${formatPe(w.minPe)} ~ ${formatPe(w.maxPe)}（${w.sampleCount} 期，${spanNote}）`
 }
 
+function isChinaIntradayNow(): boolean {
+  const now = new Date()
+  // 换算至北京时间（UTC+8）
+  const bj = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60_000)
+  const day = bj.getDay()
+  if (day === 0 || day === 6) return false
+  const mins = bj.getHours() * 60 + bj.getMinutes()
+  return (mins >= 9 * 60 + 20 && mins <= 11 * 60 + 35) || (mins >= 13 * 60 && mins <= 15 * 60 + 6)
+}
+
 function guessPriceScale(item: KlineSidebarItem | null, data: GlobalBenchmarkKlineView | null): number {
   if (data?.priceScale) return data.priceScale
   if (item?.priceScale) return item.priceScale
@@ -269,6 +281,7 @@ export default function MarketKlineTerminal({
     ma60: true,
   })
   const [showSubPane, setShowSubPane] = useState(true)
+  const [showFlowPane, setShowFlowPane] = useState(true)
   const [showCostLine, setShowCostLine] = useState(true)
 
   const [loading, setLoading] = useState(false)
@@ -279,7 +292,8 @@ export default function MarketKlineTerminal({
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null)
 
-  const cacheRef = useRef<Map<string, GlobalBenchmarkKlineView>>(new Map())
+  const cacheRef = useRef<Map<string, { data: GlobalBenchmarkKlineView; fetchedAt: number }>>(new Map())
+  const flowRetrySetRef = useRef<Set<string>>(new Set())
   const shellRef = useRef<HTMLDivElement | null>(null)
   const chartHostRef = useRef<HTMLDivElement | null>(null)
   const chartInstRef = useRef<EChartsType | null>(null)
@@ -341,43 +355,78 @@ export default function MarketKlineTerminal({
     }
   }, [isVisible, enableRemoteSearch, searchQuery, filteredItems])
 
-  const loadCode = useCallback(async (code: string, bypassCache = false) => {
+  const loadCode = useCallback(async (code: string, bypassCache = false, silent = false) => {
+    const ttlMs = isChinaIntradayNow() ? 20_000 : 5 * 60_000
     if (!bypassCache) {
       const hit = cacheRef.current.get(code)
-      if (hit) {
-        setData(hit)
+      if (hit && Date.now() - hit.fetchedAt < ttlMs) {
+        setData(hit.data)
         setError('')
-        setHoverIndex(null)
+        if (!silent) setHoverIndex(null)
         return
       }
     }
-    setLoading(true)
-    setError('')
+    if (!silent) {
+      setLoading(true)
+      setError('')
+    }
     try {
       const res = await fetchUniversalKline(code, 'all')
       if (res.code === 200 && res.data) {
-        cacheRef.current.set(code, res.data)
+        cacheRef.current.set(code, { data: res.data, fetchedAt: Date.now() })
         setData(res.data)
-        setHoverIndex(null)
-      } else {
+        if (!silent) setHoverIndex(null)
+      } else if (!silent) {
         setError(res.message || '加载标的 K 线失败')
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载标的 K 线失败')
+      if (!silent) setError(e instanceof Error ? e.message : '加载标的 K 线失败')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
     if (!isVisible || !activeCode) return
-    void loadCode(activeCode, false)
+    void loadCode(activeCode, false, false)
   }, [isVisible, activeCode, loadCode])
 
-  const { bars, hasVolume } = useMemo(
+  // 交易日盘中（09:20–11:35 / 13:00–15:06）每 30 秒静默刷新当前 K 线当日实时柱（不打断缩放与十字星）
+  useEffect(() => {
+    if (!isVisible || !activeCode) return
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      if (!isChinaIntradayNow()) return
+      void loadCode(activeCode, true, true)
+    }, 30_000)
+    return () => window.clearInterval(timer)
+  }, [isVisible, activeCode, loadCode])
+
+  const { bars, hasVolume, hasCapitalFlow } = useMemo(
     () => buildTerminalBars(data?.bars ?? [], timeframe),
     [data?.bars, timeframe],
   )
+  const capitalFlow = data?.capitalFlow ?? null
+  const flowSupported = Boolean(capitalFlow?.supported)
+  const renderFlowPane = flowSupported && showFlowPane
+  const latestFlowBar = useMemo(() => {
+    for (let i = bars.length - 1; i >= 0; i--) {
+      if (bars[i].netFlowYuan !== null) return bars[i]
+    }
+    return null
+  }, [bars])
+
+  // 当后端对该标的支持资金流且首次访问正在后台温和回补时，5 秒后自动静默刷新一次以立即可见新入库资金流
+  useEffect(() => {
+    if (!isVisible || !activeCode) return
+    if (!capitalFlow?.supported || capitalFlow.hasData) return
+    if (flowRetrySetRef.current.has(activeCode)) return
+    flowRetrySetRef.current.add(activeCode)
+    const timer = window.setTimeout(() => {
+      void loadCode(activeCode, true, true)
+    }, 5_000)
+    return () => window.clearTimeout(timer)
+  }, [isVisible, activeCode, capitalFlow?.supported, capitalFlow?.hasData, loadCode])
 
   useEffect(() => {
     barsLengthRef.current = bars.length
@@ -712,7 +761,7 @@ export default function MarketKlineTerminal({
       chartInstRef.current?.resize()
     })
     return () => cancelAnimationFrame(id)
-  }, [isVisible, isFullscreen, isMaximized, showSidebar, showBriefing, showSubPane])
+  }, [isVisible, isFullscreen, isMaximized, showSidebar, showBriefing, showSubPane, renderFlowPane])
 
   useEffect(() => {
     if (!isVisible) return
@@ -741,6 +790,18 @@ export default function MarketKlineTerminal({
         }
       })
       const subMa = bars.map(b => b.subMa20)
+      const flowData = bars.map(b => {
+        if (b.netFlowYuan === null) return null
+        const isInflow = b.netFlowYuan >= 0
+        return {
+          value: b.netFlowYuan,
+          itemStyle: {
+            color: isInflow ? p.up : p.down,
+            opacity: 0.85,
+          },
+        }
+      })
+      const flowCum5Data = bars.map(b => b.flowCum5)
       const { startIndex, endIndex } = computeWindowIndices(bars.length, timeframe, windowPreset)
       const zoomSpan = manualZoomRef.current
         ? { start: manualZoomRef.current.start, end: manualZoomRef.current.end }
@@ -749,104 +810,100 @@ export default function MarketKlineTerminal({
       const lastIsUp = (last.pctChange ?? last.close - last.open) >= 0
       const lastColor = lastIsUp ? p.up : p.down
 
-      const grids = showSubPane
-        ? [
-            { left: 60, right: 66, top: 26, bottom: '28%' },
-            { left: 60, right: 66, top: '76%', bottom: 52 },
-          ]
-        : [{ left: 60, right: 66, top: 26, bottom: 52 }]
+      const hasThreePanes = showSubPane && renderFlowPane
+      const volGridIdx = showSubPane ? 1 : -1
+      const flowGridIdx = renderFlowPane ? (showSubPane ? 2 : 1) : -1
+      const bottomGridIdx = hasThreePanes ? 2 : showSubPane || renderFlowPane ? 1 : 0
 
-      const xAxes = showSubPane
+      const grids = hasThreePanes
         ? [
-            {
-              type: 'category' as const,
-              gridIndex: 0,
-              data: dates,
-              boundaryGap: true,
-              axisLine: { lineStyle: { color: p.border } },
-              axisTick: { show: false },
-              axisLabel: { show: false },
-              splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
-              axisPointer: { label: { show: false } },
-              min: 'dataMin' as const,
-              max: 'dataMax' as const,
-            },
-            {
-              type: 'category' as const,
-              gridIndex: 1,
-              data: dates,
-              boundaryGap: true,
-              axisLine: { lineStyle: { color: p.border } },
-              axisTick: { show: false },
-              axisLabel: { color: p.muted, fontSize: 10.5 },
-              splitLine: { show: false },
-              min: 'dataMin' as const,
-              max: 'dataMax' as const,
-            },
+            { left: 60, right: 66, top: 24, bottom: '45%' },
+            { left: 60, right: 66, top: '59%', bottom: '28%' },
+            { left: 60, right: 66, top: '77%', bottom: 52 },
           ]
-        : [
-            {
-              type: 'category' as const,
-              gridIndex: 0,
-              data: dates,
-              boundaryGap: true,
-              axisLine: { lineStyle: { color: p.border } },
-              axisTick: { show: false },
-              axisLabel: { color: p.muted, fontSize: 10.5 },
-              splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
-              min: 'dataMin' as const,
-              max: 'dataMax' as const,
-            },
-          ]
+        : showSubPane || renderFlowPane
+          ? [
+              { left: 60, right: 66, top: 26, bottom: '28%' },
+              { left: 60, right: 66, top: '76%', bottom: 52 },
+            ]
+          : [{ left: 60, right: 66, top: 26, bottom: 52 }]
 
-      const yAxes = showSubPane
-        ? [
-            {
-              type: 'value' as const,
-              gridIndex: 0,
-              scale: true,
-              position: 'left' as const,
-              axisLine: { show: false },
-              axisTick: { show: false },
-              axisLabel: {
-                color: p.muted,
-                fontSize: 10.5,
-                formatter: (v: number) => v.toFixed(scale >= 3 ? 3 : 2),
-              },
-              splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
-            },
-            {
-              type: 'value' as const,
-              gridIndex: 1,
-              scale: true,
-              splitNumber: 2,
-              position: 'left' as const,
-              axisLine: { show: false },
-              axisTick: { show: false },
-              axisLabel: {
-                color: p.muted,
-                fontSize: 10,
-                formatter: (v: number) => (hasVolume ? formatCompactVol(v) : `${v.toFixed(1)}%`),
-              },
-              splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
-            },
-          ]
-        : [
-            {
-              type: 'value' as const,
-              gridIndex: 0,
-              scale: true,
-              position: 'left' as const,
-              axisLine: { show: false },
-              axisTick: { show: false },
-              axisLabel: {
-                color: p.muted,
-                fontSize: 10.5,
-                formatter: (v: number) => v.toFixed(scale >= 3 ? 3 : 2),
-              },
-              splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
-            },
-          ]
+      const makeXAxis = (gridIndex: number, isMain: boolean) => {
+        const isBottom = gridIndex === bottomGridIdx
+        return {
+          type: 'category' as const,
+          gridIndex,
+          data: dates,
+          boundaryGap: true,
+          axisLine: { lineStyle: { color: p.border } },
+          axisTick: { show: false },
+          axisLabel: isBottom
+            ? { color: p.muted, fontSize: 10.5, hideOverlap: true }
+            : { show: false },
+          splitLine: isMain
+            ? { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } }
+            : { show: false },
+          axisPointer: isBottom ? undefined : { label: { show: false } },
+          min: 'dataMin' as const,
+          max: 'dataMax' as const,
+        }
+      }
+
+      const xAxes = grids.map((_, idx) => makeXAxis(idx, idx === 0))
+
+      const yAxes: NonNullable<EChartsOption['yAxis']> = [
+        {
+          type: 'value' as const,
+          gridIndex: 0,
+          scale: true,
+          position: 'left' as const,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: {
+            color: p.muted,
+            fontSize: 10.5,
+            formatter: (v: number) => v.toFixed(scale >= 3 ? 3 : 2),
+          },
+          splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
+        },
+      ]
+
+      if (volGridIdx >= 0) {
+        yAxes.push({
+          type: 'value' as const,
+          gridIndex: volGridIdx,
+          scale: true,
+          splitNumber: 2,
+          position: 'left' as const,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: {
+            color: p.muted,
+            fontSize: 10,
+            formatter: (v: number) => (hasVolume ? formatCompactVol(v) : `${v.toFixed(1)}%`),
+          },
+          splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
+        })
+      }
+
+      if (flowGridIdx >= 0) {
+        yAxes.push({
+          type: 'value' as const,
+          gridIndex: flowGridIdx,
+          scale: true,
+          splitNumber: 2,
+          ...(hasCapitalFlow ? {} : { min: -1, max: 1 }),
+          position: 'left' as const,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: {
+            color: p.muted,
+            fontSize: 10,
+            formatter: (v: number) => (hasCapitalFlow ? formatCompactFlowYuan(v, true) : v === 0 ? '0' : ''),
+          },
+          splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
+        })
+      }
 
       const markLineData: Array<Record<string, unknown>> = [
         {
@@ -984,21 +1041,21 @@ export default function MarketKlineTerminal({
         })
       }
 
-      if (showSubPane) {
+      if (volGridIdx >= 0) {
         series.push(
           {
             name: hasVolume ? '成交量' : '振幅%',
             type: 'bar',
-            xAxisIndex: 1,
-            yAxisIndex: 1,
+            xAxisIndex: volGridIdx,
+            yAxisIndex: volGridIdx,
             data: subData,
             barMaxWidth: 12,
           },
           {
             name: hasVolume ? 'VOL-MA20' : '振幅MA20',
             type: 'line',
-            xAxisIndex: 1,
-            yAxisIndex: 1,
+            xAxisIndex: volGridIdx,
+            yAxisIndex: volGridIdx,
             data: subMa,
             showSymbol: false,
             smooth: false,
@@ -1008,7 +1065,40 @@ export default function MarketKlineTerminal({
         )
       }
 
-      const xAxisIndices = showSubPane ? [0, 1] : [0]
+      if (flowGridIdx >= 0) {
+        series.push(
+          {
+            name: capitalFlow?.label || '资金净流',
+            type: 'bar',
+            xAxisIndex: flowGridIdx,
+            yAxisIndex: flowGridIdx,
+            data: flowData,
+            barMaxWidth: 12,
+            markLine: {
+              symbol: ['none', 'none'],
+              silent: true,
+              animation: false,
+              lineStyle: { color: p.borderStrong, type: 'solid', width: 1 },
+              label: { show: false },
+              data: [{ yAxis: 0 }],
+            },
+          },
+          {
+            name: `5${activeTfMeta.unit}累计`,
+            type: 'line',
+            xAxisIndex: flowGridIdx,
+            yAxisIndex: flowGridIdx,
+            data: flowCum5Data,
+            showSymbol: false,
+            smooth: false,
+            connectNulls: false,
+            lineStyle: { width: 1.2, color: p.amber },
+            emphasis: { disabled: true },
+          },
+        )
+      }
+
+      const xAxisIndices = grids.map((_, idx) => idx)
       const option: EChartsOption = {
         animation: false,
         backgroundColor: p.bgCanvas,
@@ -1088,6 +1178,10 @@ export default function MarketKlineTerminal({
     windowPreset,
     visibleMa,
     showSubPane,
+    renderFlowPane,
+    hasCapitalFlow,
+    capitalFlow?.label,
+    activeTfMeta.unit,
     chartTheme,
     pinnedBar,
   ])
@@ -1273,7 +1367,15 @@ export default function MarketKlineTerminal({
             <div className="mp-kterm-subline">
               {titleRegion} · {activeTfMeta.shortTag} ·{' '}
               {data && data.totalStoredBars > 0
-                ? `${data.firstTradeDate} ~ ${data.latestDate}（共 ${data.totalStoredBars.toLocaleString('zh-CN')} 个交易日${headTime ? ' · 含最新实时' : ''}）`
+                ? `${data.firstTradeDate} ~ ${data.latestDate}（共 ${data.totalStoredBars.toLocaleString('zh-CN')} 个交易日${
+                    headTime
+                      ? data.latestDate &&
+                        /^\d{4}-\d{2}-\d{2}/.test(headTime) &&
+                        headTime.slice(0, 10) > data.latestDate
+                        ? ' · 日K待补齐'
+                        : ' · 含最新实时'
+                      : ''
+                  }）`
                 : activeCode
                   ? '正在读取全历史 K 线...'
                   : '请在左侧选择或输入股票/ETF代码'}
@@ -1421,6 +1523,20 @@ export default function MarketKlineTerminal({
               <span className="mp-kterm-ma-swatch is-vol" />
               <span>{hasVolume ? '成交量' : '振幅%'}</span>
             </label>
+            {flowSupported && (
+              <label
+                className="mp-kterm-ma-check"
+                title={capitalFlow?.note || '显示成交量下方的资金流动副图'}
+              >
+                <input
+                  type="checkbox"
+                  checked={showFlowPane}
+                  onChange={e => setShowFlowPane(e.target.checked)}
+                />
+                <span className="mp-kterm-ma-swatch is-flow" />
+                <span>资金流</span>
+              </label>
+            )}
             {costPrice !== null && (
               <label className="mp-kterm-ma-check" title={`显示我的持仓成本线：${formatPrice(costPrice, scale)}`}>
                 <input
@@ -1561,14 +1677,18 @@ export default function MarketKlineTerminal({
         </div>
 
         {/* 主图 + 副图 ECharts 交互画布 */}
-        <div className="mp-kterm-canvas-wrap">
+        <div className={`mp-kterm-canvas-wrap ${showSubPane && renderFlowPane ? 'has-three-panes' : ''}`}>
           <div
             ref={chartHostRef}
             className="mp-kterm-canvas"
             aria-label={`${titleName}专业 K 线与均线图`}
           />
           {showSubPane && activeBar && bars.length > 0 && (
-            <div className="mp-kterm-sub-overlay" aria-hidden="true">
+            <div
+              className="mp-kterm-sub-overlay"
+              style={renderFlowPane ? { top: 'calc(59% - 17px)' } : undefined}
+              aria-hidden="true"
+            >
               <span className="mp-kterm-sub-title">{hasVolume ? 'VOL' : '振幅%'}</span>
               <span className={pctTone(activeBar.close - activeBar.open)}>
                 {hasVolume
@@ -1583,6 +1703,49 @@ export default function MarketKlineTerminal({
                     ? `${activeBar.subMa20.toFixed(2)}%`
                     : '--'}
               </span>
+            </div>
+          )}
+          {renderFlowPane && activeBar && bars.length > 0 && capitalFlow && (
+            <div
+              className="mp-kterm-flow-overlay"
+              style={{ top: showSubPane ? 'calc(77% - 17px)' : 'calc(76% - 17px)' }}
+              aria-hidden="true"
+            >
+              <span className="mp-kterm-sub-title">{capitalFlow.label}</span>
+              {activeBar.netFlowYuan !== null ? (
+                <>
+                  <span className={pctTone(activeBar.netFlowYuan)}>
+                    {timeframe === 'day' ? '净流 ' : `本${activeTfMeta.unit} `}
+                    {formatCompactFlowYuan(activeBar.netFlowYuan, true)}
+                  </span>
+                  {activeBar.flowCum5 !== null && (
+                    <span className="is-flow-cum">
+                      5{activeTfMeta.unit}累计 {formatCompactFlowYuan(activeBar.flowCum5, true)}
+                    </span>
+                  )}
+                  {activeBar.flowAuxValue !== null && capitalFlow.kind === 'ETF_SHARE_FLOW' && (
+                    <span className="mp-kterm-flow-aux">
+                      份额 {formatSignedUnits(activeBar.flowAuxValue)}
+                    </span>
+                  )}
+                  {activeBar.flowAuxValue !== null && capitalFlow.kind === 'STOCK_MAIN_FLOW' && (
+                    <span className="mp-kterm-flow-aux">
+                      超大单 {formatCompactFlowYuan(activeBar.flowAuxValue, true)}
+                    </span>
+                  )}
+                  {capitalFlow.sourceLabel && (
+                    <span className="mp-kterm-flow-src">· {capitalFlow.sourceLabel}</span>
+                  )}
+                </>
+              ) : capitalFlow.hasData ? (
+                <span className="mp-kterm-flow-src">
+                  该{activeTfMeta.unit}暂无资金流（已覆盖 {capitalFlow.earliestDate} ~ {capitalFlow.latestDate}，共 {capitalFlow.validBars} 日）
+                </span>
+              ) : (
+                <span className="mp-kterm-flow-src">
+                  正在后台温和回补历史资金流（{capitalFlow.sourceLabel || '官方源'}），稍后自动更新…
+                </span>
+              )}
             </div>
           )}
           {loading && (
@@ -1859,6 +2022,37 @@ export default function MarketKlineTerminal({
               </div>
             ))}
           </div>
+
+          {capitalFlow && capitalFlow.supported && (
+            <div className="mp-kterm-br-section">
+              <div className="mp-kterm-br-pehead">
+                <span className="mp-kterm-br-label">资金流向（{capitalFlow.label}）</span>
+                <span className="mp-kterm-pezone">
+                  {capitalFlow.hasData ? `已覆盖 ${capitalFlow.validBars} 日` : '后台回补中'}
+                </span>
+              </div>
+              {latestFlowBar && (
+                <div className="mp-kterm-br-flowrow">
+                  <span>最新（{latestFlowBar.tradeDate}）</span>
+                  <strong className={pctTone(latestFlowBar.netFlowYuan)}>
+                    {formatCompactFlowYuan(latestFlowBar.netFlowYuan, true)}
+                  </strong>
+                  {latestFlowBar.flowCum5 !== null && (
+                    <span className="mp-kterm-br-flowcum">
+                      5{activeTfMeta.unit}累计 {formatCompactFlowYuan(latestFlowBar.flowCum5, true)}
+                    </span>
+                  )}
+                </div>
+              )}
+              <p className="mp-kterm-br-penote">
+                {capitalFlow.sourceLabel ? `口径：${capitalFlow.sourceLabel}` : ''}
+                {capitalFlow.earliestDate && capitalFlow.latestDate
+                  ? `（${capitalFlow.earliestDate} ~ ${capitalFlow.latestDate}）`
+                  : ''}
+                {capitalFlow.note ? `。${capitalFlow.note}` : ''}
+              </p>
+            </div>
+          )}
 
           <div className={`mp-kterm-br-box ${diag.inverseChinaRisk ? 'is-inverse' : ''}`}>
             <div className="mp-kterm-br-label">客观结构解读</div>

@@ -102,4 +102,31 @@ class PortfolioBriefingEngineTest {
             assertThat(pushMd).doesNotContain(banned);
         }
     }
+
+    @Test
+    void foreignCentralBankNewsNeverPollutesAllHoldingsEvenIfTaggedL1() {
+        PortfolioOverviewView demo = DemoPortfolioFixtures.build(
+                LocalDateTime.of(2026, 12, 23, 15, 30),
+                new ScreenshotOcrCapabilityView(true, false, "VISION_API", "tip"));
+
+        // 模拟历史缓存或外部源带 L1 标签的泰国央行新闻，以及带残留映射的同条新闻
+        List<BriefingEventItem> events = List.of(
+                new BriefingEventItem("THAI-1", "泰国央行维持基准利率不变 上调2027年经济增长预期",
+                        "新浪7x24", "2026-12-23 15:00", MarketPulseDTO.TIER_L1, "L1 硬核·真金白银",
+                        "POSITIVE", "偏利好", List.of(), List.of(), null),
+                new BriefingEventItem("THAI-2", "泰国央行公布最新货币政策利率决议",
+                        "实时资讯", "2026-12-23 15:05", MarketPulseDTO.TIER_L1, "L1 重磅政策",
+                        "POSITIVE", "偏利好", List.of("510300"), List.of("沪深300ETF(利好)"), null)
+        );
+
+        PortfolioBriefingEngine.ComputedBriefing res = PortfolioBriefingEngine.compute(
+                PortfolioBriefingDTO.SESSION_POST_MARKET, demo, null, events, List.of());
+
+        assertThat(res.bullishCount()).isZero();
+        assertThat(res.mixedCount()).isZero();
+        assertThat(res.holdingImpacts()).allSatisfy(imp -> {
+            assertThat(imp.impactKey()).isEqualTo("NEUTRAL");
+            assertThat(imp.matchedHeadlines()).isEmpty();
+        });
+    }
 }

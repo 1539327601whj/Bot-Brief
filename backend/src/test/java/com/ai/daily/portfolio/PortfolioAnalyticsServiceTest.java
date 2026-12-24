@@ -14,9 +14,11 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PortfolioAnalyticsServiceTest {
@@ -136,5 +138,137 @@ class PortfolioAnalyticsServiceTest {
                 .thenReturn(java.util.Map.of("510300",quote));
         assertEquals(new BigDecimal("10.0000"),service.fetchCsi300Price(date));
         assertEquals(null,service.fetchCsi300Price(date.plusDays(3)));
+    }
+
+    @Test
+    void deleteTradeLogsValidatesArgumentsAndDelegatesToRepository() {
+        var repo = org.mockito.Mockito.mock(PortfolioAnalyticsRepository.class);
+        var service = new PortfolioAnalyticsService(repo, null, null, null, null, null, null, null, java.time.Clock.systemUTC());
+        org.mockito.Mockito.when(repo.deleteTradeLog(1L, 10L)).thenReturn(1);
+        org.mockito.Mockito.when(repo.deleteTradeLogsByIds(1L, List.of(10L, 11L))).thenReturn(2);
+        org.mockito.Mockito.when(repo.deleteTradeLogsByDate(1L, LocalDate.of(2026, 12, 23))).thenReturn(6);
+        org.mockito.Mockito.when(repo.deleteAllTradeLogs(1L)).thenReturn(27);
+
+        assertEquals(1, service.deleteTradeLog(1L, 10L));
+        assertEquals(2, service.deleteTradeLogs(1L, List.of(10L, 11L, 10L), null, false));
+        assertEquals(6, service.deleteTradeLogs(1L, null, LocalDate.of(2026, 12, 23), false));
+        assertEquals(27, service.deleteTradeLogs(1L, null, null, true));
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> service.deleteTradeLog(1L, 0L));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> service.deleteTradeLogs(1L, null, null, false));
+    }
+
+    @Test
+    void confirmImportSkipsAutoTradeDiffWhenSkipTradeLogEnabled() {
+        PortfolioRepository repo = org.mockito.Mockito.mock(PortfolioRepository.class);
+        PortfolioAnalyticsRepository analyticsRepo = org.mockito.Mockito.mock(PortfolioAnalyticsRepository.class);
+        com.ai.daily.warehouse.InstrumentResolver resolver = org.mockito.Mockito.mock(com.ai.daily.warehouse.InstrumentResolver.class);
+        com.ai.daily.screener.IndexFundPool pool = org.mockito.Mockito.mock(com.ai.daily.screener.IndexFundPool.class);
+        java.time.LocalDateTime now = java.time.LocalDateTime.of(2026, 12, 23, 15, 0);
+
+        HoldingRow oldWrongCode = new HoldingRow(1L, 1L, "ETF:159206", "159206", "ETF", "SZ", "卫星ETF", "technology",
+                2100L, 2100L, new BigDecimal("0.9120"), new BigDecimal("1915.20"), null, "SCREENSHOT_OCR", null, now);
+        HoldingRow fixedCode = new HoldingRow(2L, 1L, "ETF:563230", "563230", "ETF", "SH", "卫星ETF", "technology",
+                2100L, 2100L, new BigDecimal("0.9120"), new BigDecimal("1915.20"), null, "SCREENSHOT_OCR", null, now);
+
+        org.mockito.Mockito.when(repo.loadWarehouseInstrumentsForLookup()).thenReturn(List.of());
+        org.mockito.Mockito.when(repo.findAccount(1L)).thenReturn(java.util.Optional.empty());
+        org.mockito.Mockito.when(repo.listHoldings(1L))
+                .thenReturn(List.of(oldWrongCode))
+                .thenReturn(List.of(fixedCode))
+                .thenReturn(List.of(oldWrongCode))
+                .thenReturn(List.of(fixedCode));
+        org.mockito.Mockito.when(repo.insertSyncLog(org.mockito.ArgumentMatchers.any())).thenReturn(99L);
+        org.mockito.Mockito.when(pool.funds()).thenReturn(List.of());
+        org.mockito.Mockito.when(resolver.resolve("563230"))
+                .thenReturn(com.ai.daily.warehouse.InstrumentCode.etf("563230", "SH"));
+
+        PortfolioService service = new PortfolioService(
+                repo, resolver, pool,
+                org.mockito.Mockito.mock(com.ai.daily.screener.AltQuoteSource.class),
+                org.mockito.Mockito.mock(com.ai.daily.warehouse.WarehouseRepository.class),
+                org.mockito.Mockito.mock(com.ai.daily.service.MarketValuationHistoryService.class),
+                org.mockito.Mockito.mock(com.ai.daily.service.EtfPriceHistoryService.class),
+                null, null,
+                org.mockito.Mockito.mock(PortfolioVisionOcrClient.class),
+                org.mockito.Mockito.mock(com.ai.daily.service.PushChannelService.class),
+                org.mockito.Mockito.mock(com.ai.daily.service.push.PushDispatcher.class),
+                null, null, null, analyticsRepo,
+                java.time.Clock.fixed(java.time.Instant.parse("2026-12-23T07:00:00Z"), java.time.ZoneId.of("Asia/Shanghai")));
+
+        PortfolioDTO.ImportConfirmRow row = new PortfolioDTO.ImportConfirmRow(
+                "563230", "卫星ETF", "technology", 2100L, 2100L,
+                new BigDecimal("0.912"), null, null, null);
+
+        // 1. skipTradeLog = true：仅校准代码，绝不写入假清仓/假开仓流水
+        PortfolioDTO.ImportConfirmResponse resSkip = service.confirmImport(1L, new PortfolioDTO.ImportConfirmRequest(
+                "SCREENSHOT_OCR", "REPLACE", false, null, List.of(row), true));
+        assertTrue(resSkip.summary().contains("未计入自动交易流水"));
+        org.mockito.Mockito.verify(analyticsRepo, org.mockito.Mockito.never())
+                .insertTradeLog(org.mockito.ArgumentMatchers.any());
+
+        // 2. skipTradeLog = false：正常记录 diff 流水
+        service.confirmImport(1L, new PortfolioDTO.ImportConfirmRequest(
+                "SCREENSHOT_OCR", "REPLACE", false, null, List.of(row), false));
+        org.mockito.Mockito.verify(analyticsRepo, org.mockito.Mockito.times(2))
+                .insertTradeLog(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void reclaimMa20AlertTriggersOnlyWhenRecoveringFromBelowMa20() {
+        LocalDate today = LocalDate.of(2026, 12, 24);
+        // 构造 20 根历史收盘（前 19 根 1.00，第 20 根昨日 0.90 -> 昨日 MA20=0.995，昨日收盘 0.90 < 0.995）
+        List<com.ai.daily.screener.PricePositionCalculator.Bar> bars = new java.util.ArrayList<>();
+        LocalDate d = LocalDate.of(2026, 12, 1);
+        for (int i = 0; i < 19; i++) {
+            bars.add(new com.ai.daily.screener.PricePositionCalculator.Bar(d.plusDays(i), new BigDecimal("1.00")));
+        }
+        bars.add(new com.ai.daily.screener.PricePositionCalculator.Bar(d.plusDays(19), new BigDecimal("0.90")));
+
+        // 1. 今日现价仍在 MA20 下方（0.95 < ~0.9925）-> 不触发
+        var stillBelow = PortfolioAnalyticsService.evaluateMa20Reclaim(
+                new BigDecimal("0.95"), bars, today, BigDecimal.ZERO);
+        assertNotNull(stillBelow);
+        assertFalse(stillBelow.reclaimed());
+
+        // 2. 今日现价放量拉回 1.02 >= ~0.996 -> 精准触发重新站上 MA20！
+        var reclaimed = PortfolioAnalyticsService.evaluateMa20Reclaim(
+                new BigDecimal("1.02"), bars, today, BigDecimal.ZERO);
+        assertNotNull(reclaimed);
+        assertTrue(reclaimed.reclaimed());
+
+        // 3. 若昨日本来就在 MA20 上方（第 20 根 1.10 > MA20）-> 不重复触发突破
+        List<com.ai.daily.screener.PricePositionCalculator.Bar> alreadyAboveBars = new java.util.ArrayList<>(bars.subList(0, 19));
+        alreadyAboveBars.add(new com.ai.daily.screener.PricePositionCalculator.Bar(d.plusDays(19), new BigDecimal("1.10")));
+        var noRepeat = PortfolioAnalyticsService.evaluateMa20Reclaim(
+                new BigDecimal("1.12"), alreadyAboveBars, today, BigDecimal.ZERO);
+        assertNotNull(noRepeat);
+        assertFalse(noRepeat.reclaimed());
+    }
+
+    @Test
+    void lookthroughFlagsHiddenOverlapForUnpenetratedHkChinaInternetEtfs() {
+        PortfolioDTO.HoldingView kweb = new PortfolioDTO.HoldingView(
+                1L, "ETF:513050", "513050", "ETF", "SH", "中概互联网ETF易方达", "overseas", "海外/港股",
+                4300L, 4300L, new BigDecimal("0.912"), new BigDecimal("3921.60"), new BigDecimal("0.867"),
+                new BigDecimal("0.867"), BigDecimal.ZERO, null, null, new BigDecimal("3728.10"),
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("10.1"),
+                "SCREENSHOT_OCR", null, null, null);
+        PortfolioDTO.HoldingView hstech = new PortfolioDTO.HoldingView(
+                2L, "ETF:513180", "513180", "ETF", "SH", "恒生科技ETF华夏", "overseas", "海外/港股",
+                8500L, 8500L, new BigDecimal("0.468"), new BigDecimal("3978.00"), new BigDecimal("0.445"),
+                new BigDecimal("0.445"), BigDecimal.ZERO, null, null, new BigDecimal("3782.50"),
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("10.3"),
+                "SCREENSHOT_OCR", null, null, null);
+
+        PortfolioLookthroughService.LookthroughResponse res = PortfolioLookthroughService.computeLookthrough(
+                new BigDecimal("36769.77"), List.of(kweb, hstech), Map.of(), Map.of());
+
+        assertFalse(res.hiddenOverlaps().isEmpty());
+        assertEquals("港股/中概互联网同源重叠", res.hiddenOverlaps().get(0).groupLabel());
+        assertTrue(res.hiddenOverlaps().get(0).combinedWeightPct().compareTo(new BigDecimal("20.0")) > 0);
+        assertFalse(res.summaryNote().contains("未发现重叠"));
     }
 }

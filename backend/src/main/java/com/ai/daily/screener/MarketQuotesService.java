@@ -1,6 +1,11 @@
 package com.ai.daily.screener;
 
 import com.ai.daily.entity.EtfPriceHistory;
+import com.ai.daily.marketflow.MarketFlowDTO;
+import com.ai.daily.marketflow.MarketFlowRepository;
+import com.ai.daily.marketflow.MarketFlowService;
+import com.ai.daily.screener.GlobalBenchmarkKlineDTO.CapitalFlowMeta;
+import com.ai.daily.screener.GlobalBenchmarkKlineDTO.DailyBarView;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.PeValuationSummary;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.RelatedEtfLink;
@@ -17,7 +22,11 @@ import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.lang.Nullable;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -25,18 +34,23 @@ import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -56,10 +70,15 @@ public class MarketQuotesService {
     private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final BigDecimal YI = BigDecimal.valueOf(100_000_000L);
     private static final long BOARD_CACHE_SECONDS = 30;
-    private static final long QUOTE_CACHE_SECONDS = 45;
-    private static final long KLINE_CACHE_MINUTES = 10;
-    private static final int KLINE_CACHE_MAX = 128;
+    private static final long QUOTE_INTRADAY_CACHE_SECONDS = 15;
+    private static final long QUOTE_OFFHOURS_CACHE_SECONDS = 60;
+    private static final long INCREMENTAL_ATTEMPT_COOLDOWN_MINUTES = 10;
+    private static final int KLINE_CACHE_MAX = 320;
     private static final int TENCENT_MAX_PAGES = 8; // 8 * 800 = 最多 6,400 个交易日（约 26 年）
+    private static final int TENCENT_INCREMENTAL_ROWS = 60;
+    private static final double QFQ_DRIFT_TOLERANCE = 0.001; // 重叠交易日收盘价偏差 >= 0.1% 判定发生除权除息
+    private static final LocalTime INTRADAY_START = LocalTime.of(9, 15);
+    private static final LocalTime MARKET_CLOSE_SETTLED = LocalTime.of(15, 5);
 
     record StaticSpec(String code, String tencentSymbol, String name, String assetType, String tag, String market) {}
 
@@ -94,6 +113,10 @@ public class MarketQuotesService {
             new StaticSpec("300760", "sz300760", "迈瑞医疗", "STOCK", "医疗器械", "SZ")
     );
 
+    public static List<String> bellwetherStockCodes() {
+        return BELLWETHER_STOCKS.stream().map(StaticSpec::code).toList();
+    }
+
     private static final Set<String> GLOBAL_SYMBOL_SET = MarketPulseRuleEngine.GLOBAL_BENCHMARKS.stream()
             .map(GlobalSpec::symbol)
             .collect(Collectors.toUnmodifiableSet());
@@ -122,6 +145,13 @@ public class MarketQuotesService {
     private final MarketPulseService marketPulseService;
     @Nullable
     private final KlinePeValuationResolver peValuationResolver;
+    @Nullable
+    private final MarketQuotesKlineRepository klineRepository;
+    @Nullable
+    private final MarketFlowRepository marketFlowRepository;
+    @Nullable
+    private final MarketFlowService marketFlowService;
+    private final boolean klineAutoSyncEnabled;
 
     @Autowired
     public MarketQuotesService(
@@ -135,7 +165,11 @@ public class MarketQuotesService {
             ScreenerCache screenerCache,
             MarketPulseClient marketPulseClient,
             @Nullable MarketPulseService marketPulseService,
-            @Nullable KlinePeValuationResolver peValuationResolver) {
+            @Nullable KlinePeValuationResolver peValuationResolver,
+            @Nullable MarketQuotesKlineRepository klineRepository,
+            @Nullable MarketFlowRepository marketFlowRepository,
+            @Nullable MarketFlowService marketFlowService,
+            @Value("${market-quotes.kline-auto-sync-enabled:true}") boolean klineAutoSyncEnabled) {
         this.globalBenchmarkKlineService = globalBenchmarkKlineService;
         this.instrumentResolver = instrumentResolver;
         this.indexFundPool = indexFundPool;
@@ -147,6 +181,49 @@ public class MarketQuotesService {
         this.marketPulseClient = marketPulseClient;
         this.marketPulseService = marketPulseService;
         this.peValuationResolver = peValuationResolver;
+        this.klineRepository = klineRepository;
+        this.marketFlowRepository = marketFlowRepository;
+        this.marketFlowService = marketFlowService;
+        this.klineAutoSyncEnabled = klineAutoSyncEnabled;
+    }
+
+    /** 兼容既有 13 参构造器（历史单测零修改）。 */
+    public MarketQuotesService(
+            GlobalBenchmarkKlineService globalBenchmarkKlineService,
+            InstrumentResolver instrumentResolver,
+            IndexFundPool indexFundPool,
+            WarehouseRepository warehouseRepository,
+            EtfPriceHistoryService etfPriceHistoryService,
+            AltQuoteSource altQuoteSource,
+            TencentInstrumentSearchClient searchClient,
+            ScreenerCache screenerCache,
+            MarketPulseClient marketPulseClient,
+            @Nullable MarketPulseService marketPulseService,
+            @Nullable KlinePeValuationResolver peValuationResolver,
+            @Nullable MarketQuotesKlineRepository klineRepository,
+            boolean klineAutoSyncEnabled) {
+        this(globalBenchmarkKlineService, instrumentResolver, indexFundPool, warehouseRepository,
+                etfPriceHistoryService, altQuoteSource, searchClient, screenerCache,
+                marketPulseClient, marketPulseService, peValuationResolver, klineRepository,
+                null, null, klineAutoSyncEnabled);
+    }
+
+    /** 兼容既有 11 参构造器（历史单测零修改）。 */
+    public MarketQuotesService(
+            GlobalBenchmarkKlineService globalBenchmarkKlineService,
+            InstrumentResolver instrumentResolver,
+            IndexFundPool indexFundPool,
+            WarehouseRepository warehouseRepository,
+            EtfPriceHistoryService etfPriceHistoryService,
+            AltQuoteSource altQuoteSource,
+            TencentInstrumentSearchClient searchClient,
+            ScreenerCache screenerCache,
+            MarketPulseClient marketPulseClient,
+            @Nullable MarketPulseService marketPulseService,
+            @Nullable KlinePeValuationResolver peValuationResolver) {
+        this(globalBenchmarkKlineService, instrumentResolver, indexFundPool, warehouseRepository,
+                etfPriceHistoryService, altQuoteSource, searchClient, screenerCache,
+                marketPulseClient, marketPulseService, peValuationResolver, null, null, null, false);
     }
 
     /** 兼容既有 10 参构造器（历史单测零修改）。 */
@@ -163,16 +240,31 @@ public class MarketQuotesService {
             @Nullable MarketPulseService marketPulseService) {
         this(globalBenchmarkKlineService, instrumentResolver, indexFundPool, warehouseRepository,
                 etfPriceHistoryService, altQuoteSource, searchClient, screenerCache,
-                marketPulseClient, marketPulseService, null);
+                marketPulseClient, marketPulseService, null, null, null, null, false);
     }
+
+    public record KlinePersistStatus(
+            boolean running,
+            int coreTargetSymbols,
+            int persistedSymbols,
+            int upToDateSymbols,
+            long totalBars,
+            String expectedClosedDate,
+            String lastSyncAt,
+            String lastSummary
+    ) {}
 
     private record CachedBoard(MarketQuotesBoardView view, LocalDateTime at) {}
     private record CachedQuote(MarketDataClient.EtfQuote quote, LocalDateTime at) {}
-    private record CachedBars(List<DailyBarRow> bars, String source, LocalDateTime at) {}
+    private record CachedBars(List<DailyBarRow> bars, String source, LocalDate closedAsOf, LocalDateTime at) {}
 
     private volatile CachedBoard boardCache;
     private final Map<String, CachedQuote> quoteCache = new ConcurrentHashMap<>();
     private final Map<String, CachedBars> barsCache = new ConcurrentHashMap<>();
+    private final Map<String, LocalDateTime> incrementalAttemptAt = new ConcurrentHashMap<>();
+    private final AtomicBoolean batchSyncRunning = new AtomicBoolean(false);
+    private volatile LocalDateTime lastBatchSyncAt;
+    private volatile String lastBatchSyncSummary = "尚未执行批量持久化同步";
 
     // ==================================================================
     // 1. 市场行情板（核心指数 / 主流 ETF / 龙头个股 / 全球跨市场）
@@ -373,15 +465,18 @@ public class MarketQuotesService {
         String displayName = resolveDisplayName(knownIndex, instrument, meta.orElse(null), liveQuote);
         String regionTag = resolveRegionTag(knownIndex, instrument, meta.orElse(null));
 
-        // 读全历史日 K（10 分钟内存缓存 → 本地数仓 → 腾讯前复权翻页拉满 → ETF 预取表兜底）
+        // 读全历史前复权日 K（热内存 → MySQL 持久化表秒开 / 增量追平 → 首次全量落库 → 多路兜底）
         List<DailyBarRow> bars = loadFullHistoryBars(instrument, tencentSym, displaySymbol, meta.orElse(null));
 
         GlobalBenchmarkCard liveCard = null;
+        GlobalBenchmarkKlineRules.LiveBarOverride liveBar = null;
         if (liveQuote != null && liveQuote.price() != null && liveQuote.price().signum() > 0) {
             String qt = liveQuote.quoteTime() != null ? liveQuote.quoteTime().format(DT_FMT) : "";
             liveCard = new GlobalBenchmarkCard(
                     displaySymbol, displayName, regionTag,
                     liveQuote.price(), liveQuote.pctChange(), qt);
+            liveBar = new GlobalBenchmarkKlineRules.LiveBarOverride(
+                    liveQuote.openPrice(), liveQuote.highPrice(), liveQuote.lowPrice(), liveQuote.volume());
         }
 
         List<RelatedEtfLink> relatedLinks = buildRelatedLinks(instrument, displayName, meta.orElse(null));
@@ -390,7 +485,7 @@ public class MarketQuotesService {
                 ? null
                 : peValuationResolver.resolveForInstrument(instrument, meta.orElse(null), liveQuote);
 
-        return GlobalBenchmarkKlineRules.buildInstrumentView(
+        GlobalBenchmarkKlineView view = GlobalBenchmarkKlineRules.buildInstrumentView(
                 displaySymbol,
                 displayName,
                 regionTag,
@@ -398,66 +493,643 @@ public class MarketQuotesService {
                 priceScale,
                 bars,
                 liveCard,
+                liveBar,
                 false,
                 false,
                 dirNote,
                 relatedLinks,
                 peValuation);
+        return attachCapitalFlow(view, instrument);
+    }
+
+    /**
+     * 按资产真实口径零外呼挂载 K 线副图资金流（ETF=官方净申赎 / 个股=主力资金净流 / 指数=两市融资净买）：
+     * 严格按交易日精确对齐，无数据交易日留 null，绝不造假 0；缺失时后台温和异步补齐不阻塞看盘。
+     */
+    private GlobalBenchmarkKlineView attachCapitalFlow(GlobalBenchmarkKlineView view, InstrumentCode instrument) {
+        if (view == null || instrument == null || view.bars() == null || view.bars().isEmpty()) {
+            return view;
+        }
+        LocalDate firstDate = LocalDate.parse(view.bars().get(0).tradeDate());
+        LocalDate lastDate = LocalDate.parse(view.bars().get(view.bars().size() - 1).tradeDate());
+        LocalDate today = LocalDate.now(SHANGHAI);
+
+        record FlowVal(BigDecimal netYuan, BigDecimal aux) {}
+        Map<String, FlowVal> flowByDate = new LinkedHashMap<>();
+
+        String kind;
+        String label;
+        String sourceLabel;
+        String note;
+
+        if (instrument.isEtf()) {
+            String code = instrument.rawCode();
+            boolean isSse = code.startsWith("5");
+            kind = "ETF_SHARE_FLOW";
+            label = "ETF官方净申赎";
+            sourceLabel = (isSse ? "上交所" : "深交所") + "官方份额 · T+1早间终值";
+            note = "红柱=净申购资金流入，绿柱=净赎回资金流出（按份额日变动×收盘价估算）；交易所份额为 T+1 早间终值，系统每晚自动温和补齐近 2 年历史。";
+
+            if (marketFlowRepository != null) {
+                try {
+                    List<MarketFlowDTO.EtfShareFlowRow> rows =
+                            marketFlowRepository.findEtfShareFlowHistoryBetween(code, firstDate, lastDate);
+                    for (MarketFlowDTO.EtfShareFlowRow r : rows) {
+                        if (r != null && r.tradeDate() != null && r.estNetFlow() != null) {
+                            flowByDate.put(r.tradeDate().toString(), new FlowVal(r.estNetFlow(), r.unitsDelta()));
+                        }
+                    }
+                } catch (Exception e) {
+                    log.debug("读取 ETF {} 资金流历史跳过: {}", code, e.getMessage());
+                }
+            }
+            // 深市 ETF 本地历史偏薄时，后台按单代码 2 次请求极速补近 1 年官方份额（绝不阻塞 K 线首屏）
+            if (!isSse && flowByDate.size() < 60 && marketFlowService != null) {
+                marketFlowService.ensureSymbolFlowAsync("ETF", code);
+            }
+        } else if (instrument.isStock()) {
+            String code = instrument.rawCode();
+            kind = "STOCK_MAIN_FLOW";
+            label = "主力资金净流";
+            sourceLabel = "东财主力资金 · 收盘自动更新";
+            note = "红柱=主力净流入，绿柱=主力净流出（超大单+大单口径）；建议结合 5 日累计折线观察连续性，每交易日收盘后自动追加留存。";
+
+            try {
+                List<WarehouseRows.MoneyFlow> rows = warehouseRepository.moneyflowBetween(code, firstDate, lastDate);
+                for (WarehouseRows.MoneyFlow r : rows) {
+                    if (r != null && r.tradeDate() != null && r.mainNet() != null) {
+                        flowByDate.put(r.tradeDate().toString(), new FlowVal(r.mainNet(), r.superNet()));
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("读取个股 {} 主力资金流跳过: {}", code, e.getMessage());
+            }
+            if (marketFlowService != null) {
+                LocalDate expected = ChinaTradingCalendar.isTradingDay(today)
+                        && LocalDateTime.now(SHANGHAI).toLocalTime().isAfter(LocalTime.of(15, 25))
+                        ? today : ChinaTradingCalendar.previousTradingDay(today);
+                String latestStored = flowByDate.isEmpty() ? null
+                        : flowByDate.keySet().stream().max(String::compareTo).orElse(null);
+                if (latestStored == null || LocalDate.parse(latestStored).isBefore(expected)) {
+                    marketFlowService.ensureSymbolFlowAsync("STOCK", code);
+                }
+            }
+        } else if (instrument.isIndex()) {
+            kind = "INDEX_MARGIN_FLOW";
+            label = "两市融资净买";
+            sourceLabel = "沪深两融官方 · T+1早间终值";
+            note = "反映杠杆资金净买入（融资买入-融资偿还，T+1 早间披露终值），辅助判断大盘风险偏好变化。";
+
+            if (marketFlowRepository != null) {
+                try {
+                    for (MarketFlowDTO.MarketFlowRow r : marketFlowRepository.findRecentMarketDays(600)) {
+                        if (r != null && r.tradeDate() != null && r.marginNetBuy() != null) {
+                            flowByDate.put(r.tradeDate().toString(), new FlowVal(r.marginNetBuy(), null));
+                        }
+                    }
+                } catch (Exception e) {
+                    log.debug("读取指数两融资金流跳过: {}", e.getMessage());
+                }
+            }
+        } else {
+            return view;
+        }
+
+        List<DailyBarView> enriched = new ArrayList<>(view.bars().size());
+        int validBars = 0;
+        String earliest = null;
+        String latest = null;
+        for (DailyBarView b : view.bars()) {
+            FlowVal fv = flowByDate.get(b.tradeDate());
+            if (fv != null && fv.netYuan() != null) {
+                enriched.add(b.withFlow(fv.netYuan(), fv.aux()));
+                validBars++;
+                if (earliest == null) earliest = b.tradeDate();
+                latest = b.tradeDate();
+            } else {
+                enriched.add(b);
+            }
+        }
+
+        CapitalFlowMeta meta = new CapitalFlowMeta(
+                true,
+                validBars > 0,
+                kind,
+                label,
+                sourceLabel,
+                "元",
+                validBars,
+                earliest,
+                latest,
+                note);
+        return view.withCapitalFlow(meta, enriched);
+    }
+
+    // ==================================================================
+    // 4. 全历史前复权日 K 持久化同步与交易日收盘自动落库（ADR-041）
+    // ==================================================================
+
+    /** 启动后异步温和检查核心标的：凡尚未落库的全历史日 K 自动后台补齐（不阻塞主线程）。 */
+    @EventListener(ApplicationReadyEvent.class)
+    public void warmUpPersistedKlinesOnStartup() {
+        if (!klineAutoSyncEnabled || klineRepository == null) return;
+        CompletableFuture.runAsync(() -> {
+            try {
+                Thread.sleep(10_000L);
+                syncPersistedKlines(false, "启动自动回补");
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } catch (Exception e) {
+                log.debug("启动自动回补市场行情日 K 跳过: {}", e.getMessage());
+            }
+        });
+    }
+
+    /** 每个 A 股交易日收盘后 15:15 自动把当天收盘日 K 增量持久化进 MySQL（节假日自动跳过）。 */
+    @Scheduled(cron = "${market-quotes.kline-close-sync-cron:0 15 15 * * MON-FRI}", zone = "Asia/Shanghai")
+    public void scheduledPostCloseKlineSync() {
+        if (!klineAutoSyncEnabled || klineRepository == null) return;
+        LocalDate today = LocalDate.now(SHANGHAI);
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            log.debug("今日 {} 非 A 股交易日，跳过 15:15 市场行情日 K 收盘落库", today);
+            return;
+        }
+        log.info("触发交易日盘后（15:15）市场行情日 K 自动收盘落库...");
+        syncPersistedKlines(false, "15:15 收盘自动落库");
+    }
+
+    /** 交易日 15:45 二次补漏：已落库至今日的标的 0ms 跳过，只补 15:15 未完成或临时抖动的标的。 */
+    @Scheduled(cron = "${market-quotes.kline-close-retry-cron:0 45 15 * * MON-FRI}", zone = "Asia/Shanghai")
+    public void scheduledPostCloseKlineRetry() {
+        if (!klineAutoSyncEnabled || klineRepository == null) return;
+        LocalDate today = LocalDate.now(SHANGHAI);
+        if (!ChinaTradingCalendar.isTradingDay(today)) return;
+        log.info("触发交易日盘后（15:45）市场行情日 K 补漏检查...");
+        syncPersistedKlines(false, "15:45 收盘补漏落库");
+    }
+
+    /** 管理员手工触发后台同步（立即可返回当前状态，避免 HTTP 超时）。 */
+    public KlinePersistStatus triggerAsyncKlineSync(boolean forceFull) {
+        if (klineRepository == null) {
+            return new KlinePersistStatus(false, 0, 0, 0, 0L,
+                    expectedPersistedDate(LocalDateTime.now(SHANGHAI)).toString(), null, "持久化仓库未启用");
+        }
+        if (!batchSyncRunning.get()) {
+            CompletableFuture.runAsync(() ->
+                    syncPersistedKlines(forceFull, forceFull ? "手动全量重刷" : "手动增量补齐"));
+        }
+        return getKlinePersistStatus();
+    }
+
+    public KlinePersistStatus getKlinePersistStatus() {
+        LocalDate expected = expectedPersistedDate(LocalDateTime.now(SHANGHAI));
+        Set<String> core = collectCoreTencentSymbols();
+        if (klineRepository == null) {
+            return new KlinePersistStatus(false, core.size(), 0, 0, 0L, expected.toString(), null, "持久化仓库未启用");
+        }
+        try {
+            Map<String, MarketQuotesKlineRepository.SymbolStats> stats = klineRepository.loadAllSymbolStats();
+            long totalBars = 0L;
+            int upToDate = 0;
+            for (MarketQuotesKlineRepository.SymbolStats s : stats.values()) {
+                totalBars += s.barCount();
+                if (s.latestDate() != null && !s.latestDate().isBefore(expected)) {
+                    upToDate++;
+                }
+            }
+            return new KlinePersistStatus(
+                    batchSyncRunning.get(),
+                    core.size(),
+                    stats.size(),
+                    upToDate,
+                    totalBars,
+                    expected.toString(),
+                    lastBatchSyncAt == null ? null : lastBatchSyncAt.format(DT_FMT),
+                    lastBatchSyncSummary);
+        } catch (Exception e) {
+            return new KlinePersistStatus(batchSyncRunning.get(), core.size(), 0, 0, 0L,
+                    expected.toString(), null, "读取持久化状态失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 批量持久化核心标的 + 用户持仓 + 历史查过标的的前复权日 K：
+     * 已落库且覆盖到最新已收盘交易日的标的 0ms 跳过；落后则增量拉 1 页（检测除权漂移自动全量修正）；首次入库则拉满全历史。
+     */
+    public String syncPersistedKlines(boolean forceFull, String triggerLabel) {
+        if (klineRepository == null) return "未启用持久化仓库";
+        if (!batchSyncRunning.compareAndSet(false, true)) {
+            return "已有市场行情日 K 同步任务在后台运行中";
+        }
+        try {
+            LocalDateTime now = LocalDateTime.now(SHANGHAI);
+            LocalDate expectedClosed = expectedPersistedDate(now);
+            Map<String, MarketQuotesKlineRepository.SymbolStats> existingStats = klineRepository.loadAllSymbolStats();
+
+            LinkedHashSet<String> targets = new LinkedHashSet<>(collectCoreTencentSymbols());
+            targets.addAll(klineRepository.findPortfolioTencentSymbols());
+            targets.addAll(existingStats.keySet());
+
+            int skipped = 0;
+            int fullSynced = 0;
+            int incSynced = 0;
+            int failed = 0;
+            long writtenBars = 0L;
+
+            for (String sym : targets) {
+                if (screenerCache.inCooldown(AltQuoteSource.PROVIDER_TENCENT)) {
+                    log.warn("腾讯日线处于限流冷却中，本轮 {} 提前暂停（已写入 {} 根）", triggerLabel, writtenBars);
+                    break;
+                }
+                MarketQuotesKlineRepository.SymbolStats st = existingStats.get(sym);
+                boolean hasEnoughHistory = st != null && st.barCount() >= 60;
+                boolean alreadyUpToDate = !forceFull && hasEnoughHistory
+                        && st.latestDate() != null && !st.latestDate().isBefore(expectedClosed);
+                if (alreadyUpToDate) {
+                    skipped++;
+                    continue;
+                }
+
+                try {
+                    Thread.sleep(160L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+
+                try {
+                    String bare = sym.length() > 2 ? sym.substring(2) : sym;
+                    if (forceFull || !hasEnoughHistory) {
+                        List<DailyBarRow> full = closedBarsOnly(fetchTencentFullHistory(sym, bare, now), now);
+                        if (!full.isEmpty()) {
+                            int n = forceFull
+                                    ? klineRepository.replaceSymbolBars(sym, full)
+                                    : klineRepository.batchUpsert(sym, full);
+                            writtenBars += n;
+                            fullSynced++;
+                            barsCache.remove(sym);
+                        } else {
+                            failed++;
+                        }
+                    } else {
+                        List<DailyBarRow> recent = closedBarsOnly(
+                                fetchTencentRecentBars(sym, bare, TENCENT_INCREMENTAL_ROWS, now), now);
+                        if (!recent.isEmpty()) {
+                            List<DailyBarRow> storedDesc = klineRepository.findRecentDesc(sym, TENCENT_INCREMENTAL_ROWS);
+                            if (hasQfqDrift(storedDesc, recent)) {
+                                log.info("检测到 {} 发生除权除息前复权漂移，自动升级全量重写", sym);
+                                List<DailyBarRow> full = closedBarsOnly(fetchTencentFullHistory(sym, bare, now), now);
+                                if (!full.isEmpty()) {
+                                    writtenBars += klineRepository.replaceSymbolBars(sym, full);
+                                    fullSynced++;
+                                    barsCache.remove(sym);
+                                } else {
+                                    failed++;
+                                }
+                            } else {
+                                writtenBars += klineRepository.batchUpsert(sym, recent);
+                                incSynced++;
+                                barsCache.remove(sym);
+                            }
+                        } else {
+                            failed++;
+                        }
+                    }
+                } catch (Exception e) {
+                    failed++;
+                    log.debug("同步持久化日 K 失败 sym={}: {}", sym, e.getMessage());
+                }
+            }
+
+            // 顺手预热用户云端持仓里池外中证/蛋卷 ETF 的 PE 历史缓存，让持仓页打开即见 PE 分位
+            if (peValuationResolver != null) {
+                try {
+                    List<String> pfSymbols = klineRepository.findPortfolioTencentSymbols();
+                    int peWarmed = 0;
+                    for (String ps : pfSymbols) {
+                        if (ps == null || ps.length() < 8) continue;
+                        String bareCode = ps.substring(2);
+                        MarketQuotesEtfCatalog.Entry cat = MarketQuotesEtfCatalog.byCode(bareCode);
+                        if (cat != null && (MarketQuotesEtfCatalog.PE_CSINDEX.equals(cat.peSource())
+                                || MarketQuotesEtfCatalog.PE_DANJUAN.equals(cat.peSource()))) {
+                            if (peValuationResolver.resolveEtfFastLocal(bareCode, expectedClosed).isEmpty()
+                                    && peValuationResolver.warmUpEtfPe(bareCode)) {
+                                peWarmed++;
+                                Thread.sleep(120L);
+                            }
+                        }
+                    }
+                    if (peWarmed > 0) {
+                        log.info("同步任务顺带预热持仓 ETF PE 估值缓存 {} 只", peWarmed);
+                    }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                } catch (Exception ignored) {
+                    // non-blocking PE warmup
+                }
+            }
+
+            lastBatchSyncAt = LocalDateTime.now(SHANGHAI);
+            lastBatchSyncSummary = String.format(
+                    "%s完成（目标 %d 只）：已是最新跳过 %d / 增量补齐 %d / 全量落库 %d / 失败 %d，共写入 %d 根日K",
+                    triggerLabel, targets.size(), skipped, incSynced, fullSynced, failed, writtenBars);
+            log.info("市场行情日 K {}", lastBatchSyncSummary);
+            return lastBatchSyncSummary;
+        } finally {
+            batchSyncRunning.set(false);
+        }
+    }
+
+    private Set<String> collectCoreTencentSymbols() {
+        LinkedHashSet<String> syms = new LinkedHashSet<>();
+        for (StaticSpec idx : CORE_INDICES) syms.add(idx.tencentSymbol().toLowerCase(Locale.ROOT));
+        for (MarketQuotesEtfCatalog.Entry e : MarketQuotesEtfCatalog.ALL) syms.add(e.tencentSymbol().toLowerCase(Locale.ROOT));
+        for (StaticSpec st : BELLWETHER_STOCKS) syms.add(st.tencentSymbol().toLowerCase(Locale.ROOT));
+        for (IndexFundPool.Fund f : indexFundPool.withEtf()) {
+            if (f.etfCode() != null && f.etfCode().matches("\\d{6}")) {
+                String mkt = f.etfCode().startsWith("5") ? "sh" : "sz";
+                syms.add(mkt + f.etfCode());
+            }
+        }
+        return syms;
     }
 
     // ------------------------------------------------------------------
     // 内部取数与拼装工具
     // ------------------------------------------------------------------
 
+    /** 当前时刻是否处于 A 股交易日开盘/盘中活跃时段（09:15–15:05）。 */
+    static boolean isIntradaySession(LocalDateTime now) {
+        if (now == null || !ChinaTradingCalendar.isTradingDay(now.toLocalDate())) return false;
+        LocalTime t = now.toLocalTime();
+        return !t.isBefore(INTRADAY_START) && t.isBefore(MARKET_CLOSE_SETTLED);
+    }
+
+    /**
+     * 截至当前时刻，持久化表应当覆盖到的最新“已收盘交易日”：
+     * <ul>
+     *   <li>交易日 15:05 之后 → 应包含今日收盘日 K；</li>
+     *   <li>交易日 15:05 之前（含开盘/盘中）或休市日 → 应覆盖至上一个已收盘交易日（今日盘中由实时报价动态叠加）。</li>
+     * </ul>
+     */
+    static LocalDate expectedPersistedDate(LocalDateTime now) {
+        LocalDate today = now.toLocalDate();
+        if (ChinaTradingCalendar.isTradingDay(today) && !now.toLocalTime().isBefore(MARKET_CLOSE_SETTLED)) {
+            return today;
+        }
+        return ChinaTradingCalendar.previousTradingDay(today);
+    }
+
+    /** 过滤出已收盘的日 K：盘中（交易日 15:05 前）绝不把尚未收盘的今日半成品写入持久化收盘账本。 */
+    static List<DailyBarRow> closedBarsOnly(List<DailyBarRow> bars, LocalDateTime now) {
+        if (bars == null || bars.isEmpty()) return List.of();
+        LocalDate cutoff = expectedPersistedDate(now);
+        List<DailyBarRow> out = new ArrayList<>(bars.size());
+        for (DailyBarRow r : bars) {
+            if (r != null && r.tradeDate() != null && !r.tradeDate().isAfter(cutoff)) {
+                out.add(r);
+            }
+        }
+        return out;
+    }
+
+    /** 比对新拉取的前复权近月日 K 与库内重叠交易日收盘价，偏差 >= 0.1% 即判定发生了分红/拆分除权漂移。 */
+    static boolean hasQfqDrift(List<DailyBarRow> storedDesc, List<DailyBarRow> incomingAsc) {
+        if (storedDesc == null || storedDesc.isEmpty() || incomingAsc == null || incomingAsc.isEmpty()) {
+            return false;
+        }
+        Map<LocalDate, BigDecimal> incomingClose = new LinkedHashMap<>();
+        for (DailyBarRow r : incomingAsc) {
+            if (r != null && r.tradeDate() != null && r.closePrice() != null && r.closePrice().signum() > 0) {
+                incomingClose.put(r.tradeDate(), r.closePrice());
+            }
+        }
+        for (DailyBarRow old : storedDesc) {
+            if (old == null || old.tradeDate() == null || old.closePrice() == null || old.closePrice().signum() <= 0) {
+                continue;
+            }
+            BigDecimal fresh = incomingClose.get(old.tradeDate());
+            if (fresh == null) continue;
+            double relDiff = Math.abs(fresh.doubleValue() - old.closePrice().doubleValue())
+                    / old.closePrice().doubleValue();
+            if (relDiff >= QFQ_DRIFT_TOLERANCE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private List<DailyBarRow> loadFullHistoryBars(
             InstrumentCode instrument, String tencentSym, String displaySymbol,
             @Nullable WarehouseRows.Instrument meta) {
         LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        LocalDate today = now.toLocalDate();
+        LocalDate expectedClosed = expectedPersistedDate(now);
+        boolean checkGap = !instrument.isStock();
+
+        // 1) 热内存缓存：只要缓存的已收盘日 K 已覆盖到 expectedClosed，盘中/休市直接零 I/O 返回（当日盘中柱由上层实时报价动态叠加）
         CachedBars memHit = barsCache.get(tencentSym);
-        if (memHit != null && Duration.between(memHit.at(), now).toMinutes() < KLINE_CACHE_MINUTES) {
+        if (memHit != null && memHit.closedAsOf() != null && !memHit.closedAsOf().isBefore(expectedClosed)) {
             return memHit.bars();
         }
 
-        LocalDate today = now.toLocalDate();
-        List<DailyBarRow> localBars = loadLocalWarehouseBars(instrument, displaySymbol, today);
-        // 避免把仅含 1 年短日线的本地库误判为「全历史」，导致 3 年 / 5 年价格分位缺失
-        boolean coversSinceListing = meta != null && meta.listDate() != null && !localBars.isEmpty()
-                && !localBars.get(0).tradeDate().isAfter(meta.listDate().plusDays(45));
-        boolean localIsFreshAndFull = !localBars.isEmpty()
-                && (localBars.size() >= 1250 || (coversSinceListing && localBars.size() >= 60))
-                && !localBars.get(localBars.size() - 1).tradeDate().isBefore(today.minusDays(4))
-                && hasUsableVolume(localBars);
-
-        if (localIsFreshAndFull) {
-            cacheBars(tencentSym, localBars, localBars.get(localBars.size() - 1).source(), now);
-            return localBars;
-        }
-
-        // 本地缺长历史、缺成交量或滞后时，温和翻页拉取腾讯前复权全历史日 K（零东财外呼）
-        List<DailyBarRow> tencentBars = fetchTencentFullHistory(tencentSym, displaySymbol, now);
-        if (!tencentBars.isEmpty() && tencentBars.size() >= localBars.size()) {
-            cacheBars(tencentSym, tencentBars, "tencent-qfq-kline", now);
-            return tencentBars;
-        }
-
-        if (!localBars.isEmpty()) {
-            cacheBars(tencentSym, localBars, localBars.get(localBars.size() - 1).source(), now);
-            return localBars;
-        }
-
-        if (!tencentBars.isEmpty()) {
-            cacheBars(tencentSym, tencentBars, "tencent-qfq-kline", now);
-            return tencentBars;
-        }
-
-        // 兜底：若为 ETF 且腾讯处于冷却，尝试读本地 etf_price_history 预取表
-        if (instrument.isEtf()) {
-            List<DailyBarRow> etfHist = loadPrefetchedEtfBars(instrument.rawCode(), displaySymbol);
-            if (!etfHist.isEmpty()) {
-                return etfHist;
+        // 2) 优先读本地持久化表 market_quotes_kline_daily（单主键范围扫描 ~10ms 秒出，重启服务器照样秒开）
+        List<DailyBarRow> persisted = loadPersistedBarsSafe(tencentSym, displaySymbol);
+        boolean persistedHasGap = checkGap && hasRecentDateGap(persisted, 15, 250);
+        if (!persisted.isEmpty() && !persistedHasGap) {
+            LocalDate lastStored = persisted.get(persisted.size() - 1).tradeDate();
+            if (!lastStored.isBefore(expectedClosed)) {
+                cacheBars(tencentSym, persisted, persisted.get(persisted.size() - 1).source(), lastStored, now);
+                return persisted;
+            }
+            // 已有完整历史，仅落后若干交易日：只增量拉 1 页（60 根）追平落库（带除权漂移自动全量修复）
+            if (persisted.size() >= 60 && canAttemptIncremental(tencentSym, now)) {
+                incrementalAttemptAt.put(tencentSym, now);
+                List<DailyBarRow> recent = closedBarsOnly(
+                        fetchTencentRecentBars(tencentSym, displaySymbol, TENCENT_INCREMENTAL_ROWS, now), now);
+                if (!recent.isEmpty()) {
+                    List<DailyBarRow> tailDesc = tailReversed(persisted, TENCENT_INCREMENTAL_ROWS);
+                    if (hasQfqDrift(tailDesc, recent)) {
+                        List<DailyBarRow> full = closedBarsOnly(fetchTencentFullHistory(tencentSym, displaySymbol, now), now);
+                        if (!full.isEmpty()) {
+                            replacePersistedSafe(tencentSym, full);
+                            LocalDate lastFull = full.get(full.size() - 1).tradeDate();
+                            if (!lastFull.isBefore(expectedClosed.minusDays(7))) {
+                                cacheBars(tencentSym, full, "tencent-qfq-kline", lastFull, now);
+                            }
+                            return full;
+                        }
+                    } else {
+                        upsertPersistedSafe(tencentSym, recent);
+                        List<DailyBarRow> merged = mergeBarsByDate(persisted, recent);
+                        LocalDate lastMerged = merged.get(merged.size() - 1).tradeDate();
+                        if (!lastMerged.isBefore(expectedClosed.minusDays(7))) {
+                            cacheBars(tencentSym, merged, "tencent-qfq-kline", lastMerged, now);
+                        }
+                        return merged;
+                    }
+                }
             }
         }
-        return List.of();
+
+        // 3) 首次访问（表内尚无该标的或存在断档）：拉一次腾讯全历史并立即持久化落库，此后永远秒开
+        List<DailyBarRow> tencentRaw = fetchTencentFullHistory(tencentSym, displaySymbol, now);
+        List<DailyBarRow> tencentClosed = closedBarsOnly(tencentRaw, now);
+        if (!tencentClosed.isEmpty()) {
+            if (persistedHasGap) {
+                replacePersistedSafe(tencentSym, tencentClosed);
+            } else {
+                upsertPersistedSafe(tencentSym, tencentClosed);
+            }
+            LocalDate lastTx = tencentClosed.get(tencentClosed.size() - 1).tradeDate();
+            if (!lastTx.isBefore(expectedClosed.minusDays(7))) {
+                cacheBars(tencentSym, tencentClosed, "tencent-qfq-kline", lastTx, now);
+            }
+            return tencentClosed;
+        }
+        if (!tencentRaw.isEmpty()) {
+            // 新上市首日等仅有今日盘中数据的极少数标的
+            return tencentRaw;
+        }
+
+        // 4) 极端降级兜底（腾讯限流/断网时）：优先用已持久化的历史，其次在本地数仓与 ETF 预取表之间按新鲜度择优
+        if (!persisted.isEmpty()) {
+            return persisted;
+        }
+
+        List<DailyBarRow> localBars = loadLocalWarehouseBars(instrument, displaySymbol, today);
+        List<DailyBarRow> etfHist = instrument.isEtf()
+                ? loadPrefetchedEtfBars(instrument.rawCode(), displaySymbol)
+                : List.of();
+        List<DailyBarRow> chosen = selectBestSeries(localBars, List.of(), etfHist, checkGap);
+        if (chosen.isEmpty()) {
+            return List.of();
+        }
+        LocalDate chosenLast = chosen.get(chosen.size() - 1).tradeDate();
+        if (chosenLast != null && !chosenLast.isBefore(today.minusDays(7))) {
+            cacheBars(tencentSym, chosen, chosen.get(chosen.size() - 1).source(), chosenLast, now);
+        }
+        return chosen;
+    }
+
+    private boolean canAttemptIncremental(String sym, LocalDateTime now) {
+        LocalDateTime last = incrementalAttemptAt.get(sym);
+        return last == null || Duration.between(last, now).toMinutes() >= INCREMENTAL_ATTEMPT_COOLDOWN_MINUTES;
+    }
+
+    private List<DailyBarRow> loadPersistedBarsSafe(String tencentSym, String displaySymbol) {
+        if (klineRepository == null) return List.of();
+        try {
+            return klineRepository.findAllAsc(tencentSym, displaySymbol);
+        } catch (Exception e) {
+            log.debug("读取 market_quotes_kline_daily 失败 sym={}: {}", tencentSym, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private void upsertPersistedSafe(String tencentSym, List<DailyBarRow> rows) {
+        if (klineRepository == null || rows == null || rows.isEmpty()) return;
+        try {
+            klineRepository.batchUpsert(tencentSym, rows);
+        } catch (Exception e) {
+            log.warn("持久化市场行情日 K 失败 sym={}: {}", tencentSym, e.getMessage());
+        }
+    }
+
+    private void replacePersistedSafe(String tencentSym, List<DailyBarRow> rows) {
+        if (klineRepository == null || rows == null || rows.isEmpty()) return;
+        try {
+            klineRepository.replaceSymbolBars(tencentSym, rows);
+        } catch (Exception e) {
+            log.warn("重写市场行情日 K 失败 sym={}: {}", tencentSym, e.getMessage());
+        }
+    }
+
+    private static List<DailyBarRow> tailReversed(List<DailyBarRow> asc, int limit) {
+        int start = Math.max(0, asc.size() - limit);
+        List<DailyBarRow> out = new ArrayList<>(asc.size() - start);
+        for (int i = asc.size() - 1; i >= start; i--) {
+            out.add(asc.get(i));
+        }
+        return out;
+    }
+
+    private static List<DailyBarRow> mergeBarsByDate(List<DailyBarRow> baseAsc, List<DailyBarRow> patchAsc) {
+        TreeMap<LocalDate, DailyBarRow> byDate = new TreeMap<>();
+        for (DailyBarRow r : baseAsc) {
+            if (r != null && r.tradeDate() != null) byDate.put(r.tradeDate(), r);
+        }
+        for (DailyBarRow r : patchAsc) {
+            if (r != null && r.tradeDate() != null) byDate.put(r.tradeDate(), r);
+        }
+        return new ArrayList<>(byDate.values());
+    }
+
+    /**
+     * 在多路同源历史日 K（本地数仓 / 腾讯现取 / ETF 预取库）之间按「新鲜度优先 + 连续性校验 + 根数/成交量择优」选出最佳序列。
+     */
+    static List<DailyBarRow> selectBestSeries(
+            List<DailyBarRow> localBars,
+            List<DailyBarRow> tencentBars,
+            List<DailyBarRow> etfHist,
+            boolean checkRecentGap) {
+        List<DailyBarRow> best = List.of();
+        List<List<DailyBarRow>> candidates = List.of(
+                localBars == null ? List.of() : localBars,
+                tencentBars == null ? List.of() : tencentBars,
+                etfHist == null ? List.of() : etfHist);
+        for (List<DailyBarRow> candidate : candidates) {
+            if (candidate.isEmpty()) continue;
+            if (best.isEmpty() || shouldPreferSeries(candidate, best, checkRecentGap)) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    static boolean shouldPreferSeries(
+            List<DailyBarRow> candidate, List<DailyBarRow> current, boolean checkRecentGap) {
+        if (candidate == null || candidate.isEmpty()) return false;
+        if (current == null || current.isEmpty()) return true;
+
+        LocalDate candLast = candidate.get(candidate.size() - 1).tradeDate();
+        LocalDate currLast = current.get(current.size() - 1).tradeDate();
+
+        if (checkRecentGap) {
+            boolean candGap = hasRecentDateGap(candidate, 15, 250);
+            boolean currGap = hasRecentDateGap(current, 15, 250);
+            if (currGap && !candGap && !candLast.isBefore(currLast.minusDays(7))) {
+                return true;
+            }
+            if (candGap && !currGap && !currLast.isBefore(candLast.minusDays(7))) {
+                return false;
+            }
+        }
+
+        if (EtfPriceSeriesSelector.preferCandidate(candLast, candidate.size(), currLast, current.size())) {
+            return true;
+        }
+        if (candLast.equals(currLast)
+                && !hasUsableVolume(current)
+                && hasUsableVolume(candidate)
+                && candidate.size() >= Math.min(current.size(), 600)) {
+            return true;
+        }
+        return false;
+    }
+
+    /** 检查升序日 K 最近 lookback 根内是否存在超过 maxGapDays 个自然日的异常断档（如数周/数月缺更）。 */
+    static boolean hasRecentDateGap(List<DailyBarRow> asc, int maxGapDays, int lookback) {
+        if (asc == null || asc.size() < 2) return false;
+        int start = Math.max(1, asc.size() - Math.max(2, lookback));
+        for (int i = start; i < asc.size(); i++) {
+            LocalDate prev = asc.get(i - 1).tradeDate();
+            LocalDate curr = asc.get(i).tradeDate();
+            if (prev != null && curr != null && ChronoUnit.DAYS.between(prev, curr) > maxGapDays) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<DailyBarRow> loadLocalWarehouseBars(
@@ -531,6 +1203,33 @@ public class MarketQuotesService {
         }
     }
 
+    /** 轻量单页拉取最近 N 根腾讯前复权日 K（用于每日收盘增量追平与除权漂移核对）。 */
+    private List<DailyBarRow> fetchTencentRecentBars(
+            String tencentSym, String displaySymbol, int limit, LocalDateTime now) {
+        if (screenerCache.inCooldown(AltQuoteSource.PROVIDER_TENCENT)) {
+            return List.of();
+        }
+        int count = Math.max(5, Math.min(limit, AltQuoteSource.TENCENT_KLINE_MAX_ROWS));
+        MarketDataClient.KlineRowsOutcome outcome =
+                altQuoteSource.fetchTencentKlineRowsBySymbol(tencentSym, null, count);
+        if (outcome == null || !outcome.ok()) {
+            if (outcome != null && outcome.throttled()) {
+                screenerCache.enterCooldown(AltQuoteSource.PROVIDER_TENCENT);
+            }
+            return List.of();
+        }
+        TreeMap<LocalDate, MarketDataClient.KlineRow> byDate = new TreeMap<>();
+        for (MarketDataClient.KlineRow row : outcome.rows()) {
+            if (row == null || row.tradeDate() == null || row.closePrice() == null || row.closePrice().signum() <= 0) {
+                continue;
+            }
+            if (row.openPrice() == null || row.highPrice() == null || row.lowPrice() == null) continue;
+            if (row.openPrice().signum() <= 0 || row.highPrice().signum() <= 0 || row.lowPrice().signum() <= 0) continue;
+            byDate.put(row.tradeDate(), row);
+        }
+        return toTencentDailyRows(byDate, displaySymbol, now);
+    }
+
     private List<DailyBarRow> fetchTencentFullHistory(
             String tencentSym, String displaySymbol, LocalDateTime now) {
         if (screenerCache.inCooldown(AltQuoteSource.PROVIDER_TENCENT)) {
@@ -574,8 +1273,14 @@ public class MarketQuotesService {
             }
             end = earliest.minusDays(1);
         }
-        if (byDate.isEmpty()) return List.of();
+        return toTencentDailyRows(byDate, displaySymbol, now);
+    }
 
+    private static List<DailyBarRow> toTencentDailyRows(
+            TreeMap<LocalDate, MarketDataClient.KlineRow> byDate,
+            String displaySymbol,
+            LocalDateTime now) {
+        if (byDate.isEmpty()) return List.of();
         List<DailyBarRow> out = new ArrayList<>(byDate.size());
         BigDecimal prevClose = null;
         for (MarketDataClient.KlineRow r : byDate.values()) {
@@ -596,11 +1301,11 @@ public class MarketQuotesService {
         return out;
     }
 
-    private void cacheBars(String key, List<DailyBarRow> bars, String source, LocalDateTime now) {
+    private void cacheBars(String key, List<DailyBarRow> bars, String source, LocalDate closedAsOf, LocalDateTime now) {
         if (barsCache.size() >= KLINE_CACHE_MAX) {
             barsCache.clear();
         }
-        barsCache.put(key, new CachedBars(List.copyOf(bars), source, now));
+        barsCache.put(key, new CachedBars(List.copyOf(bars), source, closedAsOf, now));
     }
 
     private static boolean hasUsableVolume(List<DailyBarRow> bars) {
@@ -614,8 +1319,9 @@ public class MarketQuotesService {
 
     private MarketDataClient.EtfQuote fetchSingleQuoteCached(String tencentSym) {
         LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        long ttlSeconds = isIntradaySession(now) ? QUOTE_INTRADAY_CACHE_SECONDS : QUOTE_OFFHOURS_CACHE_SECONDS;
         CachedQuote hit = quoteCache.get(tencentSym);
-        if (hit != null && Duration.between(hit.at(), now).getSeconds() < QUOTE_CACHE_SECONDS) {
+        if (hit != null && Duration.between(hit.at(), now).getSeconds() < ttlSeconds) {
             return hit.quote();
         }
         if (screenerCache.inCooldown(AltQuoteSource.PROVIDER_TENCENT)) {

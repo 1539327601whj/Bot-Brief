@@ -24,7 +24,42 @@ public final class GlobalBenchmarkKlineDTO {
             BigDecimal pctChange,
             BigDecimal ma5,
             BigDecimal ma20,
-            BigDecimal ma60
+            BigDecimal ma60,
+            BigDecimal netFlowYuan,
+            BigDecimal flowAuxValue
+    ) {
+        public DailyBarView(
+                String tradeDate,
+                BigDecimal open,
+                BigDecimal high,
+                BigDecimal low,
+                BigDecimal close,
+                BigDecimal volume,
+                BigDecimal pctChange,
+                BigDecimal ma5,
+                BigDecimal ma20,
+                BigDecimal ma60) {
+            this(tradeDate, open, high, low, close, volume, pctChange, ma5, ma20, ma60, null, null);
+        }
+
+        public DailyBarView withFlow(BigDecimal flow, BigDecimal aux) {
+            return new DailyBarView(
+                    tradeDate, open, high, low, close, volume, pctChange, ma5, ma20, ma60, flow, aux);
+        }
+    }
+
+    /** K 线副图资金流口径与覆盖元数据（按 ETF / 个股 / 指数区分真实口径，严禁跨口径混用）。 */
+    public record CapitalFlowMeta(
+            boolean supported,
+            boolean hasData,
+            String kind,            // ETF_SHARE_FLOW / STOCK_MAIN_FLOW / INDEX_MARGIN_FLOW / NONE
+            String label,           // 如：ETF官方净申赎 / 主力资金净流 / 两市融资净买
+            String sourceLabel,     // 如：上交所官方份额 · T+1早间终值 / 东财主力资金 · 收盘更新
+            String unitLabel,       // 元
+            int validBars,
+            String earliestDate,
+            String latestDate,
+            String note
     ) {}
 
     public record RelatedEtfLink(
@@ -108,14 +143,48 @@ public final class GlobalBenchmarkKlineDTO {
             PeValuationSummary peValuation,
             List<RelatedEtfLink> relatedEtfs,
             List<DailyBarView> bars,
-            String disclaimer
+            String disclaimer,
+            CapitalFlowMeta capitalFlow
     ) {
+        public GlobalBenchmarkKlineView(
+                String symbol,
+                String name,
+                String regionTag,
+                String range,
+                int priceScale,
+                BigDecimal latestPrice,
+                BigDecimal latestPctChange,
+                String firstTradeDate,
+                String latestDate,
+                String liveQuoteTime,
+                int totalStoredBars,
+                String source,
+                boolean syncedOnDemand,
+                PositionTrendDiagnosis diagnosis,
+                PeValuationSummary peValuation,
+                List<RelatedEtfLink> relatedEtfs,
+                List<DailyBarView> bars,
+                String disclaimer) {
+            this(symbol, name, regionTag, range, priceScale,
+                    latestPrice, latestPctChange, firstTradeDate, latestDate, liveQuoteTime,
+                    totalStoredBars, source, syncedOnDemand, diagnosis, peValuation,
+                    relatedEtfs, bars, disclaimer, null);
+        }
+
         public GlobalBenchmarkKlineView withPeValuation(PeValuationSummary pe) {
             return new GlobalBenchmarkKlineView(
                     symbol, name, regionTag, range, priceScale,
                     latestPrice, latestPctChange, firstTradeDate, latestDate, liveQuoteTime,
                     totalStoredBars, source, syncedOnDemand, diagnosis, pe,
-                    relatedEtfs, bars, disclaimer);
+                    relatedEtfs, bars, disclaimer, capitalFlow);
+        }
+
+        public GlobalBenchmarkKlineView withCapitalFlow(CapitalFlowMeta meta, List<DailyBarView> enrichedBars) {
+            return new GlobalBenchmarkKlineView(
+                    symbol, name, regionTag, range, priceScale,
+                    latestPrice, latestPctChange, firstTradeDate, latestDate, liveQuoteTime,
+                    totalStoredBars, source, syncedOnDemand, diagnosis, peValuation,
+                    relatedEtfs, enrichedBars, disclaimer, meta);
         }
     }
 

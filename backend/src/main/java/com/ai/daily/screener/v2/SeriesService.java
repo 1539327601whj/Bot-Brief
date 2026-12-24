@@ -3,7 +3,9 @@ package com.ai.daily.screener.v2;
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
+import com.ai.daily.screener.GlobalBenchmarkKlineRepository;
 import com.ai.daily.screener.IndexFundPool;
+import com.ai.daily.screener.MarketQuotesKlineRepository;
 import com.ai.daily.screener.PricePositionCalculator;
 import com.ai.daily.service.EtfPriceHistoryService;
 import com.ai.daily.service.MarketValuationHistoryService;
@@ -13,7 +15,8 @@ import com.ai.daily.warehouse.WarehouseProperties;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
 import com.ai.daily.warehouse.WarehouseSchemaGuard;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -24,6 +27,7 @@ import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -42,7 +46,6 @@ import java.util.Map;
  * 直接抽最后一根会让周线的最高价低于日内高点，支撑位算出来是错的。
  */
 @Service
-@RequiredArgsConstructor
 public class SeriesService {
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
@@ -55,6 +58,40 @@ public class SeriesService {
     private final IndexFundPool indexFundPool;
     private final WarehouseSchemaGuard schemaGuard;
     private final WarehouseProperties properties;
+    @Nullable
+    private final MarketQuotesKlineRepository marketQuotesKlineRepository;
+
+    @Autowired
+    public SeriesService(
+            InstrumentResolver resolver,
+            WarehouseRepository repository,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            IndexFundPool indexFundPool,
+            WarehouseSchemaGuard schemaGuard,
+            WarehouseProperties properties,
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository) {
+        this.resolver = resolver;
+        this.repository = repository;
+        this.valuationHistoryService = valuationHistoryService;
+        this.etfPriceHistoryService = etfPriceHistoryService;
+        this.indexFundPool = indexFundPool;
+        this.schemaGuard = schemaGuard;
+        this.properties = properties;
+        this.marketQuotesKlineRepository = marketQuotesKlineRepository;
+    }
+
+    public SeriesService(
+            InstrumentResolver resolver,
+            WarehouseRepository repository,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            IndexFundPool indexFundPool,
+            WarehouseSchemaGuard schemaGuard,
+            WarehouseProperties properties) {
+        this(resolver, repository, valuationHistoryService, etfPriceHistoryService,
+                indexFundPool, schemaGuard, properties, null);
+    }
 
     public CodeLookupV2DTO.SeriesView series(String rawCode, String kind, String range,
                                              String interval) {
@@ -102,6 +139,11 @@ public class SeriesService {
                 rows = prefetched;
                 sourceNote = "日线取自本地 ETF 预取库（前复权）";
             }
+        }
+        List<WarehouseRows.PriceBar> marketPersisted = marketQuotesPersistedPrices(instrument, from);
+        if (preferOver(marketPersisted, rows)) {
+            rows = marketPersisted;
+            sourceNote = "日线取自本地全量 K 线持久化库（腾讯前复权）";
         }
         List<CodeLookupV2DTO.PricePoint> points = new ArrayList<>(rows.size());
         for (WarehouseRows.PriceBar row : rows) {
@@ -169,6 +211,36 @@ public class SeriesService {
                 out.add(new WarehouseRows.PriceBar(instrument.key(), row.getTradeDate(),
                         EtfPriceHistoryService.QFQ, row.getOpen(), row.getHigh(), row.getLow(),
                         row.getClose(), null, null, null, null, row.getSource(), row.getFetchedAt()));
+            }
+            return out;
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    private List<WarehouseRows.PriceBar> marketQuotesPersistedPrices(InstrumentCode instrument, LocalDate from) {
+        if (marketQuotesKlineRepository == null || instrument == null || instrument.isIndex()) {
+            return List.of();
+        }
+        String raw = instrument.rawCode();
+        String mkt = instrument.market();
+        if (raw == null || !raw.matches("\\d{6}") || mkt == null || mkt.isBlank()) {
+            return List.of();
+        }
+        String sym = mkt.toLowerCase(Locale.ROOT) + raw;
+        try {
+            List<GlobalBenchmarkKlineRepository.DailyBarRow> persisted =
+                    marketQuotesKlineRepository.findFromAsc(sym, from, sym);
+            if (persisted == null || persisted.isEmpty()) return List.of();
+            List<WarehouseRows.PriceBar> out = new ArrayList<>(persisted.size());
+            for (GlobalBenchmarkKlineRepository.DailyBarRow r : persisted) {
+                if (r == null || r.tradeDate() == null || r.closePrice() == null || r.closePrice().signum() <= 0) {
+                    continue;
+                }
+                out.add(new WarehouseRows.PriceBar(
+                        instrument.key(), r.tradeDate(), OnDemandSyncService.ADJ_QFQ,
+                        r.openPrice(), r.highPrice(), r.lowPrice(), r.closePrice(),
+                        r.volume(), null, r.pctChange(), null, r.source(), r.fetchedAt()));
             }
             return out;
         } catch (RuntimeException e) {

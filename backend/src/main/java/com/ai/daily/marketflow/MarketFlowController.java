@@ -93,4 +93,20 @@ public class MarketFlowController {
             return Result.error(500, "同步失败：" + e.getMessage());
         }
     }
+
+    @PostMapping("/backfill-history")
+    public Result<MarketFlowService.HistoryBackfillReport> backfillHistory(
+            @RequestParam(value = "sseDays", defaultValue = "15") int sseDays,
+            @RequestParam(value = "szseDays", defaultValue = "15") int szseDays,
+            @RequestParam(value = "stockLimit", defaultValue = "20") int stockLimit) {
+        if (!SecurityUtils.isAdmin()) {
+            return Result.error(403, "触发资金流历史回补仅管理员可操作");
+        }
+        try {
+            return Result.ok(service.runGentleHistoryBackfill(sseDays, szseDays, stockLimit));
+        } catch (RuntimeException e) {
+            log.error("触发资金流历史温和回补失败", e);
+            return Result.error(500, "历史回补失败：" + e.getMessage());
+        }
+    }
 }

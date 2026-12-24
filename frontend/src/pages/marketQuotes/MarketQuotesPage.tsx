@@ -167,6 +167,25 @@ export default function MarketQuotesPage() {
     void loadAll(false)
   }, [loadAll])
 
+  // 交易日盘中自动每 45 秒静默刷新左侧实时榜单报价（仅页面可见时触发）
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      const now = new Date()
+      const bj = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60_000)
+      const day = bj.getDay()
+      if (day === 0 || day === 6) return
+      const mins = bj.getHours() * 60 + bj.getMinutes()
+      const inSession =
+        (mins >= 9 * 60 + 20 && mins <= 11 * 60 + 35) || (mins >= 13 * 60 && mins <= 15 * 60 + 6)
+      if (!inSession) return
+      void fetchMarketQuotesBoard()
+        .then(fresh => setBoard(fresh))
+        .catch(() => {})
+    }, 45_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
   // 顶部搜索联想（支持股票号、ETF 代码、名称与拼音）
   useEffect(() => {
     const q = lookupInput.trim()

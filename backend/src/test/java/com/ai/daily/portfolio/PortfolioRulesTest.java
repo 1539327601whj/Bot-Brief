@@ -167,4 +167,74 @@ class PortfolioRulesTest {
             assertThat(md).doesNotContain(banned);
         }
     }
+
+    @Test
+    void differentiatesBroadVsNarrowDrawdownHintsAndEscalatesCriticalCashLowAlert() {
+        AccountSettingsView account = new AccountSettingsView(
+                "中国银河证券（同花顺）",
+                new BigDecimal("542.87"),
+                Map.of(),
+                new BigDecimal("25.00"),
+                new BigDecimal("40.00"),
+                new BigDecimal("1.50"),
+                new BigDecimal("-12.00"),
+                new BigDecimal("25.00"),
+                false,
+                List.of(),
+                "SCREENSHOT_OCR",
+                "2026-12-23 15:00",
+                null);
+        LocalDateTime now = LocalDateTime.of(2026, 12, 23, 15, 0);
+        // 构造 6 只持仓，总市值约 36,000，现金 542.87 -> 仓位 98.5% -> 应触发 HIGH 级现金弹药预警
+        List<PortfolioRepository.HoldingRow> holdings = List.of(
+                new PortfolioRepository.HoldingRow(1L, 1L, "ETF:159915", "159915", "ETF", "SZ",
+                        "创业板ETF易方达", "chinext", 2200, 2200L, new BigDecimal("2.507"),
+                        new BigDecimal("5515.40"), null, "SCREENSHOT_OCR", null, now),
+                new PortfolioRepository.HoldingRow(2L, 1L, "ETF:588170", "588170", "ETF", "SH",
+                        "科创半导体ETF华夏", "technology", 2400, 2400L, new BigDecimal("0.813"),
+                        new BigDecimal("1951.20"), null, "SCREENSHOT_OCR", null, now),
+                new PortfolioRepository.HoldingRow(3L, 1L, "ETF:510300", "510300", "ETF", "SH",
+                        "沪深300ETF", "csi300", 2000, 2000L, new BigDecimal("4.080"),
+                        new BigDecimal("8160.00"), null, "SCREENSHOT_OCR", null, now),
+                new PortfolioRepository.HoldingRow(4L, 1L, "ETF:513050", "513050", "ETF", "SH",
+                        "中概互联", "overseas", 8000, 8000L, new BigDecimal("0.912"),
+                        new BigDecimal("7296.00"), null, "SCREENSHOT_OCR", null, now),
+                new PortfolioRepository.HoldingRow(5L, 1L, "ETF:513180", "513180", "ETF", "SH",
+                        "恒生科技", "overseas", 15000, 15000L, new BigDecimal("0.468"),
+                        new BigDecimal("7020.00"), null, "SCREENSHOT_OCR", null, now),
+                new PortfolioRepository.HoldingRow(6L, 1L, "ETF:159865", "159865", "ETF", "SZ",
+                        "养殖ETF", "consumer", 12000, 12000L, new BigDecimal("0.526"),
+                        new BigDecimal("6312.00"), null, "SCREENSHOT_OCR", null, now)
+        );
+        Map<String, PortfolioRules.HoldingLocalContext> contexts = Map.of(
+                // 宽基低位 + 均线承压（浮亏约 -8.2%）
+                "159915", new PortfolioRules.HoldingLocalContext(
+                        new MarketDataClient.EtfQuote("159915", "创业板ETF易方达", new BigDecimal("2.300"),
+                                new BigDecimal("-2.48"), null, null, null, null, null, null, null, "tencent"),
+                        new BigDecimal("26.5"), new BigDecimal("8.0"), new BigDecimal("5.0"),
+                        new BigDecimal("2.45"), new BigDecimal("2.60"), null, null, null),
+                // 窄基主题低位 + 均线承压（浮亏约 -7.3%）
+                "588170", new PortfolioRules.HoldingLocalContext(
+                        new MarketDataClient.EtfQuote("588170", "科创半导体ETF华夏", new BigDecimal("0.754"),
+                                new BigDecimal("-3.18"), null, null, null, null, null, null, null, "tencent"),
+                        new BigDecimal("42.0"), new BigDecimal("22.0"), new BigDecimal("18.0"),
+                        new BigDecimal("0.79"), new BigDecimal("0.83"), null, null, null)
+        );
+
+        PortfolioOverviewView view = PortfolioRules.evaluate(
+                false, false, account, holdings, contexts, List.of(),
+                "腾讯实时行情", "2026-12-23 15:00",
+                new ScreenshotOcrCapabilityView(false, false, "TEXT_PASTE_ONLY", "tip"));
+
+        var cashAlert = view.alerts().stream()
+                .filter(a -> "CASH_LOW".equals(a.id())).findFirst().orElseThrow();
+        assertThat(cashAlert.severity()).isEqualTo("HIGH");
+        assertThat(cashAlert.detail()).contains("2,000").contains("0 次");
+
+        var broad = view.holdings().stream().filter(h -> "159915".equals(h.rawCode())).findFirst().orElseThrow();
+        var narrow = view.holdings().stream().filter(h -> "588170".equals(h.rawCode())).findFirst().orElseThrow();
+        assertThat(broad.diagnosis().observationHint()).contains("拉大分批观察间距");
+        assertThat(narrow.diagnosis().riskTags()).contains("窄基均线承压");
+        assertThat(narrow.diagnosis().observationHint()).contains("站回 MA20");
+    }
 }

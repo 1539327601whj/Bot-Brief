@@ -43,7 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class KlinePeValuationResolver {
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
-    private static final long LIVE_CACHE_OK_MINUTES = 30;
+    private static final long LIVE_CACHE_OK_MINUTES = 180;
     private static final long LIVE_CACHE_FAIL_MINUTES = 3;
     private static final long NAME_CACHE_HOURS = 24;
     private static final long CATALOG_CACHE_HOURS = 6;
@@ -156,6 +156,132 @@ public class KlinePeValuationResolver {
     private final Map<String, CachedTargetInfo> etfTargetCache = new ConcurrentHashMap<>();
     private final Map<String, CachedCsindexLookup> csindexNameCache = new ConcurrentHashMap<>();
     private volatile CachedDanjuanCatalog danjuanCatalogCache;
+
+    /** 供持仓总览等高频零外呼场景复用的轻量 ETF PE 结果。 */
+    public record LocalEtfPe(
+            java.math.BigDecimal peTtm,
+            java.math.BigDecimal pePercentile,
+            String indexCode,
+            String indexName
+    ) {}
+
+    /**
+     * 零外呼快速解析单只 ETF 的 PE(TTM) 与历史分位（仅查本地目录 + 数据库 + 进程内缓存，绝不发 HTTP）。
+     *
+     * <p>用于「我的持仓」与「三时段研判」首页秒开，打通池内兄弟 ETF（如 159928→SH000932）与已预热的池外中证/蛋卷 ETF。
+     */
+    public Optional<LocalEtfPe> resolveEtfFastLocal(String rawCode, LocalDate today) {
+        if (rawCode == null || rawCode.isBlank()) return Optional.empty();
+        String code = rawCode.trim();
+        LocalDate refToday = today == null ? LocalDate.now(SHANGHAI) : today;
+
+        // 1. 优先通过 134 旗舰目录定位官方同口径路由
+        MarketQuotesEtfCatalog.Entry entry = MarketQuotesEtfCatalog.byCode(code);
+        if (entry != null) {
+            if (MarketQuotesEtfCatalog.PE_NON_EQUITY.equals(entry.peSource())) {
+                return Optional.empty();
+            }
+            if (MarketQuotesEtfCatalog.PE_POOL.equals(entry.peSource()) && entry.peIndexCode() != null) {
+                IndexFundPool.Fund fund = indexFundPool.byIndexCode(entry.peIndexCode());
+                if (fund != null && fund.hasValuation()) {
+                    return resolvePoolFundLocalOnly(fund, refToday);
+                }
+            }
+            if ((MarketQuotesEtfCatalog.PE_CSINDEX.equals(entry.peSource())
+                    || MarketQuotesEtfCatalog.PE_DANJUAN.equals(entry.peSource()))
+                    && entry.peIndexCode() != null) {
+                CachedLiveSeries hit = peekFreshLiveCache(entry.peSource(), entry.peIndexCode());
+                if (hit != null && hit.ok() && hit.points().size() >= 2) {
+                    PeValuationSummary sum = GlobalBenchmarkKlineRules.buildPeValuation(
+                            hit.points(), entry.peIndexCode(), entry.peIndexName(),
+                            hit.source(), hit.sourceLabel(), hit.frequency(), null);
+                    return toLocalEtfPe(sum, entry.peIndexCode(), entry.peIndexName());
+                }
+            }
+        }
+
+        // 2. 回退 47 指数池直查
+        IndexFundPool.Fund poolFund = indexFundPool.byEtfCode(code);
+        if (poolFund != null && poolFund.hasValuation()) {
+            return resolvePoolFundLocalOnly(poolFund, refToday);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * 温和预热单只 ETF 的 PE 历史序列进内存缓存（供「一键补齐缺失分位」与收盘后台同步调用）。
+     */
+    public boolean warmUpEtfPe(String rawCode) {
+        if (rawCode == null || !rawCode.trim().matches("\\d{6}")) return false;
+        String code = rawCode.trim();
+        MarketQuotesEtfCatalog.Entry entry = MarketQuotesEtfCatalog.byCode(code);
+        if (entry != null && (MarketQuotesEtfCatalog.PE_NON_EQUITY.equals(entry.peSource()) || entry.peSource() == null)) {
+            return false;
+        }
+        String market = InstrumentCode.guessMarket(code);
+        PeValuationSummary sum = resolveForInstrument(InstrumentCode.etf(code, market), null, null);
+        return sum != null && sum.available() && sum.currentPe() != null;
+    }
+
+    private Optional<LocalEtfPe> resolvePoolFundLocalOnly(IndexFundPool.Fund fund, LocalDate today) {
+        List<RollingPercentile.Point> dbPoints = loadDbIndexPePoints(
+                fund.indexCode(), fund.percentileMethod(), today.minusYears(11), today);
+        String source = fund.valuationSource();
+        String sourceCode = IndexFundPool.SOURCE_CSINDEX.equals(source) ? fund.csindexCode() : fund.danjuanCode();
+        CachedLiveSeries cached = sourceCode == null ? null : peekFreshLiveCache(source, sourceCode);
+
+        List<RollingPercentile.Point> chosen = dbPoints;
+        String freq = detectFrequency(dbPoints);
+        if (cached != null && cached.ok() && cached.points().size() >= 2
+                && preferLiveOverDb(cached.points(), dbPoints)) {
+            chosen = cached.points();
+            freq = cached.frequency();
+        }
+        if (chosen.size() < 2) return Optional.empty();
+        PeValuationSummary sum = GlobalBenchmarkKlineRules.buildPeValuation(
+                chosen, fund.indexCode(), fund.indexName(),
+                source, sourceLabelOf(fund), freq, null);
+        return toLocalEtfPe(sum, fund.indexCode(), fund.indexName());
+    }
+
+    private CachedLiveSeries peekFreshLiveCache(String source, String sourceCode) {
+        if (source == null || sourceCode == null) return null;
+        CachedLiveSeries hit = liveSeriesCache.get(source + ":" + sourceCode);
+        if (hit == null || !hit.ok()) return null;
+        if (Duration.between(hit.at(), LocalDateTime.now(SHANGHAI)).toMinutes() >= LIVE_CACHE_OK_MINUTES) {
+            return null;
+        }
+        return hit;
+    }
+
+    private static Optional<LocalEtfPe> toLocalEtfPe(PeValuationSummary sum, String indexCode, String indexName) {
+        if (sum == null || !sum.available() || sum.currentPe() == null) return Optional.empty();
+        java.math.BigDecimal pct = null;
+        if (sum.windows() != null) {
+            for (int preferredYears : new int[]{10, 5, 3, 1}) {
+                for (var w : sum.windows()) {
+                    if (w.years() == preferredYears && w.covered() && w.percentile() != null) {
+                        pct = w.percentile();
+                        break;
+                    }
+                }
+                if (pct != null) break;
+            }
+            if (pct == null) {
+                for (int preferredYears : new int[]{10, 5, 3, 1}) {
+                    for (var w : sum.windows()) {
+                        if (w.years() == preferredYears && w.percentile() != null) {
+                            pct = w.percentile();
+                            break;
+                        }
+                    }
+                    if (pct != null) break;
+                }
+            }
+        }
+        if (pct == null) return Optional.empty();
+        return Optional.of(new LocalEtfPe(sum.currentPe(), pct, indexCode, indexName));
+    }
 
     /**
      * 解析 A 股个股 / 场内 ETF / A 股指数的 PE(TTM) 多周期估值与分位。

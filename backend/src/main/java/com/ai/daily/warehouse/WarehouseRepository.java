@@ -567,7 +567,7 @@ public class WarehouseRepository {
                     WHERE c.weight > 0
                 )
                 SELECT h.index_code, h.as_of, h.stock_code, h.weight, f.report_date,
-                       f.revenue_yoy, f.net_profit_yoy, f.revenue, f.net_profit
+                       f.revenue_yoy, f.net_profit_yoy, f.revenue, f.net_profit, f.roe
                 FROM holdings h
                 LEFT JOIN md_financial_report f ON f.stock_code = h.stock_code
                     AND f.report_date >= ? AND COALESCE(f.available_from, f.announce_date) <= ?
@@ -580,12 +580,20 @@ public class WarehouseRepository {
                 rs.getString("stock_code"), rs.getBigDecimal("weight"),
                 rs.getObject("report_date", LocalDate.class), rs.getBigDecimal("revenue_yoy"),
                 rs.getBigDecimal("net_profit_yoy"), rs.getBigDecimal("revenue"),
-                rs.getBigDecimal("net_profit")), args.toArray());
+                rs.getBigDecimal("net_profit"), rs.getBigDecimal("roe")), args.toArray());
     }
 
     public record ConstituentEarnings(String indexCode, LocalDate holdingsDate, String stockCode,
                                       BigDecimal weight, LocalDate reportDate, BigDecimal revenueYoy,
-                                      BigDecimal profitYoy, BigDecimal revenue, BigDecimal profit) {}
+                                      BigDecimal profitYoy, BigDecimal revenue, BigDecimal profit,
+                                      BigDecimal roe) {
+        public ConstituentEarnings(String indexCode, LocalDate holdingsDate, String stockCode,
+                                   BigDecimal weight, LocalDate reportDate, BigDecimal revenueYoy,
+                                   BigDecimal profitYoy, BigDecimal revenue, BigDecimal profit) {
+            this(indexCode, holdingsDate, stockCode, weight, reportDate,
+                    revenueYoy, profitYoy, revenue, profit, null);
+        }
+    }
 
     private LocalDate latestAsOf(String table, String indexCode) {
         // 表名来自本类内部常量（两个方法各传一个字面量），不是用户输入。

@@ -7,7 +7,9 @@ import com.ai.daily.screener.PricePositionCalculator;
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
+import com.ai.daily.screener.GlobalBenchmarkKlineRepository;
 import com.ai.daily.screener.IndexFundPool;
+import com.ai.daily.screener.MarketQuotesKlineRepository;
 import com.ai.daily.screener.OffPoolIndexClient;
 import com.ai.daily.screener.OffPoolIndexResolver;
 import com.ai.daily.screener.RollingPercentile;
@@ -87,6 +89,8 @@ public class InstrumentFactsService {
     private final FredRates fredRates;
     @Nullable
     private final ScreenerPrefetchService prefetchService;
+    @Nullable
+    private final MarketQuotesKlineRepository marketQuotesKlineRepository;
 
     @Autowired
     public InstrumentFactsService(
@@ -103,7 +107,8 @@ public class InstrumentFactsService {
             WarehouseProperties properties,
             EtfResearch etfResearch,
             FredRates fredRates,
-            @Nullable ScreenerPrefetchService prefetchService) {
+            @Nullable ScreenerPrefetchService prefetchService,
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository) {
         this.resolver = resolver;
         this.onDemandSyncService = onDemandSyncService;
         this.repository = repository;
@@ -118,6 +123,28 @@ public class InstrumentFactsService {
         this.etfResearch = etfResearch;
         this.fredRates = fredRates;
         this.prefetchService = prefetchService;
+        this.marketQuotesKlineRepository = marketQuotesKlineRepository;
+    }
+
+    /** 兼容既有 14 参构造器（历史单测零修改）。 */
+    public InstrumentFactsService(
+            InstrumentResolver resolver,
+            OnDemandSyncService onDemandSyncService,
+            WarehouseRepository repository,
+            MarketValuationHistoryService valuationHistoryService,
+            IndexFundPool indexFundPool,
+            EtfPriceHistoryService etfPriceHistoryService,
+            OffPoolIndexClient offPoolIndexClient,
+            EtfLiveKlineService etfLiveKlineService,
+            FundProfileClient fundProfileClient,
+            ScreenerCache screenerCache,
+            WarehouseProperties properties,
+            EtfResearch etfResearch,
+            FredRates fredRates,
+            @Nullable ScreenerPrefetchService prefetchService) {
+        this(resolver, onDemandSyncService, repository, valuationHistoryService, indexFundPool,
+                etfPriceHistoryService, offPoolIndexClient, etfLiveKlineService, fundProfileClient,
+                screenerCache, properties, etfResearch, fredRates, prefetchService, null);
     }
 
     /** 兼容既有 13 参构造器（历史单测零修改）。 */
@@ -137,7 +164,7 @@ public class InstrumentFactsService {
             FredRates fredRates) {
         this(resolver, onDemandSyncService, repository, valuationHistoryService, indexFundPool,
                 etfPriceHistoryService, offPoolIndexClient, etfLiveKlineService, fundProfileClient,
-                screenerCache, properties, etfResearch, fredRates, null);
+                screenerCache, properties, etfResearch, fredRates, null, null);
     }
 
     /**
@@ -171,11 +198,18 @@ public class InstrumentFactsService {
         String priceNote = report.priceNote();
         if (instrument.isEtf()) {
             // 代码查询的日线原先只走 md_price_daily（按需从东财拉）。但指数池 ETF 的
-            // 日线每天 16:30 已经由 poller 预取进 etf_price_history（同一口径 QFQ）。
-            // 东财被限流时 md_price_daily 是空的，而预取库里有几百根——不读它，
-            // 页面就会在一个"本地明明有数据"的标的上显示「数据不足」。
+            // 日线每天 16:30 已经由 poller 预取进 etf_price_history（同一口径 QFQ），
+            // 全行业 134 旗舰 ETF 与云端持仓也已同步持久化进 market_quotes_kline_daily。
             List<WarehouseRows.PriceBar> prefetched =
                     etfPrefetchedPrices(instrument, PRICE_BARS, today);
+            List<WarehouseRows.PriceBar> marketPersisted =
+                    marketQuotesPersistedPrices(instrument, PRICE_BARS);
+            if (preferOver(marketPersisted, prefetched)) {
+                prefetched = marketPersisted;
+                if (volumePrices.isEmpty() || lastDate(marketPersisted).isAfter(lastDate(volumePrices))) {
+                    volumePrices = marketPersisted;
+                }
+            }
             List<WarehouseRows.PriceBar> best =
                     preferOver(prefetched, prices) ? prefetched : prices;
             int staleGap = best.isEmpty() ? Integer.MAX_VALUE
@@ -211,7 +245,18 @@ public class InstrumentFactsService {
                 priceNote = liveFetched
                         ? "日线由腾讯现取并已入库（前复权，" + prices.size() + " 根，截止 "
                         + lastDate(prices) + "）"
-                        : "日线取自本地 ETF 预取库（前复权，" + prices.size() + " 根，截止 "
+                        : "日线取自本地 ETF 持久化库（前复权，" + prices.size() + " 根，截止 "
+                        + lastDate(prices) + "）";
+            }
+        } else if (instrument.isStock()) {
+            List<WarehouseRows.PriceBar> marketPersisted = marketQuotesPersistedPrices(instrument, PRICE_BARS);
+            if (preferOver(marketPersisted, prices)) {
+                prices = marketPersisted;
+                if (volumePrices.isEmpty() || lastDate(marketPersisted).isAfter(lastDate(volumePrices))) {
+                    volumePrices = marketPersisted;
+                }
+                priceStatus = prices.size() >= 250 ? DataStatus.OK : DataStatus.PARTIAL;
+                priceNote = "日线取自本地全量 K 线持久化库（腾讯前复权，" + prices.size() + " 根，截止 "
                         + lastDate(prices) + "）";
             }
         }
@@ -869,6 +914,39 @@ public class InstrumentFactsService {
 
     private static LocalDate lastDate(List<WarehouseRows.PriceBar> bars) {
         return bars == null || bars.isEmpty() ? null : bars.get(bars.size() - 1).tradeDate();
+    }
+
+    /** 读取 {@code market_quotes_kline_daily} 全量持久化腾讯前复权日 K（严格零外呼，作为本地优选候选之一）。 */
+    private List<WarehouseRows.PriceBar> marketQuotesPersistedPrices(InstrumentCode instrument, int limit) {
+        if (marketQuotesKlineRepository == null || instrument == null || instrument.isIndex()) {
+            return List.of();
+        }
+        String raw = instrument.rawCode();
+        String mkt = instrument.market();
+        if (raw == null || !raw.matches("\\d{6}") || mkt == null || mkt.isBlank()) {
+            return List.of();
+        }
+        String sym = mkt.toLowerCase(java.util.Locale.ROOT) + raw;
+        try {
+            List<GlobalBenchmarkKlineRepository.DailyBarRow> persisted =
+                    marketQuotesKlineRepository.findAllAsc(sym, sym);
+            if (persisted == null || persisted.isEmpty()) return List.of();
+            int start = Math.max(0, persisted.size() - Math.max(1, limit));
+            List<WarehouseRows.PriceBar> out = new ArrayList<>(persisted.size() - start);
+            for (int i = start; i < persisted.size(); i++) {
+                GlobalBenchmarkKlineRepository.DailyBarRow r = persisted.get(i);
+                if (r == null || r.tradeDate() == null || r.closePrice() == null || r.closePrice().signum() <= 0) {
+                    continue;
+                }
+                out.add(new WarehouseRows.PriceBar(
+                        instrument.key(), r.tradeDate(), OnDemandSyncService.ADJ_QFQ,
+                        r.openPrice(), r.highPrice(), r.lowPrice(), r.closePrice(),
+                        r.volume(), null, r.pctChange(), null, r.source(), r.fetchedAt()));
+            }
+            return out;
+        } catch (RuntimeException e) {
+            return List.of();
+        }
     }
 
     /** 「哪条本地序列更好」的唯一判据在 {@link EtfPriceSeriesSelector#preferCandidate}。 */

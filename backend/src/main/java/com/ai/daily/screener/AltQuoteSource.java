@@ -127,7 +127,11 @@ public class AltQuoteSource {
     static final int TENCENT_CODE = 2;
     static final int TENCENT_PRICE = 3;
     static final int TENCENT_PREV_CLOSE = 4;
+    static final int TENCENT_OPEN = 5;
+    static final int TENCENT_VOLUME_LOT = 6;
     static final int TENCENT_PCT_CHANGE = 32;
+    static final int TENCENT_HIGH = 33;
+    static final int TENCENT_LOW = 34;
     static final int TENCENT_AMOUNT_WAN = 37;
     static final int TENCENT_TURNOVER_RATE = 38;
     static final int TENCENT_PE_TTM = 39;
@@ -423,6 +427,13 @@ public class AltQuoteSource {
                     premiumRatePct = MarketDataClient.parseDecimal(at(f, TENCENT_PREMIUM_PCT));
                 }
             }
+            BigDecimal openPrice = positiveOrNull(MarketDataClient.parseDecimal(at(f, TENCENT_OPEN)));
+            BigDecimal highPrice = positionsTrustworthy
+                    ? positiveOrNull(MarketDataClient.parseDecimal(at(f, TENCENT_HIGH))) : null;
+            BigDecimal lowPrice = positionsTrustworthy
+                    ? positiveOrNull(MarketDataClient.parseDecimal(at(f, TENCENT_LOW))) : null;
+            BigDecimal volume = positionsTrustworthy
+                    ? positiveOrNull(MarketDataClient.parseDecimal(at(f, TENCENT_VOLUME_LOT))) : null;
             out.put(code, new MarketDataClient.EtfQuote(
                     code,
                     MarketDataClient.str(at(f, TENCENT_NAME)),
@@ -434,7 +445,8 @@ public class AltQuoteSource {
                     positionsTrustworthy
                             ? scaled(at(f, TENCENT_MARKET_CAP_YI), YI) : null,
                     peTtm, pb, turnover, iopv, premiumRatePct,
-                    PROVIDER_TENCENT, positionsTrustworthy ? MarketPulseClient.parseCompactTime(at(f, 30)) : null));
+                    PROVIDER_TENCENT, positionsTrustworthy ? MarketPulseClient.parseCompactTime(at(f, 30)) : null,
+                    openPrice, highPrice, lowPrice, volume));
         }
     }
 

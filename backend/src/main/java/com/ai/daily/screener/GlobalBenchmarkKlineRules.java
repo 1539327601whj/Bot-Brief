@@ -33,6 +33,8 @@ public final class GlobalBenchmarkKlineRules {
     private static final int TRADING_DAYS_1Y = 252;
     private static final int TRADING_DAYS_3Y = 756;
     private static final int TRADING_DAYS_5Y = 1260;
+    /** 允许把当日实时报价拼装为最新预览柱的最大日历间隔（14 天可覆盖春节/国庆长假，超过说明历史日 K 存在长断档，严禁强拼伪造单日断崖柱）。 */
+    static final int MAX_LIVE_BRIDGE_CALENDAR_DAYS = 14;
 
     private static final Map<String, List<RelatedEtfLink>> RELATED_ETFS = buildRelatedEtfs();
 
@@ -141,6 +143,14 @@ public final class GlobalBenchmarkKlineRules {
                 syncedOnDemand, inverseChinaRisk, customDirectionNote, relatedEtfs, null);
     }
 
+    /** 盘中实时报价的真实开/高/低/量覆盖（供 A 股/ETF/指数在开盘期间动态渲染完整当日实时 K 线，不污染收盘账本）。 */
+    public record LiveBarOverride(
+            BigDecimal openPrice,
+            BigDecimal highPrice,
+            BigDecimal lowPrice,
+            BigDecimal volume
+    ) {}
+
     /**
      * 通用全市场标的（A 股个股 / ETF / 指数 / 全球风向）全历史日 K、多周期位置趋势与 PE 估值构建入口。
      */
@@ -157,6 +167,28 @@ public final class GlobalBenchmarkKlineRules {
             String customDirectionNote,
             List<RelatedEtfLink> relatedEtfs,
             PeValuationSummary peValuation) {
+        return buildInstrumentView(
+                symbol, name, regionTag, rangeInput, priceScale, storedAsc, liveCard, null,
+                syncedOnDemand, inverseChinaRisk, customDirectionNote, relatedEtfs, peValuation);
+    }
+
+    /**
+     * 通用全市场标的（A 股个股 / ETF / 指数 / 全球风向）全历史日 K、盘中真实 OHLCV 实时叠加与 PE 估值构建入口。
+     */
+    public static GlobalBenchmarkKlineView buildInstrumentView(
+            String symbol,
+            String name,
+            String regionTag,
+            String rangeInput,
+            int priceScale,
+            List<DailyBarRow> storedAsc,
+            GlobalBenchmarkCard liveCard,
+            LiveBarOverride liveBar,
+            boolean syncedOnDemand,
+            boolean inverseChinaRisk,
+            String customDirectionNote,
+            List<RelatedEtfLink> relatedEtfs,
+            PeValuationSummary peValuation) {
         String range = normalizeRange(rangeInput);
         int scale = Math.max(2, Math.min(4, priceScale));
         String dirNote = (customDirectionNote != null && !customDirectionNote.isBlank())
@@ -168,28 +200,59 @@ public final class GlobalBenchmarkKlineRules {
         String source = working.isEmpty() ? "" : working.get(working.size() - 1).source();
         int totalStored = working.size();
 
-        // 若有更鲜活的盘中/隔夜实时报价且日期不早于库内最后一日，拼装为当日动态预览柱（不改库）
+        boolean liveGapSkipped = false;
+        LocalDate skippedLiveDate = null;
+        // 若有更鲜活的盘中/隔夜实时报价且日期不早于库内最后一日，拼装为当日动态预览柱（不改库）。
+        // 若库内最后交易日与实时报价相隔超过 14 个自然日，则视为历史 K 线存在明显断档，严禁强行把今日实时价焊在旧日 K 右侧伪造单日大阴/大阳线。
         if (liveCard != null && liveCard.price() != null && liveCard.price().signum() > 0 && !working.isEmpty()) {
             DailyBarRow last = working.get(working.size() - 1);
             LocalDate liveDate = parseLiveDate(liveCard.quoteTime(), last.tradeDate());
             if (liveDate != null && !liveDate.isBefore(last.tradeDate())) {
+                long gapDays = ChronoUnit.DAYS.between(last.tradeDate(), liveDate);
                 BigDecimal lp = liveCard.price().setScale(scale, RoundingMode.HALF_UP);
                 if (liveDate.equals(last.tradeDate())) {
-                    BigDecimal hi = last.highPrice().max(lp);
-                    BigDecimal lo = last.lowPrice().min(lp);
+                    BigDecimal open = (liveBar != null && liveBar.openPrice() != null && liveBar.openPrice().signum() > 0)
+                            ? liveBar.openPrice().setScale(scale, RoundingMode.HALF_UP) : last.openPrice();
+                    BigDecimal hi = last.highPrice().max(lp).max(open);
+                    if (liveBar != null && liveBar.highPrice() != null && liveBar.highPrice().signum() > 0) {
+                        hi = hi.max(liveBar.highPrice().setScale(scale, RoundingMode.HALF_UP));
+                    }
+                    BigDecimal lo = last.lowPrice().min(lp).min(open);
+                    if (liveBar != null && liveBar.lowPrice() != null && liveBar.lowPrice().signum() > 0) {
+                        lo = lo.min(liveBar.lowPrice().setScale(scale, RoundingMode.HALF_UP));
+                    }
+                    BigDecimal vol = last.volume();
+                    if (liveBar != null && liveBar.volume() != null && liveBar.volume().signum() > 0) {
+                        vol = (vol == null || liveBar.volume().compareTo(vol) > 0) ? liveBar.volume() : vol;
+                    }
                     BigDecimal pct = liveCard.pctChange() != null ? liveCard.pctChange() : last.pctChange();
                     working.set(working.size() - 1, new DailyBarRow(
-                            last.symbol(), liveDate, last.openPrice(), hi, lo, lp,
-                            last.volume(), pct, last.source(), last.fetchedAt()));
-                } else {
+                            last.symbol(), liveDate, open, hi, lo, lp,
+                            vol, pct, last.source(), last.fetchedAt()));
+                } else if (gapDays <= MAX_LIVE_BRIDGE_CALENDAR_DAYS) {
                     BigDecimal prevC = last.closePrice();
+                    BigDecimal open = (liveBar != null && liveBar.openPrice() != null && liveBar.openPrice().signum() > 0)
+                            ? liveBar.openPrice().setScale(scale, RoundingMode.HALF_UP) : prevC;
+                    BigDecimal hi = open.max(lp);
+                    if (liveBar != null && liveBar.highPrice() != null && liveBar.highPrice().signum() > 0) {
+                        hi = hi.max(liveBar.highPrice().setScale(scale, RoundingMode.HALF_UP));
+                    }
+                    BigDecimal lo = open.min(lp);
+                    if (liveBar != null && liveBar.lowPrice() != null && liveBar.lowPrice().signum() > 0) {
+                        lo = lo.min(liveBar.lowPrice().setScale(scale, RoundingMode.HALF_UP));
+                    }
+                    BigDecimal vol = (liveBar != null && liveBar.volume() != null && liveBar.volume().signum() > 0)
+                            ? liveBar.volume() : null;
                     BigDecimal pct = liveCard.pctChange();
                     if (pct == null && prevC != null && prevC.signum() > 0) {
                         pct = lp.subtract(prevC).multiply(HUNDRED).divide(prevC, 2, RoundingMode.HALF_UP);
                     }
                     working.add(new DailyBarRow(
-                            symbol, liveDate, prevC, prevC.max(lp), prevC.min(lp), lp,
-                            null, pct, source, last.fetchedAt()));
+                            symbol, liveDate, open, hi, lo, lp,
+                            vol, pct, source, last.fetchedAt()));
+                } else {
+                    liveGapSkipped = true;
+                    skippedLiveDate = liveDate;
                 }
             }
         }
@@ -242,11 +305,25 @@ public final class GlobalBenchmarkKlineRules {
         }
 
         DailyBarRow latest = working.get(n - 1);
-        BigDecimal latestClose = latest.closePrice().setScale(scale, RoundingMode.HALF_UP);
-        BigDecimal latestPct = latest.pctChange() == null ? null : latest.pctChange().setScale(2, RoundingMode.HALF_UP);
+        BigDecimal latestClose = (liveGapSkipped && liveCard != null && liveCard.price() != null && liveCard.price().signum() > 0)
+                ? liveCard.price().setScale(scale, RoundingMode.HALF_UP)
+                : latest.closePrice().setScale(scale, RoundingMode.HALF_UP);
+        BigDecimal latestPct = (liveGapSkipped && liveCard != null && liveCard.pctChange() != null)
+                ? liveCard.pctChange().setScale(2, RoundingMode.HALF_UP)
+                : (latest.pctChange() == null ? null : latest.pctChange().setScale(2, RoundingMode.HALF_UP));
 
         PositionTrendDiagnosis diag = diagnose(
                 name, working, ma5[n - 1], ma20[n - 1], ma60[n - 1], scale, inverseChinaRisk, dirNote);
+        if (liveGapSkipped) {
+            diag = new PositionTrendDiagnosis(
+                    diag.positionKey(), diag.positionLabel(), diag.trendKey(), diag.trendLabel(),
+                    diag.percentile1Y(), diag.percentile3Y(), diag.percentile5Y(), diag.percentileAll(),
+                    diag.high1Y(), diag.low1Y(), diag.drawdownFrom1YHighPct(), diag.reboundFrom1YLowPct(),
+                    diag.ma5(), diag.ma20(), diag.ma60(), diag.change5dPct(), diag.change20dPct(), diag.change60dPct(),
+                    diag.inverseChinaRisk(), diag.directionNote(),
+                    diag.summary() + "（提示：当前历史日 K 仅同步至 " + latest.tradeDate()
+                            + "，与 " + skippedLiveDate + " 实时报价存在较长断档，已跳过拼接当日 K 线以防失真。）");
+        }
 
         return new GlobalBenchmarkKlineView(
                 symbol,

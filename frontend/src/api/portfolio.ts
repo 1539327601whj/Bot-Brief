@@ -162,6 +162,7 @@ export interface ImportConfirmRequest {
   updateCashBalance: boolean
   cashBalance?: number | null
   rows: ImportConfirmRow[]
+  skipTradeLog?: boolean
 }
 
 export interface ImportConfirmResponse {
@@ -694,6 +695,24 @@ export async function deletePortfolioAlert(id: number): Promise<void> {
   unwrap(res.data, '删除预警失败')
 }
 
+export async function deletePortfolioTradeLog(id: number): Promise<number> {
+  const res = await api.delete<ApiEnvelope<number>>(`/portfolio/trade-logs/${id}`)
+  return unwrap(res.data, '删除交易流水失败')
+}
+
+export async function deletePortfolioTradeLogs(opts: {
+  ids?: number[]
+  date?: string
+  clearAll?: boolean
+}): Promise<number> {
+  const params: Record<string, string | boolean> = {}
+  if (opts.ids && opts.ids.length > 0) params.ids = opts.ids.join(',')
+  if (opts.date) params.date = opts.date
+  if (opts.clearAll) params.clearAll = true
+  const res = await api.delete<ApiEnvelope<number>>('/portfolio/trade-logs', { params })
+  return unwrap(res.data, '清理交易流水失败')
+}
+
 export interface WeeklyReviewView {
   weekLabel: string
   fromDate: string
@@ -757,6 +776,15 @@ export interface UnderlyingStockExposureView {
   contributions: SourceContributionView[]
 }
 
+export interface HiddenOverlapWarningView {
+  groupLabel: string
+  holdingCodes: string[]
+  holdingNames: string[]
+  combinedWeightPct: number
+  correlation60d: number | null
+  reason: string
+}
+
 export interface LookthroughResponse {
   totalAssets: number
   totalHoldingsCount: number
@@ -766,6 +794,7 @@ export interface LookthroughResponse {
   overlapStockCount: number
   topUnderlyings: UnderlyingStockExposureView[]
   unpenetratedHoldings: string[]
+  hiddenOverlaps?: HiddenOverlapWarningView[]
   summaryNote: string
 }
 

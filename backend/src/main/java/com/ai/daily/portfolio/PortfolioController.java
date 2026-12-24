@@ -386,6 +386,41 @@ public class PortfolioController {
         return Result.ok("已删除预警");
     }
 
+    @DeleteMapping("/trade-logs/{id}")
+    public Result<Integer> deleteTradeLog(@PathVariable("id") Long id) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持删除自动交易流水");
+        }
+        try {
+            return Result.ok(analyticsService.deleteTradeLog(SecurityUtils.requireUserId(), id));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("删除单条交易流水失败 id={}", id, e);
+            return Result.error(500, "删除交易流水失败：" + e.getMessage());
+        }
+    }
+
+    @DeleteMapping("/trade-logs")
+    public Result<Integer> deleteTradeLogs(
+            @RequestParam(name = "ids", required = false) List<Long> ids,
+            @RequestParam(name = "date", required = false) String date,
+            @RequestParam(name = "clearAll", defaultValue = "false") boolean clearAll) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持清理自动交易流水");
+        }
+        try {
+            LocalDate parsedDate = (date == null || date.isBlank()) ? null : LocalDate.parse(date.trim());
+            return Result.ok(analyticsService.deleteTradeLogs(
+                    SecurityUtils.requireUserId(), ids, parsedDate, clearAll));
+        } catch (IllegalArgumentException | java.time.format.DateTimeParseException e) {
+            return Result.error(400, "清理交易流水参数无效：" + e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("批量清理交易流水失败", e);
+            return Result.error(500, "清理交易流水失败：" + e.getMessage());
+        }
+    }
+
     @PostMapping("/what-if")
     public Result<WhatIfComparisonView> simulateWhatIf(@RequestBody WhatIfRequest req) {
         try {

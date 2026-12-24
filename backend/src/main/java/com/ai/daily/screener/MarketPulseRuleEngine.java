@@ -599,8 +599,10 @@ public final class MarketPulseRuleEngine {
 
             String combinedText = tb.title() + " " + tb.content();
             List<String> tags = sanitizeTags(raw.tags());
-            TierInfo tierInfo = detectNewsTier(combinedText, tags);
-            boolean important = MarketPulseDTO.TIER_L1.equals(tierInfo.tier()) || isImportantNews(combinedText, tags);
+            TierInfo tierInfo = detectNewsTier(tb.title(), tb.content(), tags);
+            boolean important = MarketPulseDTO.TIER_L1.equals(tierInfo.tier())
+                    || (!NewsRadarRuleEngine.isForeignCentralBank(tb.title(), tb.content())
+                        && isImportantNews(combinedText, tags));
             PolarityResult pol = detectPolarity(combinedText, goldContext);
 
             String pubText = raw.publishedAt() == null ? "" : raw.publishedAt().format(DT_FMT);
@@ -634,9 +636,32 @@ public final class MarketPulseRuleEngine {
      * L1 真金白银/法定决策 > L2 部委规划/官方行业统计 > L3 常规盘面观点/外围快讯。
      */
     static TierInfo detectNewsTier(String text, List<String> tags) {
-        if (text != null) {
+        return detectNewsTier(text, "", tags);
+    }
+
+    static TierInfo detectNewsTier(String title, String content, List<String> tags) {
+        String safeTitle = title == null ? "" : title;
+        String safeContent = content == null ? "" : content;
+        String text = safeContent.isBlank() ? safeTitle : (safeTitle + " " + safeContent);
+        if (!text.isBlank()) {
+            boolean foreignCb = NewsRadarRuleEngine.isForeignCentralBank(safeTitle, safeContent);
+            boolean foreignDomestic = NewsRadarRuleEngine.isForeignDomesticContext(safeTitle, safeContent);
+            boolean hasGlobalMajorTrigger = text.contains("美联储") || text.contains("对华")
+                    || text.contains("出口管制") || text.contains("制裁");
+            if ((foreignCb || foreignDomestic) && !hasGlobalMajorTrigger) {
+                if (NewsRadarRuleEngine.isMajorForeignCentralBank(text)) {
+                    return new TierInfo(MarketPulseDTO.TIER_L2, "L2 海外主要央行", 1.10);
+                }
+                if (foreignCb) {
+                    return new TierInfo(MarketPulseDTO.TIER_L3, "L3 海外央行快讯", 0.85);
+                }
+            }
+
             for (String w : TIER_L1_WORDS) {
                 if (text.contains(w)) {
+                    if (foreignDomestic && !hasGlobalMajorTrigger && !text.contains("关税")) {
+                        return new TierInfo(MarketPulseDTO.TIER_L3, "L3 海外宏观快讯", 0.85);
+                    }
                     return new TierInfo(MarketPulseDTO.TIER_L1, "L1 硬核·真金白银", 1.55);
                 }
             }

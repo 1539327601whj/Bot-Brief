@@ -20,6 +20,9 @@ export interface TerminalBar {
   ma40: number | null
   ma60: number | null
   subMa20: number | null
+  netFlowYuan: number | null
+  flowAuxValue: number | null
+  flowCum5: number | null
 }
 
 /** 计算给定日期所在自然周的周一日期键（YYYY-MM-DD），纯字符串/UTC 日历计算避免时区偏移。 */
@@ -51,6 +54,12 @@ interface RawAggBar {
   low: number
   close: number
   volume: number | null
+  netFlowYuan: number | null
+  flowAuxValue: number | null
+}
+
+function finiteOrNull(v: number | null | undefined): number | null {
+  return v !== null && v !== undefined && Number.isFinite(v) ? v : null
 }
 
 function rollingSma(values: (number | null)[], window: number): (number | null)[] {
@@ -85,9 +94,9 @@ function rollingSma(values: (number | null)[], window: number): (number | null)[
 export function buildTerminalBars(
   dailyBars: GlobalDailyBar[],
   timeframe: KlineTimeframe,
-): { bars: TerminalBar[]; hasVolume: boolean } {
+): { bars: TerminalBar[]; hasVolume: boolean; hasCapitalFlow: boolean } {
   if (!dailyBars || dailyBars.length === 0) {
-    return { bars: [], hasVolume: false }
+    return { bars: [], hasVolume: false, hasCapitalFlow: false }
   }
 
   const aggregated: RawAggBar[] = []
@@ -100,6 +109,8 @@ export function buildTerminalBars(
         low: b.low,
         close: b.close,
         volume: b.volume !== null && b.volume !== undefined && b.volume > 0 ? b.volume : null,
+        netFlowYuan: finiteOrNull(b.netFlowYuan),
+        flowAuxValue: finiteOrNull(b.flowAuxValue),
       })
     }
   } else {
@@ -108,6 +119,8 @@ export function buildTerminalBars(
     for (const b of dailyBars) {
       const key = timeframe === 'week' ? weekBucketKey(b.tradeDate) : monthBucketKey(b.tradeDate)
       const vol = b.volume !== null && b.volume !== undefined && b.volume > 0 ? b.volume : null
+      const nf = finiteOrNull(b.netFlowYuan)
+      const aux = finiteOrNull(b.flowAuxValue)
       if (cur === null || key !== curKey) {
         if (cur !== null) aggregated.push(cur)
         curKey = key
@@ -118,6 +131,8 @@ export function buildTerminalBars(
           low: b.low,
           close: b.close,
           volume: vol,
+          netFlowYuan: nf,
+          flowAuxValue: aux,
         }
       } else {
         cur.tradeDate = b.tradeDate
@@ -127,16 +142,25 @@ export function buildTerminalBars(
         if (vol !== null) {
           cur.volume = (cur.volume ?? 0) + vol
         }
+        if (nf !== null) {
+          cur.netFlowYuan = (cur.netFlowYuan ?? 0) + nf
+        }
+        if (aux !== null) {
+          cur.flowAuxValue = (cur.flowAuxValue ?? 0) + aux
+        }
       }
     }
     if (cur !== null) aggregated.push(cur)
   }
 
   let volCount = 0
+  let flowCount = 0
   for (const b of aggregated) {
     if (b.volume !== null && b.volume > 0) volCount++
+    if (b.netFlowYuan !== null) flowCount++
   }
   const hasVolume = volCount >= Math.max(5, Math.floor(aggregated.length * 0.25))
+  const hasCapitalFlow = flowCount > 0
 
   const closes = aggregated.map(b => b.close)
   const ma5 = rollingSma(closes, 5)
@@ -148,6 +172,7 @@ export function buildTerminalBars(
   const amps: (number | null)[] = []
   const vols: (number | null)[] = []
   const prevCloses: (number | null)[] = []
+  const flowCum5: (number | null)[] = new Array(aggregated.length).fill(null)
   for (let i = 0; i < aggregated.length; i++) {
     const b = aggregated[i]
     const prev = i > 0 ? aggregated[i - 1].close : null
@@ -155,6 +180,15 @@ export function buildTerminalBars(
     const base = prev && prev > 0 ? prev : b.open > 0 ? b.open : null
     amps.push(base ? ((b.high - b.low) / base) * 100 : null)
     vols.push(b.volume)
+    if (b.netFlowYuan !== null) {
+      let sum = 0
+      const start = Math.max(0, i - 4)
+      for (let j = start; j <= i; j++) {
+        const v = aggregated[j].netFlowYuan
+        if (v !== null) sum += v
+      }
+      flowCum5[i] = sum
+    }
   }
 
   const subMa20 = rollingSma(hasVolume ? vols : amps, 20)
@@ -180,10 +214,13 @@ export function buildTerminalBars(
       ma40: ma40[i],
       ma60: ma60[i],
       subMa20: subMa20[i],
+      netFlowYuan: b.netFlowYuan,
+      flowAuxValue: b.flowAuxValue,
+      flowCum5: flowCum5[i],
     }
   })
 
-  return { bars, hasVolume }
+  return { bars, hasVolume, hasCapitalFlow }
 }
 
 /** 计算指定快捷窗口对应的起止索引（基于全序列无缝缩略缩放，不丢历史）。 */
@@ -363,4 +400,26 @@ export function formatCompactVol(v: number | null | undefined): string {
   if (abs >= 1e8) return `${(v / 1e8).toFixed(2)}亿`
   if (abs >= 1e4) return `${(v / 1e4).toFixed(abs >= 1e6 ? 0 : 1)}万`
   return Math.round(v).toLocaleString('zh-CN')
+}
+
+/** 格式化资金净流入/流出金额（元 -> 带符号 亿 / 万 / 元）。 */
+export function formatCompactFlowYuan(v: number | null | undefined, signed = true): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '--'
+  if (v === 0) return '0'
+  const sign = signed ? (v > 0 ? '+' : '-') : v < 0 ? '-' : ''
+  const abs = Math.abs(v)
+  if (abs >= 1e8) return `${sign}${(abs / 1e8).toFixed(abs >= 1e10 ? 1 : 2)}亿`
+  if (abs >= 1e4) return `${sign}${(abs / 1e4).toFixed(abs >= 1e6 ? 0 : 1)}万`
+  return `${sign}${Math.round(abs).toLocaleString('zh-CN')}元`
+}
+
+/** 格式化 ETF 份额变动（份 -> 带符号 亿份 / 万份 / 份）。 */
+export function formatSignedUnits(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '--'
+  if (v === 0) return '0份'
+  const sign = v > 0 ? '+' : '-'
+  const abs = Math.abs(v)
+  if (abs >= 1e8) return `${sign}${(abs / 1e8).toFixed(2)}亿份`
+  if (abs >= 1e4) return `${sign}${(abs / 1e4).toFixed(abs >= 1e6 ? 0 : 1)}万份`
+  return `${sign}${Math.round(abs).toLocaleString('zh-CN')}份`
 }

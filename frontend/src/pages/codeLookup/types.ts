@@ -247,6 +247,8 @@ export interface EtfResearchView {
     revenueYoy: number | null
     profitYoy: number | null
     resilientWeightShare: number | null
+    weightedRoe?: number | null
+    roeSampleWeight?: number | null
     note: string
     growth: {
       from: string

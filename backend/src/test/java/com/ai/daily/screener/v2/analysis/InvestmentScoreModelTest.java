@@ -201,4 +201,31 @@ class InvestmentScoreModelTest {
         assertThat(cfo.value()).isBetween(BigDecimal.ZERO, BigDecimal.TEN);
         assertThat(cfo.display()).endsWith("x");
     }
+
+    @Test
+    void valuationDimensionFlagsPePbPercentileDivergence() {
+        FactsSnapshot base = AnalysisFixtures.healthyStock();
+        // 构造 600 天同源估值历史：PE 逐步走低（最新在最低位 ~5%）、PB 逐步走高（最新在最高位 ~95%）
+        java.util.List<com.ai.daily.warehouse.WarehouseRows.ValuationPoint> diverged = new java.util.ArrayList<>();
+        java.time.LocalDate d = java.time.LocalDate.of(2024, 1, 2);
+        for (int i = 0; i < 600; i++) {
+            BigDecimal pe = BigDecimal.valueOf(40.0 - i * 0.05);   // 40 -> 10 (最新低分位)
+            BigDecimal pb = BigDecimal.valueOf(1.2 + i * 0.008);   // 1.2 -> 6.0 (最新高分位)
+            diverged.add(new com.ai.daily.warehouse.WarehouseRows.ValuationPoint(
+                    base.instrument().key(), d.plusDays(i), pe, pb, null, BigDecimal.valueOf(1.5),
+                    BigDecimal.valueOf(100), null,
+                    "eastmoney-valueanalysis", java.time.LocalDateTime.of(2026, 10, 16, 18, 0)));
+        }
+        FactsSnapshot snap = new FactsSnapshot(
+                base.inputCode(), base.instrument(), base.identity(),
+                base.quote(), base.fundProfile(), base.prices(),
+                com.ai.daily.screener.v2.FactsSnapshot.Domain.ok(diverged, diverged.get(diverged.size() - 1).tradeDate().toString()),
+                base.indexValuation(), base.financials(), base.moneyflow(),
+                base.indexProfile(), base.industry(), base.events(),
+                false, 0, true, "div1", "2026-10-18T10:00:00", null);
+
+        ScoreResult score = InvestmentScoreModel.evaluate(snap, AnalysisFixtures.TODAY);
+        DimensionScore val = score.dimension("valuation");
+        assertThat(val.reasons()).anyMatch(r -> r.contains("PE/PB 分位背离") && r.contains("盈利高点"));
+    }
 }

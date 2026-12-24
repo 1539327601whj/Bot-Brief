@@ -214,7 +214,7 @@ public class PortfolioBriefingService {
         List<String> heldEtfs = overview.holdings().stream()
                 .filter(h -> InstrumentCode.ETF.equals(h.assetType()))
                 .map(HoldingView::rawCode)
-                .limit(12)
+                .limit(25)
                 .toList();
         MarketPulseDTO.PulseSnapshot pulse = null;
         if (marketPulseService != null) {

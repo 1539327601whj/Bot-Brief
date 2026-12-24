@@ -36,6 +36,12 @@ public class MarketFlowScheduler implements ApplicationRunner {
     @Value("${market-flow.scheduler.enabled:true}")
     private boolean enabled;
 
+    @Value("${market-flow.scheduler.nightly-etf-days:15}")
+    private int nightlyEtfDays;
+
+    @Value("${market-flow.scheduler.nightly-stock-limit:20}")
+    private int nightlyStockLimit;
+
     @Override
     public void run(ApplicationArguments args) {
         if (!enabled) return;
@@ -47,6 +53,22 @@ public class MarketFlowScheduler implements ApplicationRunner {
         } catch (Exception e) {
             log.warn("成交与资金流账本启动本地预热跳过（不影响启动）：{}", e.getMessage());
         }
+        // 启动后延迟 35 秒在后台温和补齐首批历史 ETF 份额与个股资金流，绝不阻塞启动
+        Thread warmup = new Thread(() -> {
+            try {
+                Thread.sleep(35_000L);
+                var rep = marketFlowService.runGentleHistoryBackfill(10, 10, 12);
+                if (rep.sseDaysFetched() > 0 || rep.szseDaysFetched() > 0 || rep.stocksSynced() > 0) {
+                    log.info("资金流账本启动后台温和回补完成：{}", rep.notes());
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } catch (Exception e) {
+                log.debug("资金流账本启动后台温和回补跳过：{}", e.getMessage());
+            }
+        }, "market-flow-history-warmup");
+        warmup.setDaemon(true);
+        warmup.start();
     }
 
     @Scheduled(cron = "${market-flow.scheduler.early-morning-cron:0 32 8 * * MON-FRI}", zone = "Asia/Shanghai")
@@ -97,6 +119,21 @@ public class MarketFlowScheduler implements ApplicationRunner {
                     report.sseEtfRowsWritten(), report.szseEtfRowsWritten());
         } catch (Exception e) {
             log.warn("晚间 ETF 份额补充归档未完成：{}", e.getMessage());
+        }
+    }
+
+    /** 每日晚间 20:15 温和定量回补历史资金流（沪深 ETF 各补 N 个缺失交易日 + 跟踪个股主力资金流，细水长流补满 2 年）。 */
+    @Scheduled(cron = "${market-flow.scheduler.history-backfill-cron:0 15 20 * * *}", zone = "Asia/Shanghai")
+    public void runNightlyHistoryBackfill() {
+        if (!enabled) return;
+        try {
+            var rep = marketFlowService.runGentleHistoryBackfill(nightlyEtfDays, nightlyEtfDays, nightlyStockLimit);
+            log.info("每日夜间资金流温和回补完成：沪市ETF +{}天(累计{}天)，深市ETF +{}天(累计{}天)，个股 {}只({}行)",
+                    rep.sseDaysFetched(), rep.totalSseDaysStored(),
+                    rep.szseDaysFetched(), rep.totalSzseDaysStored(),
+                    rep.stocksSynced(), rep.stockFlowRowsWritten());
+        } catch (Exception e) {
+            log.warn("每日夜间资金流温和回补异常：{}", e.getMessage());
         }
     }
 }

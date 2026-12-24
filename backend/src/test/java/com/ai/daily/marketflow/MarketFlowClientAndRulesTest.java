@@ -4,12 +4,14 @@ import com.ai.daily.marketflow.MarketFlowClient.DailyMarginBar;
 import com.ai.daily.marketflow.MarketFlowClient.DailySouthboundBar;
 import com.ai.daily.marketflow.MarketFlowClient.DailyTurnoverBar;
 import com.ai.daily.marketflow.MarketFlowClient.ExchangeEtfShareRow;
+import com.ai.daily.warehouse.WarehouseRows;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipEntry;
@@ -169,6 +171,110 @@ class MarketFlowClientAndRulesTest {
         for (String banned : BANNED_WORDS) {
             assertThat(allLabels).doesNotContain(banned);
         }
+    }
+
+    @Test
+    void parsesSzseDailyScaleHistoryXlsxBothUnitsAndEastmoneyStockMoneyFlow() throws Exception {
+        // 1) 深交所 scsj_fund_jjgm 历史逐日 XLSX（份口径，精确到个位份）
+        byte[] exactXlsx = buildSampleSzseHistoryXlsx("基金规模(份)", "63,699,454,936", "63,100,000,000");
+        List<ExchangeEtfShareRow> exactRows = MarketFlowClient.parseSzseDailyScaleXlsx(exactXlsx);
+        assertThat(exactRows).hasSize(2);
+        assertThat(exactRows.get(0).etfCode()).isEqualTo("159915");
+        assertThat(exactRows.get(0).exchange()).isEqualTo("SZSE");
+        assertThat(exactRows.get(0).tradeDate()).isEqualTo(LocalDate.of(2026, 12, 23));
+        assertThat(exactRows.get(0).totalUnits()).isEqualByComparingTo("63699454936");
+        assertThat(exactRows.get(1).tradeDate()).isEqualTo(LocalDate.of(2026, 12, 22));
+        assertThat(exactRows.get(1).totalUnits()).isEqualByComparingTo("63100000000");
+
+        // 2) 若深交所某版导出列头为「基金规模(万份)」，自动乘 10000 统一回份口径
+        byte[] wanXlsx = buildSampleSzseHistoryXlsx("基金规模(万份)", "6,369,945.49", "6,310,000.00");
+        List<ExchangeEtfShareRow> wanRows = MarketFlowClient.parseSzseDailyScaleXlsx(wanXlsx);
+        assertThat(wanRows).hasSize(2);
+        assertThat(wanRows.get(0).totalUnits()).isEqualByComparingTo("63699454900");
+
+        // 3) 东财个股日频主力资金流 JSON（push2his fflow/daykline）
+        String emJson = """
+                {
+                  "rc": 0,
+                  "data": {
+                    "code": "600519",
+                    "name": "贵州茅台",
+                    "klines": [
+                      "2026-12-22,125000000.0,-85000000.0,-40000000.0,35000000.0,90000000.0,3.12",
+                      "2026-12-23,-45600000.0,30000000.0,15600000.0,-15600000.0,-30000000.0,-1.08"
+                    ]
+                  }
+                }
+                """;
+        List<WarehouseRows.MoneyFlow> flows = MarketFlowClient.parseEastmoneyStockMoneyFlow(
+                "600519", emJson, LocalDateTime.of(2026, 12, 24, 15, 30));
+        assertThat(flows).hasSize(2);
+        assertThat(flows.get(0).stockCode()).isEqualTo("600519");
+        assertThat(flows.get(0).tradeDate()).isEqualTo(LocalDate.of(2026, 12, 22));
+        assertThat(flows.get(0).mainNet()).isEqualByComparingTo("125000000.0");
+        assertThat(flows.get(0).smallNet()).isEqualByComparingTo("-85000000.0");
+        assertThat(flows.get(0).mediumNet()).isEqualByComparingTo("-40000000.0");
+        assertThat(flows.get(0).largeNet()).isEqualByComparingTo("35000000.0");
+        assertThat(flows.get(0).superNet()).isEqualByComparingTo("90000000.0");
+        assertThat(flows.get(0).mainRatio()).isEqualByComparingTo("3.12");
+        assertThat(flows.get(1).mainNet()).isEqualByComparingTo("-45600000.0");
+        assertThat(flows.get(1).source()).isEqualTo(MarketFlowClient.SOURCE_EM_MONEYFLOW);
+    }
+
+    private static byte[] buildSampleSzseHistoryXlsx(String unitHeader, String unitsDay1, String unitsDay2)
+            throws Exception {
+        String shared = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="12" uniqueCount="12">
+                  <si><t>交易日期</t></si>
+                  <si><t>基金代码</t></si>
+                  <si><t>基金简称</t></si>
+                  <si><t>%s</t></si>
+                  <si><t>2026-12-23</t></si>
+                  <si><t>159915</t></si>
+                  <si><t>创业板ETF易方达</t></si>
+                  <si><t>%s</t></si>
+                  <si><t>2026-12-22</t></si>
+                  <si><t>159915</t></si>
+                  <si><t>创业板ETF易方达</t></si>
+                  <si><t>%s</t></si>
+                </sst>
+                """.formatted(unitHeader, unitsDay1, unitsDay2);
+        String sheet = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <sheetData>
+                    <row r="1">
+                      <c r="A1" t="s"><v>0</v></c>
+                      <c r="B1" t="s"><v>1</v></c>
+                      <c r="C1" t="s"><v>2</v></c>
+                      <c r="D1" t="s"><v>3</v></c>
+                    </row>
+                    <row r="2">
+                      <c r="A2" t="s"><v>4</v></c>
+                      <c r="B2" t="s"><v>5</v></c>
+                      <c r="C2" t="s"><v>6</v></c>
+                      <c r="D2" t="s"><v>7</v></c>
+                    </row>
+                    <row r="3">
+                      <c r="A3" t="s"><v>8</v></c>
+                      <c r="B3" t="s"><v>9</v></c>
+                      <c r="C3" t="s"><v>10</v></c>
+                      <c r="D3" t="s"><v>11</v></c>
+                    </row>
+                  </sheetData>
+                </worksheet>
+                """;
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(bos)) {
+            zos.putNextEntry(new ZipEntry("xl/sharedStrings.xml"));
+            zos.write(shared.getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("xl/worksheets/sheet1.xml"));
+            zos.write(sheet.getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        return bos.toByteArray();
     }
 
     private static byte[] buildSampleSzseXlsx() throws Exception {

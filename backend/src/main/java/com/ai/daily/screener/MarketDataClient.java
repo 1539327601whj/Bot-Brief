@@ -414,12 +414,21 @@ public class MarketDataClient {
     public record EtfQuote(String code, String name, BigDecimal price, BigDecimal pctChange,
                            BigDecimal amount, BigDecimal marketCap, BigDecimal peTtm, BigDecimal pb,
                            BigDecimal turnoverRate, BigDecimal iopv, BigDecimal premiumRatePct,
-                           String provider, java.time.LocalDateTime quoteTime) {
+                           String provider, java.time.LocalDateTime quoteTime,
+                           BigDecimal openPrice, BigDecimal highPrice, BigDecimal lowPrice, BigDecimal volume) {
+        public EtfQuote(String code, String name, BigDecimal price, BigDecimal pctChange,
+                        BigDecimal amount, BigDecimal marketCap, BigDecimal peTtm, BigDecimal pb,
+                        BigDecimal turnoverRate, BigDecimal iopv, BigDecimal premiumRatePct,
+                        String provider, java.time.LocalDateTime quoteTime) {
+            this(code, name, price, pctChange, amount, marketCap, peTtm, pb, turnoverRate,
+                    iopv, premiumRatePct, provider, quoteTime, null, null, null, null);
+        }
+
         public EtfQuote(String code, String name, BigDecimal price, BigDecimal pctChange,
                         BigDecimal amount, BigDecimal marketCap, BigDecimal peTtm, BigDecimal pb,
                         BigDecimal turnoverRate, BigDecimal iopv, BigDecimal premiumRatePct, String provider) {
             this(code, name, price, pctChange, amount, marketCap, peTtm, pb, turnoverRate,
-                    iopv, premiumRatePct, provider, null);
+                    iopv, premiumRatePct, provider, null, null, null, null, null);
         }
 
         public EtfQuote(String code, String name, BigDecimal price, BigDecimal pctChange,

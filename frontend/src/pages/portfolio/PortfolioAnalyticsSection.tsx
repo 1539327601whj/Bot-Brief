@@ -7,6 +7,8 @@ import {
   batchSyncPortfolioWatchlist,
   createPortfolioAlert,
   deletePortfolioAlert,
+  deletePortfolioTradeLog,
+  deletePortfolioTradeLogs,
   deletePortfolioWatchlist,
   fetchPortfolioAnalytics,
   fetchPortfolioAnnouncements,
@@ -47,6 +49,7 @@ type TabKey = 'nav' | 'lookthrough' | 'watchlist' | 'announcements' | 'trades' |
 const CONDITION_OPTIONS = [
   { key: 'PRICE_BELOW', label: '现价跌破（元）' },
   { key: 'PRICE_ABOVE', label: '现价涨破（元）' },
+  { key: 'RECLAIM_MA20', label: '企稳重新站上 MA20（偏离 %）' },
   { key: 'PE_PCT_BELOW', label: 'PE 分位低于（%）' },
   { key: 'PREMIUM_BELOW', label: 'IOPV 溢价回落至（%）' },
   { key: 'PREMIUM_ABOVE', label: 'IOPV 溢价高于（%）' },
@@ -107,6 +110,10 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
   const [alertThreshold, setAlertThreshold] = useState<string>('')
   const [alertNote, setAlertNote] = useState<string>('')
   const [savingAlert, setSavingAlert] = useState(false)
+
+  // 自动交易流水清理勾选状态
+  const [selectedTradeIds, setSelectedTradeIds] = useState<number[]>([])
+  const [deletingTrades, setDeletingTrades] = useState(false)
 
   // What-If 调仓沙盘
   const [deltaSharesByCode, setDeltaSharesByCode] = useState<Record<string, number>>({})
@@ -345,6 +352,87 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
       setAlertCode(holdings[0].rawCode)
     }
   }, [holdings, alertCode])
+
+  useEffect(() => {
+    const validIds = new Set((analytics?.tradeLogs ?? []).map((t) => t.id))
+    setSelectedTradeIds((prev) => prev.filter((id) => validIds.has(id)))
+  }, [analytics?.tradeLogs])
+
+  async function handleDeleteSingleTrade(id: number, label: string) {
+    if (readOnly || deletingTrades) return
+    setDeletingTrades(true)
+    onError('')
+    try {
+      await deletePortfolioTradeLog(id)
+      setWeeklyData(null)
+      onNotify(`已删除误判流水：${label}`)
+      await loadAnalytics()
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '删除交易流水失败')
+    } finally {
+      setDeletingTrades(false)
+    }
+  }
+
+  async function handleDeleteSelectedTrades() {
+    if (readOnly || deletingTrades || selectedTradeIds.length === 0) return
+    if (!window.confirm(`确认删除已勾选的 ${selectedTradeIds.length} 条交易流水吗？删除后不会影响当前持仓。`)) {
+      return
+    }
+    setDeletingTrades(true)
+    onError('')
+    try {
+      const removed = await deletePortfolioTradeLogs({ ids: selectedTradeIds })
+      setSelectedTradeIds([])
+      setWeeklyData(null)
+      onNotify(`已批量删除 ${removed} 条交易流水`)
+      await loadAnalytics()
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '批量删除交易流水失败')
+    } finally {
+      setDeletingTrades(false)
+    }
+  }
+
+  async function handleClearDateTrades(dateStr: string, count: number) {
+    if (readOnly || deletingTrades) return
+    if (!window.confirm(`确认清空 ${dateStr} 当天的全部 ${count} 条交易流水吗？仅清理流水记录，不会改动当前持仓。`)) {
+      return
+    }
+    setDeletingTrades(true)
+    onError('')
+    try {
+      const removed = await deletePortfolioTradeLogs({ date: dateStr })
+      setSelectedTradeIds([])
+      setWeeklyData(null)
+      onNotify(`已清空 ${dateStr} 的 ${removed} 条交易流水`)
+      await loadAnalytics()
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '清空当日流水失败')
+    } finally {
+      setDeletingTrades(false)
+    }
+  }
+
+  async function handleClearAllTrades() {
+    if (readOnly || deletingTrades) return
+    if (!window.confirm('确认清空全部自动交易流水吗？仅清空流水记录，不会影响您当前的云端持仓。')) {
+      return
+    }
+    setDeletingTrades(true)
+    onError('')
+    try {
+      const removed = await deletePortfolioTradeLogs({ clearAll: true })
+      setSelectedTradeIds([])
+      setWeeklyData(null)
+      onNotify(`已清空全部 ${removed} 条交易流水`)
+      await loadAnalytics()
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '清空全部流水失败')
+    } finally {
+      setDeletingTrades(false)
+    }
+  }
 
   const buildNavChartOption = useCallback(
     (colors: ChartColors) => {
@@ -599,49 +687,138 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
       {tab === 'trades' && (
         <div className="pf-an-pane">
           {analytics && analytics.tradeLogs.length > 0 ? (
-            <div className="pf-table-wrap">
-              <table className="pf-table">
-                <thead>
-                  <tr>
-                    <th>日期</th>
-                    <th>标的</th>
-                    <th>变动类型</th>
-                    <th className="pf-num">份额变动</th>
-                    <th className="pf-num">前后份额</th>
-                    <th className="pf-num">参考均价 / 估算额</th>
-                    <th>来源与摘要</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {analytics.tradeLogs.map((t) => (
-                    <tr key={t.id}>
-                      <td className="tabular-nums">{t.tradeDate}</td>
-                      <td>
-                        <strong>{t.name}</strong> <span className="pf-kpi-sub">{t.rawCode}</span>
-                      </td>
-                      <td>
-                        <span className={`pf-tag ${t.deltaShares > 0 ? 'pf-tag-high' : 'pf-tag-low'}`}>
-                          {t.actionLabel}
-                        </span>
-                      </td>
-                      <td className={`pf-num tabular-nums ${t.deltaShares > 0 ? 'pf-up' : 'pf-down'}`}>
-                        {t.deltaShares > 0 ? `+${t.deltaShares}` : t.deltaShares}
-                      </td>
-                      <td className="pf-num tabular-nums">
-                        {t.beforeShares} → {t.afterShares}
-                      </td>
-                      <td className="pf-num tabular-nums">
-                        {t.refPrice != null ? `¥${t.refPrice.toFixed(3)}` : '--'}
-                        <div className="pf-kpi-sub">{t.estAmount != null ? `≈¥${t.estAmount.toFixed(0)}` : ''}</div>
-                      </td>
-                      <td className="pf-kpi-sub">
-                        [{t.syncSource}] {t.note}
-                      </td>
+            <>
+              {!readOnly && (() => {
+                const latestDate = analytics.tradeLogs[0]?.tradeDate
+                const latestDateCount = latestDate
+                  ? analytics.tradeLogs.filter((x) => x.tradeDate === latestDate).length
+                  : 0
+                return (
+                  <div className="pf-card-head" style={{ marginBottom: 10 }}>
+                    <span className="pf-kpi-sub">
+                      自动比对导入前后份额差异生成；若是分图导入或修正代码造成的误判流水，可直接清理（不影响当前持仓，避免污染净值归因与周报）。
+                    </span>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}>
+                      {selectedTradeIds.length > 0 && (
+                        <button
+                          type="button"
+                          className="pf-btn pf-btn-sm pf-btn-danger"
+                          disabled={deletingTrades}
+                          onClick={() => void handleDeleteSelectedTrades()}
+                        >
+                          删除已选 ({selectedTradeIds.length})
+                        </button>
+                      )}
+                      {latestDate && latestDateCount > 0 && (
+                        <button
+                          type="button"
+                          className="pf-btn pf-btn-sm"
+                          disabled={deletingTrades}
+                          onClick={() => void handleClearDateTrades(latestDate, latestDateCount)}
+                        >
+                          清空 {latestDate} 流水 ({latestDateCount})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="pf-btn pf-btn-sm pf-btn-danger"
+                        disabled={deletingTrades}
+                        onClick={() => void handleClearAllTrades()}
+                      >
+                        清空全部
+                      </button>
+                    </div>
+                  </div>
+                )
+              })()}
+              <div className="pf-table-wrap">
+                <table className="pf-table">
+                  <thead>
+                    <tr>
+                      {!readOnly && (
+                        <th style={{ width: 34 }}>
+                          <input
+                            type="checkbox"
+                            aria-label="全选当前交易流水"
+                            checked={
+                              analytics.tradeLogs.length > 0 &&
+                              selectedTradeIds.length === analytics.tradeLogs.length
+                            }
+                            onChange={(e) =>
+                              setSelectedTradeIds(
+                                e.target.checked ? analytics.tradeLogs.map((t) => t.id) : [],
+                              )
+                            }
+                          />
+                        </th>
+                      )}
+                      <th>日期</th>
+                      <th>标的</th>
+                      <th>变动类型</th>
+                      <th className="pf-num">份额变动</th>
+                      <th className="pf-num">前后份额</th>
+                      <th className="pf-num">参考均价 / 估算额</th>
+                      <th>来源与摘要</th>
+                      {!readOnly && <th className="pf-num">操作</th>}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {analytics.tradeLogs.map((t) => (
+                      <tr key={t.id}>
+                        {!readOnly && (
+                          <td>
+                            <input
+                              type="checkbox"
+                              aria-label={`选择 ${t.name} ${t.actionLabel}`}
+                              checked={selectedTradeIds.includes(t.id)}
+                              onChange={(e) =>
+                                setSelectedTradeIds((prev) =>
+                                  e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id),
+                                )
+                              }
+                            />
+                          </td>
+                        )}
+                        <td className="tabular-nums">{t.tradeDate}</td>
+                        <td>
+                          <strong>{t.name}</strong> <span className="pf-kpi-sub">{t.rawCode}</span>
+                        </td>
+                        <td>
+                          <span className={`pf-tag ${t.deltaShares > 0 ? 'pf-tag-high' : 'pf-tag-low'}`}>
+                            {t.actionLabel}
+                          </span>
+                        </td>
+                        <td className={`pf-num tabular-nums ${t.deltaShares > 0 ? 'pf-up' : 'pf-down'}`}>
+                          {t.deltaShares > 0 ? `+${t.deltaShares}` : t.deltaShares}
+                        </td>
+                        <td className="pf-num tabular-nums">
+                          {t.beforeShares} → {t.afterShares}
+                        </td>
+                        <td className="pf-num tabular-nums">
+                          {t.refPrice != null ? `¥${t.refPrice.toFixed(3)}` : '--'}
+                          <div className="pf-kpi-sub">{t.estAmount != null ? `≈¥${t.estAmount.toFixed(0)}` : ''}</div>
+                        </td>
+                        <td className="pf-kpi-sub">
+                          [{t.syncSource}] {t.note}
+                        </td>
+                        {!readOnly && (
+                          <td className="pf-num">
+                            <button
+                              type="button"
+                              className="pf-btn pf-btn-sm pf-btn-danger"
+                              disabled={deletingTrades}
+                              onClick={() => void handleDeleteSingleTrade(t.id, `${t.name} ${t.actionLabel}`)}
+                            >
+                              删除
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           ) : (
             <div className="pf-empty">
               暂无自动交易变动记录。每次您从同花顺重新导入持仓或手工增删份额时，系统会自动比对前后差异并生成加仓/减仓/清仓流水，无需手工记账。
@@ -685,7 +862,13 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
               <select
                 className="pf-input"
                 value={alertCond}
-                onChange={(e) => setAlertCond(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value
+                  setAlertCond(next)
+                  if (next === 'RECLAIM_MA20' && !alertThreshold.trim()) {
+                    setAlertThreshold('0')
+                  }
+                }}
                 aria-label="选择预警条件"
               >
                 {CONDITION_OPTIONS.map((c) => (
@@ -698,7 +881,11 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                 type="number"
                 step="0.001"
                 className="pf-input"
-                placeholder="触发阈值（如 0.85 或 15）"
+                placeholder={
+                  alertCond === 'RECLAIM_MA20'
+                    ? '偏离%（0 = 站回 MA20 即提醒）'
+                    : '触发阈值（如 0.85 或 15）'
+                }
                 value={alertThreshold}
                 onChange={(e) => setAlertThreshold(e.target.value)}
                 required
@@ -989,8 +1176,29 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
           </div>
           {lookthroughLoading && !lookthrough ? (
             <div className="pf-empty">正在聚合穿透各持仓 ETF 底层成分股…</div>
-          ) : lookthrough && lookthrough.topUnderlyings.length > 0 ? (
+          ) : lookthrough && (lookthrough.topUnderlyings.length > 0 || (lookthrough.hiddenOverlaps?.length ?? 0) > 0) ? (
             <>
+              {(lookthrough.hiddenOverlaps?.length ?? 0) > 0 && (
+                <div className="pf-alerts-list" style={{ marginBottom: 14 }}>
+                  {lookthrough.hiddenOverlaps!.map((ho) => (
+                    <div key={`${ho.groupLabel}-${ho.holdingCodes.join('-')}`} className="pf-alert-item pf-alert-warn">
+                      <div className="pf-alert-head">
+                        <span className="pf-badge pf-badge-warn">隐性重叠提示</span>
+                        <strong>
+                          {ho.groupLabel} · 合计占比 {ho.combinedWeightPct.toFixed(1)}%
+                          {ho.correlation60d != null ? ` · 近 60 日相关性 ${ho.correlation60d.toFixed(2)}` : ''}
+                        </strong>
+                      </div>
+                      <p className="pf-alert-detail">
+                        涉及持仓：{ho.holdingNames.map((n, i) => `${n}（${ho.holdingCodes[i] ?? ''}）`).join(' + ')}
+                      </p>
+                      <p className="pf-alert-suggest">{ho.reason}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {lookthrough.topUnderlyings.length > 0 && (
+                <>
               <div className="pf-an-kpi-row">
                 <div className="pf-an-mini-kpi">
                   <span>已穿透持仓</span>
@@ -1051,6 +1259,8 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                   </div>
                 ))}
               </div>
+                </>
+              )}
             </>
           ) : (
             <div className="pf-empty">暂无可穿透的底层成分股数据（商品/黄金 ETF 或尚未同步指数成分股的标的会跳过）。</div>

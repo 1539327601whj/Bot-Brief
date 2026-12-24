@@ -33,7 +33,20 @@ public final class PortfolioRules {
 
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
     private static final BigDecimal HIGH_PREMIUM_DANGER = new BigDecimal("3.0");
+    private static final BigDecimal DEFAULT_TRANCHE_YUAN = new BigDecimal("2000");
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+    private static boolean isBroadIndexGroup(String assetGroup) {
+        return "csi300".equals(assetGroup) || "chinext".equals(assetGroup) || "dividend".equals(assetGroup);
+    }
+
+    private static boolean isNarrowThemeGroup(String assetGroup) {
+        return "technology".equals(assetGroup)
+                || "manufacturing".equals(assetGroup)
+                || "cycle".equals(assetGroup)
+                || "consumer".equals(assetGroup)
+                || "stock_core".equals(assetGroup);
+    }
 
     private PortfolioRules() {}
 
@@ -266,6 +279,14 @@ public final class PortfolioRules {
                         "请点击「同花顺导入」重新上传截图（已支持按现价精准消歧），或在下方持仓明细点「编辑」修正为正确的 6 位代码。"));
             } else if (item.pnlPct() != null && item.pnlPct().compareTo(stopLossWarn) <= 0) {
                 drawdownAlertCount++;
+                String ddSuggestion;
+                if (isBroadIndexGroup(h.assetGroup())) {
+                    ddSuggestion = "宽基标的触及复核线，建议对照历史估值分位并拉大后续分批观察间距（如每回撤 10%–15% 复核一次），避免过早消耗现金。";
+                } else if (isNarrowThemeGroup(h.assetGroup())) {
+                    ddSuggestion = "高波动行业/主题触及复核线，请点进「代码查询」复核行业景气、均线趋势与单标的仓位上限，谨慎在弱势破位阶段频繁摊平。";
+                } else {
+                    ddSuggestion = "点击进入「代码查询」复核最新基本面、估值位置与原定持有逻辑是否发生变化。";
+                }
                 alerts.add(new PortfolioAlertView(
                         "DRAWDOWN:" + h.rawCode(),
                         "HIGH",
@@ -274,7 +295,7 @@ public final class PortfolioRules {
                         h.name(),
                         h.name() + " 浮亏触及复核线（" + item.pnlPct() + "%）",
                         "当前浮动盈亏 " + signedMoney(item.pnl()) + "（" + item.pnlPct() + "%），已触及您设置的 " + stopLossWarn + "% 复核阈值。",
-                        "点击进入「代码查询」复核最新财报质量、行业景气与原定持有逻辑是否发生变化。"));
+                        ddSuggestion));
             }
 
             // 浮盈达到提醒阈值且处于高位区（若已判定疑似代码错配则不误报假浮盈）
@@ -399,18 +420,29 @@ public final class PortfolioRules {
                     cashActual, cashTarget, diff, deltaAmt));
         }
 
-        // 高仓位且现金缓冲区偏薄提醒
+        // 高仓位且现金弹药缓冲区偏薄提醒（按仓位水位分级：>=98% 且多只持仓升为 HIGH，>=95% 升为 WARN）
         if (!rawHoldings.isEmpty() && totalAssets.signum() > 0
                 && positionRatioPct.compareTo(new BigDecimal("95.00")) >= 0) {
+            boolean criticalCash = positionRatioPct.compareTo(new BigDecimal("98.00")) >= 0
+                    && rawHoldings.size() >= 5;
+            String cashSeverity = criticalCash ? "HIGH" : "WARN";
+            int tranchesLeft = cash.signum() > 0
+                    ? cash.divide(DEFAULT_TRANCHE_YUAN, 0, RoundingMode.DOWN).intValue()
+                    : 0;
+            BigDecimal cashRatioPct = HUNDRED.subtract(positionRatioPct).max(BigDecimal.ZERO)
+                    .setScale(2, RoundingMode.HALF_UP);
             alerts.add(new PortfolioAlertView(
                     "CASH_LOW",
-                    "INFO",
+                    cashSeverity,
                     "CASH",
                     null,
-                    "现金水位",
-                    "当前仓位水位高达 " + positionRatioPct + "%，可用现金缓冲较薄",
-                    "可用现金 " + formatMoney(cash) + "，占总资产 " + HUNDRED.subtract(positionRatioPct).setScale(2, RoundingMode.HALF_UP) + "%。",
-                    "如市场出现大幅波动，较薄的现金储备会降低分批再平衡的灵活性（如实际仍有场外备用金则可忽略）。"));
+                    "现金弹药水位",
+                    criticalCash
+                            ? "高仓位且现金弹药不足（仓位 " + positionRatioPct + "%）"
+                            : "当前仓位水位达 " + positionRatioPct + "%，可用现金缓冲偏薄",
+                    "可用现金 " + formatMoney(cash) + "（占总资产 " + cashRatioPct + "%），按单笔 2,000 元分批计划测算仅够补仓约 "
+                            + tranchesLeft + " 次。",
+                    "现金缓冲过薄会压缩大幅回调时的分批再平衡空间，请结合场外备用金情况审慎控制加仓节奏。"));
         }
 
         // 预警按严重度排序：HIGH > WARN > INFO
@@ -533,6 +565,10 @@ public final class PortfolioRules {
         if (!suspectedCodeMismatch && pnlPct != null && pnlPct.compareTo(takeProfitWarn) >= 0) tags.add("浮盈较厚");
         if ("HIGH".equals(positionKey)) tags.add("分位偏高");
         else if ("LOW".equals(positionKey)) tags.add("低位观察");
+        if (!suspectedCodeMismatch && isNarrowThemeGroup(h.assetGroup()) && "DOWN".equals(trendKey)
+                && pnlPct != null && pnlPct.compareTo(new BigDecimal("-6.00")) <= 0) {
+            tags.add("窄基均线承压");
+        }
 
         String hint;
         if (suspectedCodeMismatch) {
@@ -540,15 +576,27 @@ public final class PortfolioRules {
         } else if (tags.contains("高溢价风险")) {
             hint = "场内溢价超过 3%，谨防溢价收敛带来净值外回撤。";
         } else if (tags.contains("触及浮亏复核")) {
-            hint = "回撤达到预设复核线，建议点进「代码查询」重审基本面与仓位纪律。";
+            hint = isBroadIndexGroup(h.assetGroup())
+                    ? "宽基回撤触及复核线，建议对照历史分位并拉大分批观察间距，不急于密集加码。"
+                    : "回撤达到预设复核线，建议点进「代码查询」重审基本面、趋势状态与单标的仓位上限。";
         } else if ("HIGH".equals(positionKey) && tags.contains("浮盈较厚")) {
             hint = "处于相对高位且浮盈较厚，可复核是否按纪律分批锁定部分收益。";
         } else if ("HIGH".equals(positionKey)) {
             hint = "历史估值或价格分位偏高，注意波动放大与回撤控制。";
         } else if ("LOW".equals(positionKey) && "UP".equals(trendKey)) {
             hint = "处于相对低位且短期均线走稳，可继续按计划耐心持有跟踪。";
+        } else if ("LOW".equals(positionKey) && "DOWN".equals(trendKey)) {
+            if (isBroadIndexGroup(h.assetGroup())) {
+                hint = "宽基处于相对低位但短期均线承压，宜保持耐心并拉大分批观察间距（如每跌 10%–15% 复核）。";
+            } else if (isNarrowThemeGroup(h.assetGroup())) {
+                hint = "窄基主题处于相对低位但均线承压，左侧仍有惯性波动风险，宜优先观察缩量止跌或重新站回 MA20 信号。";
+            } else {
+                hint = "处于相对低位区域但短期均线承压，可保持耐心按纪律观察企稳信号。";
+            }
         } else if ("LOW".equals(positionKey)) {
             hint = "处于相对低位区域，若基本面无恶化，可保持耐心按纪律观察。";
+        } else if (tags.contains("窄基均线承压")) {
+            hint = "窄基回撤且运行于均线下方，建议先核对单标的上限与景气逻辑，等待右侧企稳信号再评估。";
         } else {
             hint = "当前位置与仓位表现平稳，按原定资产配比定期跟踪即可。";
         }

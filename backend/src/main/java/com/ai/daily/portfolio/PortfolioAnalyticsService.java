@@ -26,7 +26,9 @@ import com.ai.daily.portfolio.PortfolioRepository.HoldingRow;
 import com.ai.daily.screener.AltQuoteSource;
 import com.ai.daily.screener.ChinaTradingCalendar;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
+import com.ai.daily.screener.GlobalBenchmarkKlineRepository;
 import com.ai.daily.screener.MarketDataClient;
+import com.ai.daily.screener.MarketQuotesKlineRepository;
 import com.ai.daily.screener.PricePositionCalculator;
 import com.ai.daily.service.EtfPriceHistoryService;
 import com.ai.daily.service.PushChannelService;
@@ -83,7 +85,8 @@ public class PortfolioAnalyticsService {
             PortfolioAnalyticsDTO.COND_PREMIUM_BELOW,
             PortfolioAnalyticsDTO.COND_PREMIUM_ABOVE,
             PortfolioAnalyticsDTO.COND_PNL_PCT_BELOW,
-            PortfolioAnalyticsDTO.COND_PNL_PCT_ABOVE);
+            PortfolioAnalyticsDTO.COND_PNL_PCT_ABOVE,
+            PortfolioAnalyticsDTO.COND_RECLAIM_MA20);
 
     private final PortfolioAnalyticsRepository analyticsRepository;
     private final PortfolioRepository portfolioRepository;
@@ -96,6 +99,8 @@ public class PortfolioAnalyticsService {
     private final PushDispatcher pushDispatcher;
     @Nullable
     private final PushLogService pushLogService;
+    @Nullable
+    private final MarketQuotesKlineRepository marketQuotesKlineRepository;
     private final Clock clock;
 
     @Autowired
@@ -108,10 +113,11 @@ public class PortfolioAnalyticsService {
             @Nullable WarehouseRepository warehouseRepository,
             PushChannelService pushChannelService,
             PushDispatcher pushDispatcher,
-            @Nullable PushLogService pushLogService) {
+            @Nullable PushLogService pushLogService,
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository) {
         this(analyticsRepository, portfolioRepository, portfolioService, altQuoteSource,
                 etfPriceHistoryService, warehouseRepository, pushChannelService, pushDispatcher,
-                pushLogService, Clock.system(SHANGHAI));
+                pushLogService, marketQuotesKlineRepository, Clock.system(SHANGHAI));
     }
 
     PortfolioAnalyticsService(
@@ -126,7 +132,7 @@ public class PortfolioAnalyticsService {
             Clock clock) {
         this(analyticsRepository, portfolioRepository, portfolioService, altQuoteSource,
                 etfPriceHistoryService, warehouseRepository, pushChannelService, pushDispatcher,
-                null, clock);
+                null, null, clock);
     }
 
     PortfolioAnalyticsService(
@@ -140,6 +146,23 @@ public class PortfolioAnalyticsService {
             PushDispatcher pushDispatcher,
             @Nullable PushLogService pushLogService,
             Clock clock) {
+        this(analyticsRepository, portfolioRepository, portfolioService, altQuoteSource,
+                etfPriceHistoryService, warehouseRepository, pushChannelService, pushDispatcher,
+                pushLogService, null, clock);
+    }
+
+    PortfolioAnalyticsService(
+            PortfolioAnalyticsRepository analyticsRepository,
+            PortfolioRepository portfolioRepository,
+            PortfolioService portfolioService,
+            AltQuoteSource altQuoteSource,
+            EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable WarehouseRepository warehouseRepository,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher,
+            @Nullable PushLogService pushLogService,
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository,
+            Clock clock) {
         this.analyticsRepository = analyticsRepository;
         this.portfolioRepository = portfolioRepository;
         this.portfolioService = portfolioService;
@@ -149,6 +172,7 @@ public class PortfolioAnalyticsService {
         this.pushChannelService = pushChannelService;
         this.pushDispatcher = pushDispatcher;
         this.pushLogService = pushLogService;
+        this.marketQuotesKlineRepository = marketQuotesKlineRepository;
         this.clock = clock;
     }
 
@@ -323,16 +347,22 @@ public class PortfolioAnalyticsService {
         if (req.conditionType() == null || !VALID_CONDITIONS.contains(req.conditionType().trim())) {
             throw new IllegalArgumentException("不支持的预警条件类型");
         }
-        if (req.thresholdValue() == null) {
-            throw new IllegalArgumentException("请填写有效的预警阈值");
+        String condType = req.conditionType().trim();
+        BigDecimal threshold = req.thresholdValue();
+        if (threshold == null) {
+            if (PortfolioAnalyticsDTO.COND_RECLAIM_MA20.equals(condType)) {
+                threshold = BigDecimal.ZERO;
+            } else {
+                throw new IllegalArgumentException("请填写有效的预警阈值");
+            }
         }
         String code = req.rawCode().trim();
         String name = (req.name() == null || req.name().isBlank()) ? code : req.name().trim();
         String note = req.note() == null ? null : req.note().trim();
         if (note != null && note.length() > 200) note = note.substring(0, 200);
 
-        analyticsRepository.insertPriceAlert(userId, code, name, req.conditionType().trim(),
-                req.thresholdValue().setScale(4, RoundingMode.HALF_UP), note);
+        analyticsRepository.insertPriceAlert(userId, code, name, condType,
+                threshold.setScale(4, RoundingMode.HALF_UP), note);
         return evaluateAlertsForOverview(userId, portfolioService.overview(userId));
     }
 
@@ -342,6 +372,33 @@ public class PortfolioAnalyticsService {
 
     public void deleteAlert(Long userId, Long alertId) {
         analyticsRepository.deletePriceAlert(userId, alertId);
+    }
+
+    public int deleteTradeLog(Long userId, Long id) {
+        if (id == null || id <= 0) {
+            throw new IllegalArgumentException("无效的交易流水 ID");
+        }
+        return analyticsRepository.deleteTradeLog(userId, id);
+    }
+
+    public int deleteTradeLogs(Long userId, List<Long> ids, LocalDate tradeDate, boolean clearAll) {
+        if (ids != null && !ids.isEmpty()) {
+            List<Long> validIds = ids.stream()
+                    .filter(id -> id != null && id > 0)
+                    .distinct()
+                    .toList();
+            if (validIds.isEmpty()) {
+                throw new IllegalArgumentException("请选择有效的交易流水记录");
+            }
+            return analyticsRepository.deleteTradeLogsByIds(userId, validIds);
+        }
+        if (tradeDate != null) {
+            return analyticsRepository.deleteTradeLogsByDate(userId, tradeDate);
+        }
+        if (clearAll) {
+            return analyticsRepository.deleteAllTradeLogs(userId);
+        }
+        throw new IllegalArgumentException("请指定要删除的流水 ID、日期，或显式确认清空全部流水");
     }
 
     /** 盘中定时巡检所有用户的条件预警，命中即推送企业微信/飞书/钉钉（同日同闹钟防重）。 */
@@ -737,17 +794,35 @@ public class PortfolioAnalyticsService {
                 log.debug("未持仓自选预警批量行情跳过：{}", e.getMessage());
             }
         }
-        return evaluateAlertRows(rows, overview, extraQuotes);
+        Set<String> ma20Codes = new LinkedHashSet<>();
+        for (PriceAlertRow r : rows) {
+            if (PortfolioAnalyticsDTO.COND_RECLAIM_MA20.equals(r.conditionType())
+                    && r.rawCode() != null && r.rawCode().matches("\\d{6}")) {
+                ma20Codes.add(r.rawCode());
+            }
+        }
+        Map<String, List<PricePositionCalculator.Bar>> ma20Bars = ma20Codes.isEmpty()
+                ? Map.of() : loadLocalBarsForCorrelation(ma20Codes);
+        return evaluateAlertRows(rows, overview, extraQuotes, ma20Bars, LocalDate.now(clock));
     }
 
     static List<PriceAlertView> evaluateAlertRows(List<PriceAlertRow> rows, PortfolioOverviewView overview) {
-        return evaluateAlertRows(rows, overview, Map.of());
+        return evaluateAlertRows(rows, overview, Map.of(), Map.of(), LocalDate.now(SHANGHAI));
     }
 
     static List<PriceAlertView> evaluateAlertRows(
             List<PriceAlertRow> rows,
             PortfolioOverviewView overview,
             Map<String, MarketDataClient.EtfQuote> extraQuotesByCodeOrSymbol) {
+        return evaluateAlertRows(rows, overview, extraQuotesByCodeOrSymbol, Map.of(), LocalDate.now(SHANGHAI));
+    }
+
+    static List<PriceAlertView> evaluateAlertRows(
+            List<PriceAlertRow> rows,
+            PortfolioOverviewView overview,
+            Map<String, MarketDataClient.EtfQuote> extraQuotesByCodeOrSymbol,
+            Map<String, List<PricePositionCalculator.Bar>> barsByRawCode,
+            LocalDate today) {
         Map<String, HoldingView> byCode = new HashMap<>();
         if (overview != null && overview.holdings() != null) {
             for (HoldingView h : overview.holdings()) byCode.put(h.rawCode(), h);
@@ -768,7 +843,29 @@ public class PortfolioAnalyticsService {
             boolean triggered = false;
             String status = "监控中";
 
-            if (h != null) {
+            if (PortfolioAnalyticsDTO.COND_RECLAIM_MA20.equals(r.conditionType())) {
+                BigDecimal live = h != null ? h.livePrice()
+                        : (extraByCode.get(r.rawCode()) != null ? extraByCode.get(r.rawCode()).price() : null);
+                List<PricePositionCalculator.Bar> bars = barsByRawCode == null
+                        ? List.of() : barsByRawCode.getOrDefault(r.rawCode(), List.of());
+                Ma20ReclaimCheck chk = evaluateMa20Reclaim(live, bars, today, r.thresholdValue());
+                if (chk != null) {
+                    curVal = chk.distPct();
+                    triggered = chk.reclaimed();
+                    String distStr = (chk.distPct().signum() >= 0 ? "+" : "") + chk.distPct().setScale(2, RoundingMode.HALF_UP) + "%";
+                    String maStr = chk.ma20().setScale(3, RoundingMode.HALF_UP).toPlainString();
+                    String liveStr = live.setScale(3, RoundingMode.HALF_UP).toPlainString();
+                    if (triggered) {
+                        status = "已站回 MA20 企稳！现价 " + liveStr + "（MA20 " + maStr + "，偏离 " + distStr + "）";
+                    } else if (chk.distPct().signum() < 0) {
+                        status = "均线下方等待中 · 现价 " + liveStr + " vs MA20 " + maStr + "（" + distStr + "）";
+                    } else {
+                        status = "已位于 MA20 上方 · 现价 " + liveStr + " vs MA20 " + maStr + "（" + distStr + "）";
+                    }
+                } else {
+                    status = "待补近 20 日行情以计算 MA20";
+                }
+            } else if (h != null) {
                 HoldingDiagnosisView d = h.diagnosis();
                 switch (r.conditionType()) {
                     case PortfolioAnalyticsDTO.COND_PRICE_BELOW -> {
@@ -849,6 +946,66 @@ public class PortfolioAnalyticsService {
         return out;
     }
 
+    record Ma20ReclaimCheck(BigDecimal ma20, BigDecimal distPct, boolean prevBelowMa20, boolean reclaimed) {}
+
+    /**
+     * 纯函数判定「重新站上 20 日均线（MA20）右侧企稳信号」：
+     * 仅当昨日收盘仍在昨日 MA20 下方、且今日现价相对最新 MA20 偏离 >= {@code minBufferPct}% 时触发，
+     * 避免已长期处于均线上方的标的误报。
+     */
+    static Ma20ReclaimCheck evaluateMa20Reclaim(
+            BigDecimal livePrice,
+            List<PricePositionCalculator.Bar> barsAsc,
+            LocalDate today,
+            BigDecimal minBufferPct) {
+        if (livePrice == null || livePrice.signum() <= 0 || barsAsc == null || barsAsc.size() < 20) {
+            return null;
+        }
+        List<PricePositionCalculator.Bar> valid = barsAsc.stream()
+                .filter(b -> b != null && b.date() != null && b.close() != null && b.close().signum() > 0)
+                .sorted(Comparator.comparing(PricePositionCalculator.Bar::date))
+                .toList();
+        if (valid.size() < 20) return null;
+
+        LocalDate refToday = today == null ? LocalDate.now(SHANGHAI) : today;
+        List<PricePositionCalculator.Bar> prevClosed = valid.stream()
+                .filter(b -> b.date().isBefore(refToday))
+                .toList();
+        // 若本地最后一根就是今日收盘，回退到去掉最后一根作为昨日收盘序列
+        if (prevClosed.size() < 20) {
+            if (valid.size() >= 21) {
+                prevClosed = valid.subList(0, valid.size() - 1);
+            } else {
+                prevClosed = valid;
+            }
+        }
+        if (prevClosed.size() < 20) return null;
+
+        BigDecimal prevSum = BigDecimal.ZERO;
+        int n = prevClosed.size();
+        for (int i = n - 20; i < n; i++) {
+            prevSum = prevSum.add(prevClosed.get(i).close());
+        }
+        BigDecimal prevMa20 = prevSum.divide(BigDecimal.valueOf(20), 6, RoundingMode.HALF_UP);
+        BigDecimal prevClose = prevClosed.get(n - 1).close();
+        boolean prevBelow = prevClose.compareTo(prevMa20) < 0;
+
+        // 今日动态 MA20 = 过去 19 个已收盘日 + 今日最新现价
+        BigDecimal curSum = livePrice;
+        for (int i = n - 19; i < n; i++) {
+            curSum = curSum.add(prevClosed.get(i).close());
+        }
+        BigDecimal curMa20 = curSum.divide(BigDecimal.valueOf(20), 6, RoundingMode.HALF_UP);
+        if (curMa20.signum() <= 0) return null;
+
+        BigDecimal distPct = livePrice.subtract(curMa20)
+                .multiply(HUNDRED)
+                .divide(curMa20, 2, RoundingMode.HALF_UP);
+        BigDecimal buffer = minBufferPct == null ? BigDecimal.ZERO : minBufferPct;
+        boolean reclaimed = prevBelow && distPct.compareTo(buffer) >= 0;
+        return new Ma20ReclaimCheck(curMa20.setScale(4, RoundingMode.HALF_UP), distPct, prevBelow, reclaimed);
+    }
+
     BigDecimal fetchCsi300Price(LocalDate today) {
         try {
             Map<String, MarketDataClient.EtfQuote> q = altQuoteSource.fetchTencentQuotesBySymbols(List.of("sh510300"));
@@ -870,7 +1027,10 @@ public class PortfolioAnalyticsService {
 
     private Map<String, List<PricePositionCalculator.Bar>> loadLocalBarsForCorrelation(Set<String> codes) {
         Map<String, List<PricePositionCalculator.Bar>> out = new HashMap<>();
+        if (codes == null || codes.isEmpty()) return out;
         LocalDate from = LocalDate.now(clock).minusDays(140);
+
+        // 1. etf_price_history
         try {
             Map<String, List<EtfPriceSeriesSelector.Point>> pts = new HashMap<>();
             for (EtfPriceHistory row : etfPriceHistoryService.latestBatch(List.copyOf(codes), from, EtfPriceHistoryService.QFQ)) {
@@ -882,14 +1042,57 @@ public class PortfolioAnalyticsService {
                 if (sel.size() >= 20) out.put(c, sel);
             });
         } catch (Exception ignored) {}
+
+        // 2. market_quotes_kline_daily（新鲜度优先，不混源）
+        if (marketQuotesKlineRepository != null) {
+            try {
+                Map<String, String> symToCode = new LinkedHashMap<>();
+                for (String code : codes) {
+                    if (code != null && code.matches("\\d{6}")) {
+                        String m = InstrumentCode.guessMarket(code);
+                        if (m != null) symToCode.put(m.toLowerCase(Locale.ROOT) + code, code);
+                    }
+                }
+                if (!symToCode.isEmpty()) {
+                    Map<String, List<GlobalBenchmarkKlineRepository.DailyBarRow>> persisted =
+                            marketQuotesKlineRepository.findFromBatchAsc(symToCode.keySet(), from);
+                    persisted.forEach((sym, rows) -> {
+                        String code = symToCode.get(sym);
+                        if (code == null || rows == null || rows.size() < 20) return;
+                        List<PricePositionCalculator.Bar> cand = rows.stream()
+                                .filter(r -> r.tradeDate() != null && r.closePrice() != null && r.closePrice().signum() > 0)
+                                .map(r -> new PricePositionCalculator.Bar(r.tradeDate(), r.closePrice()))
+                                .toList();
+                        if (cand.size() < 20) return;
+                        List<PricePositionCalculator.Bar> curr = out.get(code);
+                        LocalDate currLast = (curr == null || curr.isEmpty()) ? null : curr.get(curr.size() - 1).date();
+                        LocalDate candLast = cand.get(cand.size() - 1).date();
+                        if (EtfPriceSeriesSelector.preferCandidate(candLast, cand.size(), currLast, curr == null ? 0 : curr.size())) {
+                            out.put(code, cand);
+                        }
+                    });
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // 3. md_price_daily 兜底（同样按新鲜度优先）
         if (warehouseRepository != null) {
             for (String code : codes) {
-                if (out.containsKey(code)) continue;
                 try {
                     List<WarehouseRows.PriceBar> bars = warehouseRepository.latestPrices("ETF:" + code, "QFQ", 100);
                     if (bars.size() < 20) bars = warehouseRepository.latestPrices("STOCK:" + code, "QFQ", 100);
                     if (bars.size() >= 20) {
-                        out.put(code, bars.stream().map(b -> new PricePositionCalculator.Bar(b.tradeDate(), b.closePrice())).toList());
+                        List<PricePositionCalculator.Bar> cand = bars.stream()
+                                .filter(b -> b.tradeDate() != null && b.closePrice() != null && b.closePrice().signum() > 0)
+                                .map(b -> new PricePositionCalculator.Bar(b.tradeDate(), b.closePrice()))
+                                .toList();
+                        if (cand.size() < 20) continue;
+                        List<PricePositionCalculator.Bar> curr = out.get(code);
+                        LocalDate currLast = (curr == null || curr.isEmpty()) ? null : curr.get(curr.size() - 1).date();
+                        LocalDate candLast = cand.get(cand.size() - 1).date();
+                        if (EtfPriceSeriesSelector.preferCandidate(candLast, cand.size(), currLast, curr == null ? 0 : curr.size())) {
+                            out.put(code, cand);
+                        }
                     }
                 } catch (Exception ignored) {}
             }

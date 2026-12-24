@@ -3,6 +3,7 @@ package com.ai.daily.marketflow;
 import com.ai.daily.screener.MarketDataClient;
 import com.ai.daily.screener.MarketPulseClient;
 import com.ai.daily.screener.ScreenerCache;
+import com.ai.daily.warehouse.WarehouseRows;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -61,6 +62,7 @@ public class MarketFlowClient {
     public static final String SOURCE_SOHU = "sohu-index";
     public static final String SOURCE_EM_MARGIN = "eastmoney-rzrq";
     public static final String SOURCE_EM_SOUTHBOUND = "eastmoney-southbound";
+    public static final String SOURCE_EM_MONEYFLOW = "eastmoney-moneyflow";
 
     private static final String UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -93,6 +95,11 @@ public class MarketFlowClient {
     static final String SZSE_ETF_XLSX_URL =
             "https://www.szse.cn/api/report/ShowReport"
                     + "?SHOWTYPE=xlsx&CATALOGID=1945&TABKEY=tab1";
+    static final String SZSE_ETF_DAILY_XLSX_URL =
+            "https://www.szse.cn/api/report/ShowReport"
+                    + "?SHOWTYPE=xlsx&CATALOGID=scsj_fund_jjgm&TABKEY=tab1&jjlb=ETF";
+    static final String EM_STOCK_MONEYFLOW_URL =
+            "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get";
 
     private static final ObjectMapper MAPPER =
             new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
@@ -544,6 +551,186 @@ public class MarketFlowClient {
             return out;
         } catch (Exception e) {
             log.warn("解析深交所官方 ETF XLSX 失败：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    // =========================================================================
+    // 5b. 深交所官方 ETF 历史每日份额（CATALOGID=scsj_fund_jjgm，单次最长跨度 6 个月，精确到个位份）
+    // =========================================================================
+
+    /**
+     * 拉取深交所官方历史每日 ETF 份额：
+     * <ul>
+     *   <li>{@code etfCode == null} 且 {@code start.equals(end)}：单次 27KB 获取全深市当日全部 ETF 份额（供每日温和逐日回补）；</li>
+     *   <li>{@code etfCode != null}：按单只深市 ETF 一次拉取最长 6 个月全部历史份额（供按需秒补单只）。</li>
+     * </ul>
+     */
+    public List<ExchangeEtfShareRow> fetchSzseEtfSharesByRange(
+            LocalDate start,
+            LocalDate end,
+            @Nullable String etfCode,
+            List<String> notes) {
+        if (start == null || end == null || start.isAfter(end)) return List.of();
+        if (screenerCache.inCooldown(PROVIDER_SZSE)) {
+            notes.add("深交所官方 ETF 历史份额源处于冷却期，本次跳过");
+            return List.of();
+        }
+        StringBuilder url = new StringBuilder(SZSE_ETF_DAILY_XLSX_URL)
+                .append("&txtStart=").append(start)
+                .append("&txtEnd=").append(end);
+        if (etfCode != null && etfCode.trim().matches("[0-9]{6}")) {
+            url.append("&txtDm=").append(etfCode.trim());
+        }
+        try {
+            byte[] xlsxBytes = getBytes(
+                    URI.create(url.toString()),
+                    "https://www.szse.cn/market/fund/scale/index.html");
+            return parseSzseDailyScaleXlsx(xlsxBytes);
+        } catch (RuntimeException e) {
+            handleException(PROVIDER_SZSE, "深交所官方 ETF 历史份额", e, notes);
+            return List.of();
+        }
+    }
+
+    static List<ExchangeEtfShareRow> parseSzseDailyScaleXlsx(byte[] xlsxBytes) {
+        if (xlsxBytes == null || xlsxBytes.length < 4) return List.of();
+        if (xlsxBytes[0] != 'P' || xlsxBytes[1] != 'K') return List.of();
+        try {
+            byte[] sharedStringsXml = null;
+            byte[] sheetXml = null;
+            try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(xlsxBytes))) {
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    String name = entry.getName();
+                    if ("xl/sharedStrings.xml".equals(name)) {
+                        sharedStringsXml = readBoundedBytes(zis, 4 * 1024 * 1024);
+                    } else if ("xl/worksheets/sheet1.xml".equals(name)) {
+                        sheetXml = readBoundedBytes(zis, 12 * 1024 * 1024);
+                    }
+                    zis.closeEntry();
+                }
+            }
+            if (sheetXml == null) return List.of();
+
+            DocumentBuilderFactory dbf = secureDocumentBuilderFactory();
+            List<String> sharedStrings = parseSharedStrings(dbf, sharedStringsXml);
+            Document sheetDoc = dbf.newDocumentBuilder().parse(new ByteArrayInputStream(sheetXml));
+            NodeList rows = sheetDoc.getElementsByTagNameNS(SPREADSHEET_NS, "row");
+            if (rows.getLength() == 0) {
+                rows = sheetDoc.getElementsByTagName("row");
+            }
+
+            List<ExchangeEtfShareRow> out = new ArrayList<>();
+            int dateCol = 0;
+            int codeCol = 1;
+            int nameCol = 2;
+            int unitsCol = 3;
+            boolean unitsInWan = false;
+            boolean headerSeen = false;
+
+            for (int r = 0; r < rows.getLength(); r++) {
+                Element rowEl = (Element) rows.item(r);
+                List<String> cells = extractRowCells(rowEl, sharedStrings);
+                if (cells.isEmpty()) continue;
+                if (!headerSeen) {
+                    headerSeen = true;
+                    for (int i = 0; i < cells.size(); i++) {
+                        String h = cells.get(i).replace(" ", "");
+                        if (h.contains("日期")) dateCol = i;
+                        else if (h.contains("代码")) codeCol = i;
+                        else if (h.contains("简称")) nameCol = i;
+                        else if (h.contains("规模") || h.contains("份额")) {
+                            unitsCol = i;
+                            unitsInWan = h.contains("万份");
+                        }
+                    }
+                    continue;
+                }
+                int maxIdx = Math.max(Math.max(dateCol, codeCol), unitsCol);
+                if (cells.size() <= maxIdx) continue;
+                LocalDate d = parseDateQuietly(cells.get(dateCol));
+                String code = cells.get(codeCol).trim();
+                if (d == null || !code.matches("[0-9]{6}")) continue;
+                BigDecimal rawUnits = parseDecimal(cells.get(unitsCol));
+                if (rawUnits == null || rawUnits.signum() <= 0) continue;
+                BigDecimal units = unitsInWan ? rawUnits.multiply(WAN) : rawUnits;
+                String name = nameCol < cells.size() ? cells.get(nameCol).trim() : "";
+                out.add(new ExchangeEtfShareRow(
+                        code,
+                        name.isEmpty() ? null : name,
+                        "SZSE",
+                        d,
+                        units,
+                        PROVIDER_SZSE
+                ));
+            }
+            return out;
+        } catch (Exception e) {
+            log.warn("解析深交所官方历史 ETF 份额 XLSX 失败：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    // =========================================================================
+    // 6. A 股个股日频主力资金流（东财 push2his fflow/daykline，近 ~120 个交易日，带冷却保护）
+    // =========================================================================
+
+    public List<WarehouseRows.MoneyFlow> fetchStockMoneyFlow(
+            String stockCode, int limit, List<String> notes) {
+        if (stockCode == null || !stockCode.trim().matches("[0-9]{6}")) return List.of();
+        if (screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)) {
+            notes.add("东财个股主力资金流源处于冷却期，本次跳过");
+            return List.of();
+        }
+        String code = stockCode.trim();
+        String secid = (code.startsWith("6") ? "1." : "0.") + code;
+        int safeLmt = limit <= 0 ? 0 : Math.min(limit, 240);
+        String url = EM_STOCK_MONEYFLOW_URL
+                + "?lmt=" + safeLmt
+                + "&klt=101&secid=" + secid
+                + "&fields1=f1,f2,f3,f7"
+                + "&fields2=f51,f52,f53,f54,f55,f56,f57";
+        try {
+            String body = getString(URI.create(url), "https://quote.eastmoney.com/", false);
+            return parseEastmoneyStockMoneyFlow(code, body, java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")));
+        } catch (RuntimeException e) {
+            handleException(MarketDataClient.PROVIDER_EASTMONEY, "东财个股资金流(" + code + ")", e, notes);
+            return List.of();
+        }
+    }
+
+    static List<WarehouseRows.MoneyFlow> parseEastmoneyStockMoneyFlow(
+            String stockCode, String jsonText, java.time.LocalDateTime fetchedAt) {
+        if (stockCode == null || jsonText == null || jsonText.isBlank()) return List.of();
+        try {
+            JsonNode root = MAPPER.readTree(jsonText);
+            JsonNode klines = root.path("data").path("klines");
+            if (!klines.isArray() || klines.isEmpty()) return List.of();
+
+            List<WarehouseRows.MoneyFlow> out = new ArrayList<>(klines.size());
+            for (JsonNode item : klines) {
+                String line = item.asText("");
+                if (line.isBlank()) continue;
+                String[] parts = line.split(",");
+                if (parts.length < 7) continue;
+                LocalDate d = parseDateQuietly(parts[0]);
+                if (d == null) continue;
+                BigDecimal mainNet = parseDecimal(parts[1]);
+                BigDecimal smallNet = parseDecimal(parts[2]);
+                BigDecimal mediumNet = parseDecimal(parts[3]);
+                BigDecimal largeNet = parseDecimal(parts[4]);
+                BigDecimal superNet = parseDecimal(parts[5]);
+                BigDecimal mainRatio = parseDecimal(parts[6]);
+                if (mainNet == null) continue;
+                out.add(new WarehouseRows.MoneyFlow(
+                        stockCode, d, mainNet, superNet, largeNet, mediumNet, smallNet,
+                        mainRatio, SOURCE_EM_MONEYFLOW, fetchedAt));
+            }
+            out.sort(java.util.Comparator.comparing(WarehouseRows.MoneyFlow::tradeDate));
+            return out;
+        } catch (Exception e) {
+            log.warn("解析东财个股资金流失败 code={}：{}", stockCode, e.getMessage());
             return List.of();
         }
     }

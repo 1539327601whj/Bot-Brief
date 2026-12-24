@@ -78,6 +78,15 @@ export default function EtfResearchCard({ core }: { core: CoreView }) {
             ? `${earnings.companies} 只 · 覆盖指数权重 ${num(earnings.sampleWeight, 1)}%`
             : '暂无可计算的权重覆盖'}</p>
         </div>
+        {earnings.weightedRoe != null && (
+          <div className="cl-decision-cell cl-tone-muted">
+            <label>成分股加权 ROE（年化）</label>
+            <b>{num(earnings.weightedRoe, 1)}%</b>
+            <p>{earnings.roeSampleWeight != null
+              ? `覆盖指数权重 ${num(earnings.roeSampleWeight, 1)}% · ${earnings.reportDate ?? '最新可比期'}`
+              : (earnings.reportDate || '按成分权重聚合')}</p>
+          </div>
+        )}
         <div className="cl-decision-cell cl-tone-muted">
           <label>收盘成交量 / 此前 20 日均量</label>
           <b>{volume?.volumeVsPrevious20 == null ? '—' : `${num(volume.volumeVsPrevious20)} 倍`}</b>

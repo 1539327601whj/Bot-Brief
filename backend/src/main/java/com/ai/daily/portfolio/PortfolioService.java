@@ -25,10 +25,14 @@ import com.ai.daily.portfolio.PortfolioDTO.UpsertHoldingRequest;
 import com.ai.daily.screener.AltQuoteSource;
 import com.ai.daily.screener.CodeLookupService;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
+import com.ai.daily.screener.GlobalBenchmarkKlineRepository;
 import com.ai.daily.screener.IndexFundPool;
+import com.ai.daily.screener.KlinePeValuationResolver;
 import com.ai.daily.screener.MarketDataClient;
 import com.ai.daily.screener.MarketPulseDTO;
 import com.ai.daily.screener.MarketPulseService;
+import com.ai.daily.screener.MarketQuotesEtfCatalog;
+import com.ai.daily.screener.MarketQuotesKlineRepository;
 import com.ai.daily.screener.PricePosition;
 import com.ai.daily.screener.PricePositionCalculator;
 import com.ai.daily.screener.ScreenerPrefetchService;
@@ -89,7 +93,7 @@ public class PortfolioService {
     private static final long INTRADAY_QUOTE_TTL_SECONDS = 45;
     private static final long OFFHOURS_QUOTE_TTL_SECONDS = 600;
     private static final int MAX_HOLDINGS_PER_USER = 100;
-    private static final int MAX_BACKFILL_PER_CALL = 12;
+    private static final int MAX_BACKFILL_PER_CALL = 20;
     private static final String VALUATION_SOURCE_EASTMONEY = CodeLookupService.SOURCE_VALUEANALYSIS;
 
     private final PortfolioRepository portfolioRepository;
@@ -114,6 +118,10 @@ public class PortfolioService {
     private final AiClientService aiClientService;
     @Nullable
     private final PortfolioAnalyticsRepository analyticsRepository;
+    @Nullable
+    private final MarketQuotesKlineRepository marketQuotesKlineRepository;
+    @Nullable
+    private final KlinePeValuationResolver klinePeValuationResolver;
     private final Clock clock;
 
     private record QuoteCacheEntry(Map<String, MarketDataClient.EtfQuote> quotes, LocalDateTime fetchedAt) {}
@@ -136,12 +144,15 @@ public class PortfolioService {
             @Nullable EtfLiveKlineService etfLiveKlineService,
             @Nullable OnDemandSyncService onDemandSyncService,
             @Nullable AiClientService aiClientService,
-            @Nullable PortfolioAnalyticsRepository analyticsRepository) {
+            @Nullable PortfolioAnalyticsRepository analyticsRepository,
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository,
+            @Nullable KlinePeValuationResolver klinePeValuationResolver) {
         this(portfolioRepository, instrumentResolver, indexFundPool, altQuoteSource,
                 warehouseRepository, valuationHistoryService, etfPriceHistoryService,
                 prefetchService, marketPulseService, visionOcrClient,
                 pushChannelService, pushDispatcher, etfLiveKlineService,
-                onDemandSyncService, aiClientService, analyticsRepository, Clock.system(SHANGHAI));
+                onDemandSyncService, aiClientService, analyticsRepository,
+                marketQuotesKlineRepository, klinePeValuationResolver, Clock.system(SHANGHAI));
     }
 
     PortfolioService(
@@ -161,7 +172,7 @@ public class PortfolioService {
         this(portfolioRepository, instrumentResolver, indexFundPool, altQuoteSource,
                 warehouseRepository, valuationHistoryService, etfPriceHistoryService,
                 prefetchService, marketPulseService, visionOcrClient,
-                pushChannelService, pushDispatcher, null, null, null, null, clock);
+                pushChannelService, pushDispatcher, null, null, null, null, null, null, clock);
     }
 
     PortfolioService(
@@ -182,6 +193,33 @@ public class PortfolioService {
             @Nullable AiClientService aiClientService,
             @Nullable PortfolioAnalyticsRepository analyticsRepository,
             Clock clock) {
+        this(portfolioRepository, instrumentResolver, indexFundPool, altQuoteSource,
+                warehouseRepository, valuationHistoryService, etfPriceHistoryService,
+                prefetchService, marketPulseService, visionOcrClient,
+                pushChannelService, pushDispatcher, etfLiveKlineService,
+                onDemandSyncService, aiClientService, analyticsRepository, null, null, clock);
+    }
+
+    PortfolioService(
+            PortfolioRepository portfolioRepository,
+            InstrumentResolver instrumentResolver,
+            IndexFundPool indexFundPool,
+            AltQuoteSource altQuoteSource,
+            WarehouseRepository warehouseRepository,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable ScreenerPrefetchService prefetchService,
+            @Nullable MarketPulseService marketPulseService,
+            PortfolioVisionOcrClient visionOcrClient,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher,
+            @Nullable EtfLiveKlineService etfLiveKlineService,
+            @Nullable OnDemandSyncService onDemandSyncService,
+            @Nullable AiClientService aiClientService,
+            @Nullable PortfolioAnalyticsRepository analyticsRepository,
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository,
+            @Nullable KlinePeValuationResolver klinePeValuationResolver,
+            Clock clock) {
         this.portfolioRepository = portfolioRepository;
         this.instrumentResolver = instrumentResolver;
         this.indexFundPool = indexFundPool;
@@ -198,6 +236,8 @@ public class PortfolioService {
         this.onDemandSyncService = onDemandSyncService;
         this.aiClientService = aiClientService;
         this.analyticsRepository = analyticsRepository;
+        this.marketQuotesKlineRepository = marketQuotesKlineRepository;
+        this.klinePeValuationResolver = klinePeValuationResolver;
         this.clock = clock;
     }
 
@@ -482,15 +522,19 @@ public class PortfolioService {
                 acc.quietHoursEnabled(), acc.quietStartHour(), acc.quietEndHour()));
 
         List<PortfolioRepository.HoldingRow> afterAll = portfolioRepository.listHoldings(userId);
-        recordAutoTradeDiffsQuietly(userId, now.toLocalDate(), beforeImport, afterAll, source);
+        boolean skipTradeLog = Boolean.TRUE.equals(req.skipTradeLog());
+        if (!skipTradeLog) {
+            recordAutoTradeDiffsQuietly(userId, now.toLocalDate(), beforeImport, afterAll, source);
+        }
         BigDecimal afterTotalCost = afterAll.stream()
                 .map(PortfolioRepository.HoldingRow::totalCost)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .setScale(2, RoundingMode.HALF_UP);
 
         String modeLabel = "REPLACE".equals(syncMode) ? "全量覆盖对齐" : "增量合并更新";
-        String summary = String.format("%s：导入 %d 只标的，当前共持有 %d 只（总成本 %,.2f 元）",
-                modeLabel, deduped.size(), afterAll.size(), afterTotalCost.doubleValue());
+        String summary = String.format("%s：导入 %d 只标的，当前共持有 %d 只（总成本 %,.2f 元）%s",
+                modeLabel, deduped.size(), afterAll.size(), afterTotalCost.doubleValue(),
+                skipTradeLog ? "（仅校准持仓，未计入自动交易流水）" : "");
         Long logId = portfolioRepository.insertSyncLog(new PortfolioRepository.SyncLogRow(
                 null, userId, source, syncMode, afterAll.size(), afterTotalCost,
                 hasBrokerMv ? totalBrokerMv.setScale(2, RoundingMode.HALF_UP) : null, summary, now));
@@ -600,8 +644,12 @@ public class PortfolioService {
 
         for (PortfolioRepository.HoldingRow h : holdings) {
             List<PricePositionCalculator.Bar> existing = localSeries.getOrDefault(h.rawCode(), List.of());
-            boolean needPrice = existing.size() < 60;
+            LocalDate lastDate = existing.isEmpty() ? null : existing.get(existing.size() - 1).date();
+            boolean needPrice = existing.size() < 60
+                    || lastDate == null
+                    || lastDate.isBefore(today.minusDays(14));
             boolean needStockVal = false;
+            boolean needEtfPeWarmup = false;
             if (InstrumentCode.STOCK.equals(h.assetType())) {
                 try {
                     long vc = warehouseRepository.countValuations(h.instrumentCode(), VALUATION_SOURCE_EASTMONEY);
@@ -609,9 +657,15 @@ public class PortfolioService {
                 } catch (Exception ignored) {
                     // ignore
                 }
+            } else if (InstrumentCode.ETF.equals(h.assetType()) && klinePeValuationResolver != null) {
+                MarketQuotesEtfCatalog.Entry cat = MarketQuotesEtfCatalog.byCode(h.rawCode());
+                if (cat != null && (MarketQuotesEtfCatalog.PE_CSINDEX.equals(cat.peSource())
+                        || MarketQuotesEtfCatalog.PE_DANJUAN.equals(cat.peSource()))) {
+                    needEtfPeWarmup = klinePeValuationResolver.resolveEtfFastLocal(h.rawCode(), today).isEmpty();
+                }
             }
 
-            if (!needPrice && !needStockVal) {
+            if (!needPrice && !needStockVal && !needEtfPeWarmup) {
                 alreadyReady++;
                 continue;
             }
@@ -634,23 +688,32 @@ public class PortfolioService {
                     ? InstrumentCode.guessMarket(h.rawCode()) : h.market();
             try {
                 if (InstrumentCode.ETF.equals(h.assetType())) {
-                    if (etfLiveKlineService == null) {
-                        skippedOrFailed++;
-                        details.add(h.name() + "（" + h.rawCode() + "）：日线补齐服务未启用");
-                        continue;
+                    boolean didAny = false;
+                    if (needPrice) {
+                        if (etfLiveKlineService == null) {
+                            details.add(h.name() + "（" + h.rawCode() + "）：日线补齐服务未启用");
+                        } else {
+                            List<WarehouseRows.PriceBar> fetched = etfLiveKlineService.fetchAndStore(
+                                    InstrumentCode.etf(h.rawCode(), market), h.name(), false);
+                            if (fetched.size() >= 20) {
+                                didAny = true;
+                                details.add(h.name() + "（" + h.rawCode() + "）：已补齐 " + fetched.size() + " 根腾讯前复权日线");
+                            } else if (!fetched.isEmpty()) {
+                                didAny = true;
+                                details.add(h.name() + "（" + h.rawCode() + "）：仅获取到 " + fetched.size() + " 根日线（可能上市时间较短，暂不足计算 1 年分位）");
+                            } else {
+                                details.add(h.name() + "（" + h.rawCode() + "）：暂未取到可用日线（可能处于限流冷却或新上市）");
+                            }
+                        }
                     }
-                    List<WarehouseRows.PriceBar> fetched = etfLiveKlineService.fetchAndStore(
-                            InstrumentCode.etf(h.rawCode(), market), h.name(), false);
-                    if (fetched.size() >= 20) {
-                        backfilled++;
-                        details.add(h.name() + "（" + h.rawCode() + "）：已补齐 " + fetched.size() + " 根腾讯前复权日线");
-                    } else if (!fetched.isEmpty()) {
-                        backfilled++;
-                        details.add(h.name() + "（" + h.rawCode() + "）：仅获取到 " + fetched.size() + " 根日线（可能上市时间较短，暂不足计算 1 年分位）");
-                    } else {
-                        skippedOrFailed++;
-                        details.add(h.name() + "（" + h.rawCode() + "）：暂未取到可用日线（可能处于限流冷却或新上市）");
+                    if (needEtfPeWarmup && klinePeValuationResolver != null) {
+                        if (klinePeValuationResolver.warmUpEtfPe(h.rawCode())) {
+                            didAny = true;
+                            details.add(h.name() + "（" + h.rawCode() + "）：已同步跟踪指数 PE 历史分位");
+                        }
                     }
+                    if (didAny) backfilled++;
+                    else skippedOrFailed++;
                 } else {
                     if (onDemandSyncService == null) {
                         skippedOrFailed++;
@@ -745,41 +808,186 @@ public class PortfolioService {
         Map<String, List<PricePositionCalculator.Bar>> out = new LinkedHashMap<>();
         if (holdings == null || holdings.isEmpty()) return out;
 
-        List<String> keys = holdings.stream().map(PortfolioRepository.HoldingRow::instrumentCode).toList();
-        Map<String, List<WarehouseRows.PriceBar>> warehouseByKey = new HashMap<>();
-        try {
-            for (WarehouseRows.PriceBar bar : warehouseRepository.pricesFromBatch(keys, "QFQ", from)) {
-                warehouseByKey.computeIfAbsent(bar.instrumentCode(), k -> new ArrayList<>()).add(bar);
-            }
-        } catch (Exception ignored) {
-            // fallback per-symbol
-        }
-
+        Map<String, List<WarehouseRows.PriceBar>> bestBarsByCode = loadFreshestLocalBarsBatch(holdings, from);
         for (PortfolioRepository.HoldingRow h : holdings) {
-            List<WarehouseRows.PriceBar> bars = warehouseByKey.getOrDefault(h.instrumentCode(), List.of());
-            if (bars.size() >= 20) {
+            List<WarehouseRows.PriceBar> bars = bestBarsByCode.getOrDefault(h.rawCode(), List.of());
+            if (!bars.isEmpty()) {
                 List<PricePositionCalculator.Bar> mapped = bars.stream()
                         .filter(b -> b.tradeDate() != null && b.closePrice() != null && b.closePrice().signum() > 0)
                         .map(b -> new PricePositionCalculator.Bar(b.tradeDate(), b.closePrice()))
                         .toList();
-                out.put(h.rawCode(), mapped);
-            } else if (InstrumentCode.ETF.equals(h.assetType())) {
-                try {
-                    List<EtfPriceHistory> hist = etfPriceHistoryService.latest(
-                            h.rawCode(), 420, EtfPriceHistoryService.QFQ);
-                    List<EtfPriceSeriesSelector.Point> pts = hist == null ? List.of() : hist.stream()
-                            .filter(p -> p.getTradeDate() != null && p.getClose() != null)
-                            .map(p -> new EtfPriceSeriesSelector.Point(
-                                    p.getTradeDate(), p.getClose(), p.getSource(), p.getAdjustmentType()))
-                            .toList();
-                    List<PricePositionCalculator.Bar> selected = EtfPriceSeriesSelector.select(pts, 320);
-                    if (!selected.isEmpty()) {
-                        out.put(h.rawCode(), selected);
-                    }
-                } catch (Exception ignored) {
-                    // optional
+                if (!mapped.isEmpty()) {
+                    out.put(h.rawCode(), mapped);
                 }
             }
+        }
+        return out;
+    }
+
+    /**
+     * 批量对比本地三路前复权日线（{@code md_price_daily}、{@code etf_price_history}、{@code market_quotes_kline_daily}），
+     * 按 {@link EtfPriceSeriesSelector#preferCandidate} 严格单源选出最新且最完整的一条序列（绝不混源、零外呼）。
+     */
+    private Map<String, List<WarehouseRows.PriceBar>> loadFreshestLocalBarsBatch(
+            List<PortfolioRepository.HoldingRow> holdings, LocalDate from) {
+        Map<String, List<WarehouseRows.PriceBar>> out = new LinkedHashMap<>();
+        if (holdings == null || holdings.isEmpty()) return out;
+
+        List<String> allKeys = new ArrayList<>(holdings.size());
+        List<String> etfRawCodes = new ArrayList<>();
+        List<String> tencentSymbols = new ArrayList<>(holdings.size());
+        for (PortfolioRepository.HoldingRow h : holdings) {
+            allKeys.add(h.instrumentCode());
+            if (InstrumentCode.ETF.equals(h.assetType())) {
+                etfRawCodes.add(h.rawCode());
+            }
+            String sym = toTencentSymbol(h.rawCode(), h.market());
+            if (sym != null) tencentSymbols.add(sym);
+        }
+
+        // 1. 批量读 md_price_daily
+        Map<String, List<WarehouseRows.PriceBar>> warehouseByKey = new HashMap<>();
+        try {
+            for (WarehouseRows.PriceBar bar : warehouseRepository.pricesFromBatch(allKeys, "QFQ", from)) {
+                warehouseByKey.computeIfAbsent(bar.instrumentCode(), k -> new ArrayList<>()).add(bar);
+            }
+        } catch (Exception e) {
+            log.debug("批量读取 md_price_daily 降级: {}", e.getMessage());
+        }
+
+        // 2. 批量读 etf_price_history（仅 ETF）
+        Map<String, List<EtfPriceHistory>> etfHistByCode = new HashMap<>();
+        if (!etfRawCodes.isEmpty() && etfPriceHistoryService != null) {
+            try {
+                List<EtfPriceHistory> batchHist = etfPriceHistoryService.latestBatch(
+                        etfRawCodes, from, EtfPriceHistoryService.QFQ);
+                if (batchHist != null) {
+                    for (EtfPriceHistory row : batchHist) {
+                        if (row != null && row.getFundCode() != null) {
+                            etfHistByCode.computeIfAbsent(row.getFundCode(), k -> new ArrayList<>()).add(row);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("批量读取 etf_price_history 降级: {}", e.getMessage());
+            }
+        }
+
+        // 3. 批量读 market_quotes_kline_daily（全行业 134 旗舰 ETF + 全部持仓收盘自动持久化）
+        Map<String, List<GlobalBenchmarkKlineRepository.DailyBarRow>> persistedBySym = Map.of();
+        if (marketQuotesKlineRepository != null && !tencentSymbols.isEmpty()) {
+            try {
+                persistedBySym = marketQuotesKlineRepository.findFromBatchAsc(tencentSymbols, from);
+            } catch (Exception e) {
+                log.debug("批量读取 market_quotes_kline_daily 降级: {}", e.getMessage());
+            }
+        }
+
+        for (PortfolioRepository.HoldingRow h : holdings) {
+            List<WarehouseRows.PriceBar> whSeries = selectSameSourcePriceBars(
+                    warehouseByKey.getOrDefault(h.instrumentCode(), List.of()));
+            List<WarehouseRows.PriceBar> etfSeries = InstrumentCode.ETF.equals(h.assetType())
+                    ? toSelectedEtfPriceBars(h.instrumentCode(), etfHistByCode.getOrDefault(h.rawCode(), List.of()))
+                    : List.of();
+            String sym = toTencentSymbol(h.rawCode(), h.market());
+            List<WarehouseRows.PriceBar> klineSeries = sym == null
+                    ? List.of()
+                    : toMarketQuotePriceBars(h.instrumentCode(), persistedBySym.getOrDefault(sym, List.of()));
+
+            List<WarehouseRows.PriceBar> chosen = pickBestSingleSourceBars(whSeries, etfSeries, klineSeries);
+            if (!chosen.isEmpty()) {
+                out.put(h.rawCode(), chosen);
+            }
+        }
+        return out;
+    }
+
+    static List<WarehouseRows.PriceBar> pickBestSingleSourceBars(
+            List<WarehouseRows.PriceBar> warehouseBars,
+            List<WarehouseRows.PriceBar> etfHistBars,
+            List<WarehouseRows.PriceBar> marketQuotesBars) {
+        List<WarehouseRows.PriceBar> best = warehouseBars == null ? List.of() : warehouseBars;
+        if (preferBarsOver(etfHistBars, best)) {
+            best = etfHistBars;
+        }
+        if (preferBarsOver(marketQuotesBars, best)) {
+            best = marketQuotesBars;
+        }
+        return best;
+    }
+
+    private static boolean preferBarsOver(
+            List<WarehouseRows.PriceBar> candidate, List<WarehouseRows.PriceBar> current) {
+        if (candidate == null || candidate.isEmpty()) return false;
+        LocalDate candLast = candidate.get(candidate.size() - 1).tradeDate();
+        LocalDate currLast = (current == null || current.isEmpty())
+                ? null : current.get(current.size() - 1).tradeDate();
+        int currSize = current == null ? 0 : current.size();
+        return EtfPriceSeriesSelector.preferCandidate(candLast, candidate.size(), currLast, currSize);
+    }
+
+    private static List<WarehouseRows.PriceBar> selectSameSourcePriceBars(List<WarehouseRows.PriceBar> rows) {
+        if (rows == null || rows.isEmpty()) return List.of();
+        List<WarehouseRows.PriceBar> valid = rows.stream()
+                .filter(b -> b != null && b.tradeDate() != null && b.closePrice() != null && b.closePrice().signum() > 0)
+                .toList();
+        if (valid.isEmpty()) return List.of();
+        if (valid.stream().map(WarehouseRows.PriceBar::source).distinct().count() <= 1) {
+            return valid;
+        }
+        List<EtfPriceSeriesSelector.Point> pts = valid.stream()
+                .map(b -> new EtfPriceSeriesSelector.Point(b.tradeDate(), b.closePrice(), b.source(), b.adjType()))
+                .toList();
+        List<EtfPriceSeriesSelector.Point> chosen = EtfPriceSeriesSelector.selectPoints(pts, 1000);
+        if (chosen.isEmpty()) return List.of();
+        String source = chosen.get(0).source();
+        return valid.stream()
+                .filter(b -> b.source() != null && source.equals(b.source().trim()))
+                .toList();
+    }
+
+    private static List<WarehouseRows.PriceBar> toSelectedEtfPriceBars(
+            String instrumentCode, List<EtfPriceHistory> hist) {
+        if (hist == null || hist.isEmpty()) return List.of();
+        List<EtfPriceSeriesSelector.Point> pts = hist.stream()
+                .filter(p -> p != null && p.getTradeDate() != null && p.getClose() != null && p.getClose().signum() > 0)
+                .map(p -> new EtfPriceSeriesSelector.Point(
+                        p.getTradeDate(), p.getClose(), p.getSource(), p.getAdjustmentType()))
+                .toList();
+        List<EtfPriceSeriesSelector.Point> chosen = EtfPriceSeriesSelector.selectPoints(pts, 1000);
+        if (chosen.isEmpty()) return List.of();
+        String source = chosen.get(0).source();
+        Map<LocalDate, EtfPriceHistory> byDate = new HashMap<>();
+        for (EtfPriceHistory row : hist) {
+            if (row != null && row.getTradeDate() != null && row.getSource() != null
+                    && source.equals(row.getSource().trim())) {
+                byDate.put(row.getTradeDate(), row);
+            }
+        }
+        List<WarehouseRows.PriceBar> out = new ArrayList<>(chosen.size());
+        for (EtfPriceSeriesSelector.Point pt : chosen) {
+            EtfPriceHistory row = byDate.get(pt.date());
+            if (row == null) continue;
+            out.add(new WarehouseRows.PriceBar(
+                    instrumentCode, row.getTradeDate(), EtfPriceHistoryService.QFQ,
+                    row.getOpen(), row.getHigh(), row.getLow(), row.getClose(),
+                    null, null, null, null, row.getSource(), row.getFetchedAt()));
+        }
+        return out;
+    }
+
+    private static List<WarehouseRows.PriceBar> toMarketQuotePriceBars(
+            String instrumentCode, List<GlobalBenchmarkKlineRepository.DailyBarRow> rows) {
+        if (rows == null || rows.isEmpty()) return List.of();
+        List<WarehouseRows.PriceBar> out = new ArrayList<>(rows.size());
+        for (GlobalBenchmarkKlineRepository.DailyBarRow r : rows) {
+            if (r == null || r.tradeDate() == null || r.closePrice() == null || r.closePrice().signum() <= 0) {
+                continue;
+            }
+            out.add(new WarehouseRows.PriceBar(
+                    instrumentCode, r.tradeDate(), EtfPriceHistoryService.QFQ,
+                    r.openPrice(), r.highPrice(), r.lowPrice(), r.closePrice(),
+                    r.volume(), null, r.pctChange(), null, r.source(), r.fetchedAt()));
         }
         return out;
     }
@@ -933,6 +1141,12 @@ public class PortfolioService {
                 stockKeys.add(h.instrumentCode());
             } else if (InstrumentCode.ETF.equals(h.assetType())) {
                 IndexFundPool.Fund fund = indexFundPool.byEtfCode(h.rawCode());
+                if (fund == null) {
+                    MarketQuotesEtfCatalog.Entry cat = MarketQuotesEtfCatalog.byCode(h.rawCode());
+                    if (cat != null && MarketQuotesEtfCatalog.PE_POOL.equals(cat.peSource()) && cat.peIndexCode() != null) {
+                        fund = indexFundPool.byIndexCode(cat.peIndexCode());
+                    }
+                }
                 if (fund != null && fund.indexCode() != null && fund.percentileMethod() != null) {
                     etfToIndexCode.put(h.rawCode(), fund.indexCode());
                     indexValKeys.add(new MarketValuationHistoryService.Key(fund.indexCode(), fund.percentileMethod()));
@@ -940,17 +1154,9 @@ public class PortfolioService {
             }
         }
 
-        // 1. 批量读本地日线（前复权 1.5 年窗口，零外呼）
-        Map<String, List<WarehouseRows.PriceBar>> barsByKey = new HashMap<>();
-        try {
-            List<WarehouseRows.PriceBar> batchBars = warehouseRepository.pricesFromBatch(
-                    allKeys, "QFQ", today.minusDays(420));
-            for (WarehouseRows.PriceBar bar : batchBars) {
-                barsByKey.computeIfAbsent(bar.instrumentCode(), k -> new ArrayList<>()).add(bar);
-            }
-        } catch (Exception e) {
-            log.debug("批量读取本地持仓日线降级: {}", e.getMessage());
-        }
+        // 1. 批量读本地三路前复权日线并按新鲜度优先严格单源挑选（md_price_daily / etf_price_history / market_quotes_kline_daily，零外呼）
+        Map<String, List<WarehouseRows.PriceBar>> barsByRawCode = loadFreshestLocalBarsBatch(
+                holdings, today.minusDays(420));
 
         // 2. 批量读个股本地估值历史（东财估值分析 5 年窗口，零外呼）
         Map<String, List<WarehouseRows.ValuationPoint>> valByStock = new HashMap<>();
@@ -1008,9 +1214,8 @@ public class PortfolioService {
         Map<String, PortfolioRules.HoldingLocalContext> out = new LinkedHashMap<>();
         for (PortfolioRepository.HoldingRow h : holdings) {
             MarketDataClient.EtfQuote q = quotes.get(h.rawCode());
-            List<WarehouseRows.PriceBar> bars = barsByKey.getOrDefault(h.instrumentCode(), List.of());
+            List<WarehouseRows.PriceBar> bars = barsByRawCode.getOrDefault(h.rawCode(), List.of());
 
-            // 若 md_price_daily 尚无 ETF 日线，尝试读旧表 etf_price_history（同样零外呼）
             BigDecimal pricePct = null;
             BigDecimal ma20 = null;
             BigDecimal ma60 = null;
@@ -1028,27 +1233,8 @@ public class PortfolioService {
                     if (pp != null && pp.isAvailable()) {
                         pricePct = pp.getPricePercentile();
                     }
-                }
-            } else if (InstrumentCode.ETF.equals(h.assetType())) {
-                try {
-                    List<EtfPriceHistory> hist = etfPriceHistoryService.latest(
-                            h.rawCode(), 420, EtfPriceHistoryService.QFQ);
-                    List<EtfPriceSeriesSelector.Point> pts = hist == null ? List.of() : hist.stream()
-                            .filter(p -> p.getTradeDate() != null && p.getClose() != null)
-                            .map(p -> new EtfPriceSeriesSelector.Point(
-                                    p.getTradeDate(), p.getClose(), p.getSource(), p.getAdjustmentType()))
-                            .toList();
-                    List<PricePositionCalculator.Bar> kBars = EtfPriceSeriesSelector.select(pts, 300);
-                    if (kBars.size() >= 20) {
-                        PricePosition pp = PricePositionCalculator.compute(kBars);
-                        if (pp != null && pp.isAvailable()) pricePct = pp.getPricePercentile();
-                        if (kBars.size() >= 60) {
-                            ma20 = avgClose(kBars, 20);
-                            ma60 = avgClose(kBars, 60);
-                        }
-                    }
-                } catch (Exception ignored) {
-                    // optional fallback
+                    if (ma20 == null && kBars.size() >= 20) ma20 = avgClose(kBars, 20);
+                    if (ma60 == null && kBars.size() >= 60) ma60 = avgClose(kBars, 60);
                 }
             }
 
@@ -1075,6 +1261,18 @@ public class PortfolioService {
                     if (mv != null) {
                         peTtm = mv.getPeTtm();
                         pePct = mv.getPePercentile();
+                    }
+                }
+                if (pePct == null && klinePeValuationResolver != null) {
+                    try {
+                        Optional<KlinePeValuationResolver.LocalEtfPe> fastPe =
+                                klinePeValuationResolver.resolveEtfFastLocal(h.rawCode(), today);
+                        if (fastPe.isPresent()) {
+                            peTtm = fastPe.get().peTtm();
+                            pePct = fastPe.get().pePercentile();
+                        }
+                    } catch (Exception ignored) {
+                        // optional local/cache PE enrichment
                     }
                 }
             }

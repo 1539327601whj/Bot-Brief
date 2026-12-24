@@ -238,6 +238,21 @@ export interface GlobalDailyBar {
   ma5: number | null
   ma20: number | null
   ma60: number | null
+  netFlowYuan?: number | null
+  flowAuxValue?: number | null
+}
+
+export interface CapitalFlowMeta {
+  supported: boolean
+  hasData: boolean
+  kind: 'ETF_SHARE_FLOW' | 'STOCK_MAIN_FLOW' | 'INDEX_MARGIN_FLOW' | 'NONE' | string
+  label: string
+  sourceLabel: string | null
+  unitLabel: string | null
+  validBars: number
+  earliestDate: string | null
+  latestDate: string | null
+  note: string | null
 }
 
 export interface GlobalRelatedEtfLink {
@@ -319,6 +334,7 @@ export interface GlobalBenchmarkKlineView {
   syncedOnDemand: boolean
   diagnosis: GlobalPositionTrendDiagnosis
   peValuation?: PeValuationSummary | null
+  capitalFlow?: CapitalFlowMeta | null
   relatedEtfs: GlobalRelatedEtfLink[]
   bars: GlobalDailyBar[]
   disclaimer: string

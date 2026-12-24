@@ -27,7 +27,7 @@ public final class PortfolioDeepDiagnosis {
 
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
     private static final int MIN_OVERLAP_RETURNS = 20;
-    private static final int MAX_MATRIX_HOLDINGS = 12;
+    private static final int MAX_MATRIX_HOLDINGS = 25;
 
     /** 成长/高弹性进攻型类别。 */
     private static final Set<String> GROWTH_GROUPS = Set.of(
@@ -304,6 +304,10 @@ public final class PortfolioDeepDiagnosis {
                 .append(style.defensePct()).append("%**，整体属于 **").append(style.styleLabel()).append("**。\n\n");
 
         md.append("### 二、隐性集中度与 60 日相关性体检\n");
+        if (overview.holdings().size() > MAX_MATRIX_HOLDINGS) {
+            md.append("- 注：当前持仓超过 ").append(MAX_MATRIX_HOLDINGS)
+                    .append(" 只，相关性矩阵按市值前 ").append(MAX_MATRIX_HOLDINGS).append(" 只计算。\n");
+        }
         if (highPairs == null || highPairs.isEmpty()) {
             md.append("- 当前已具备足够历史日线的标的之间，未检出相关系数 ≥ 0.55 的显著同涨同跌重叠对。\n");
         } else {

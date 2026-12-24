@@ -7,6 +7,7 @@ import { useTheme } from '../../context/ThemeContext'
 import {
   backfillPortfolioHistory,
   confirmPortfolioImport,
+  createPortfolioAlert,
   deletePortfolioHolding,
   fetchPortfolioOverview,
   fetchUserPushChannels,
@@ -318,6 +319,31 @@ export default function PortfolioPage() {
   const [setTargets, setSetTargets] = useState<Record<string, string>>({})
   const [savingSettings, setSavingSettings] = useState(false)
   const [calcHolding, setCalcHolding] = useState<HoldingView | null>(null)
+  const [quickAlertHolding, setQuickAlertHolding] = useState<HoldingView | null>(null)
+  const [quickAlertPrice, setQuickAlertPrice] = useState('')
+  const [savingQuickAlert, setSavingQuickAlert] = useState(false)
+  const [analyticsRefreshBump, setAnalyticsRefreshBump] = useState(0)
+
+  const openQuickAlertModal = useCallback((h: HoldingView) => {
+    const costMinus12 = h.avgCost * 0.88
+    const liveMinus8 = h.livePrice && h.livePrice > 0 ? h.livePrice * 0.92 : costMinus12
+    const suggested = h.livePrice && h.livePrice > 0 && h.livePrice < costMinus12 ? liveMinus8 : costMinus12
+    setQuickAlertPrice(suggested > 0 ? suggested.toFixed(3) : '')
+    setQuickAlertHolding(h)
+  }, [])
+
+  const submitQuickAlert = useCallback(
+    async (req: { rawCode: string; name: string; conditionType: string; thresholdValue: number; note: string }) => {
+      await createPortfolioAlert(req)
+      setAnalyticsRefreshBump((n) => n + 1)
+      setMessage(
+        req.conditionType === 'RECLAIM_MA20'
+          ? `已为 ${req.name} 建立「重新站上 MA20 企稳」条件预警闹钟`
+          : `已为 ${req.name} 建立「现价跌破 ¥${req.thresholdValue.toFixed(3)}」条件预警闹钟`,
+      )
+    },
+    [],
+  )
 
   const loadOverview = useCallback(async (isRefresh = false, silent = false) => {
     if (!silent) {
@@ -1101,6 +1127,14 @@ export default function PortfolioPage() {
                             >
                               补仓测算
                             </button>
+                            <button
+                              type="button"
+                              className="pf-btn pf-btn-sm"
+                              onClick={() => openQuickAlertModal(h)}
+                              title="一键设置左侧跌到位提醒或右侧站回 MA20 企稳提醒"
+                            >
+                              设提醒
+                            </button>
                             <button type="button" className="pf-btn pf-btn-sm" onClick={() => openAddModal(h)}>
                               编辑
                             </button>
@@ -1127,7 +1161,7 @@ export default function PortfolioPage() {
       <PortfolioAnalyticsSection
         holdings={overview.holdings}
         readOnly={overview.readOnly}
-        refreshTick={overview.totalCount + Math.round(overview.totalMarketValue)}
+        refreshTick={overview.totalCount + Math.round(overview.totalMarketValue) + analyticsRefreshBump}
         onNotify={(msg) => setMessage(msg)}
         onError={(err) => setError(err)}
       />
@@ -1416,6 +1450,7 @@ export default function PortfolioPage() {
         open={importOpen}
         assetGroups={overview.assetGroups}
         ocrCapability={overview.ocrCapability}
+        existingHoldings={overview.holdings}
         onClose={() => setImportOpen(false)}
         onImported={async summary => {
           setMessage(summary)
@@ -1725,8 +1760,109 @@ export default function PortfolioPage() {
         totalAssets={overview.totalAssets}
         cashBalance={overview.cashBalance}
         maxSingleWeightPct={overview.account.maxSingleWeightPct}
+        onCreateQuickAlert={overview.readOnly ? undefined : submitQuickAlert}
         onClose={() => setCalcHolding(null)}
       />
+
+      {/* 快捷双模式条件预警弹窗（左侧跌到位 + 右侧站回 MA20 企稳） */}
+      {quickAlertHolding && !overview.readOnly && (
+        <div className="pf-modal-backdrop" onClick={() => setQuickAlertHolding(null)}>
+          <div
+            className="pf-modal pf-modal-sm"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="快捷设置条件预警闹钟"
+          >
+            <div className="pf-modal-head">
+              <div>
+                <h3 className="pf-modal-title">
+                  快捷条件预警 · {quickAlertHolding.name}（{quickAlertHolding.rawCode}）
+                </h3>
+                <p className="pf-kpi-sub" style={{ marginTop: 4 }}>
+                  成本 ¥{quickAlertHolding.avgCost.toFixed(3)}
+                  {quickAlertHolding.livePrice != null && <> · 现价 ¥{quickAlertHolding.livePrice.toFixed(3)}</>}
+                  {quickAlertHolding.diagnosis && <> · {quickAlertHolding.diagnosis.trendLabel}</>}
+                </p>
+              </div>
+              <button type="button" className="pf-btn pf-btn-sm" onClick={() => setQuickAlertHolding(null)}>
+                关闭
+              </button>
+            </div>
+
+            <div className="pf-form-grid" style={{ marginTop: 12 }}>
+              <label className="pf-field" style={{ gridColumn: '1 / -1' }}>
+                <span>左侧到价提醒价（元，默认成本 -12% 或现价 -8%）</span>
+                <input
+                  type="number"
+                  step="0.001"
+                  value={quickAlertPrice}
+                  onChange={(e) => setQuickAlertPrice(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 14 }}>
+              <button
+                type="button"
+                className="pf-btn pf-btn-primary"
+                disabled={savingQuickAlert || !Number.isFinite(Number(quickAlertPrice)) || Number(quickAlertPrice) <= 0}
+                onClick={async () => {
+                  const p = Number(quickAlertPrice)
+                  if (!Number.isFinite(p) || p <= 0) return
+                  setSavingQuickAlert(true)
+                  setError('')
+                  try {
+                    await submitQuickAlert({
+                      rawCode: quickAlertHolding.rawCode,
+                      name: quickAlertHolding.name,
+                      conditionType: 'PRICE_BELOW',
+                      thresholdValue: Number(p.toFixed(4)),
+                      note: `左侧跌到位观察提醒（原成本 ¥${quickAlertHolding.avgCost.toFixed(3)}）`,
+                    })
+                    setQuickAlertHolding(null)
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : '创建预警失败')
+                  } finally {
+                    setSavingQuickAlert(false)
+                  }
+                }}
+              >
+                {savingQuickAlert ? '保存中…' : `设跌破 ¥${quickAlertPrice || '--'} 提醒`}
+              </button>
+              <button
+                type="button"
+                className="pf-btn pf-btn-accent"
+                disabled={savingQuickAlert}
+                onClick={async () => {
+                  setSavingQuickAlert(true)
+                  setError('')
+                  try {
+                    await submitQuickAlert({
+                      rawCode: quickAlertHolding.rawCode,
+                      name: quickAlertHolding.name,
+                      conditionType: 'RECLAIM_MA20',
+                      thresholdValue: 0,
+                      note: '右侧企稳观察：重新站回 20 日均线提醒',
+                    })
+                    setQuickAlertHolding(null)
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : '创建预警失败')
+                  } finally {
+                    setSavingQuickAlert(false)
+                  }
+                }}
+              >
+                {savingQuickAlert ? '保存中…' : '设站回 MA20 企稳提醒'}
+              </button>
+            </div>
+
+            <p className="pf-kpi-sub" style={{ marginTop: 10 }}>
+              提示：盘中每 5 分钟自动巡检，命中后自动推送至您已启用的企业微信/飞书/钉钉/邮箱，并在下方「条件预警闹钟」统一管理。
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* 持仓专业 K 线看盘弹窗：左侧自动展示全部实盘持仓，支持点击/↑↓ 联切与成本参考线（ADR-040） */}
       <MarketKlineTerminal

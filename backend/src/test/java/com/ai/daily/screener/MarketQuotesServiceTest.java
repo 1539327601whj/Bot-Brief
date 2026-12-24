@@ -1,5 +1,8 @@
 package com.ai.daily.screener;
 
+import com.ai.daily.marketflow.MarketFlowDTO;
+import com.ai.daily.marketflow.MarketFlowRepository;
+import com.ai.daily.marketflow.MarketFlowService;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
 import com.ai.daily.screener.MarketQuotesDTO.QuoteSearchHit;
 import com.ai.daily.service.EtfPriceHistoryService;
@@ -208,5 +211,285 @@ class MarketQuotesServiceTest {
         when(repo.searchInstruments(anyString(), anyInt())).thenReturn(List.of());
         when(searchClient.search(anyString(), anyInt())).thenReturn(List.of());
         assertThat(service.search("光伏", 10)).extracting(QuoteSearchHit::code).contains("515790");
+    }
+
+    @Test
+    void prefersFresherTencentOrPrefetchedSeriesOverStaleWarehouseHistoryAndNeverBridgesLongLiveGap() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 23, 15, 30);
+        // 1) 构造 2,600 根停更在 2026-10-21 的陈旧 eastmoney-kline 本地序列
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> staleLocal = new ArrayList<>();
+        LocalDate d = LocalDate.of(2026, 10, 21).minusDays(2599);
+        for (int i = 0; i < 2600; i++) {
+            staleLocal.add(new GlobalBenchmarkKlineRepository.DailyBarRow(
+                    "159915", d.plusDays(i), new BigDecimal("2.750"), new BigDecimal("2.780"),
+                    new BigDecimal("2.740"), new BigDecimal("2.756"), BigDecimal.valueOf(10_000_000L),
+                    BigDecimal.ZERO, "eastmoney-kline", now.minusDays(60)));
+        }
+
+        // 2) 构造 801 根更新至 2026-12-23 的新鲜腾讯日线（虽然根数 < 2600，但新鲜度领先 2 个月，必须胜出）
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> freshTencent = new ArrayList<>();
+        LocalDate td = LocalDate.of(2026, 12, 23).minusDays(800);
+        for (int i = 0; i < 801; i++) {
+            freshTencent.add(new GlobalBenchmarkKlineRepository.DailyBarRow(
+                    "159915", td.plusDays(i), new BigDecimal("2.300"), new BigDecimal("2.310"),
+                    new BigDecimal("2.240"), new BigDecimal("2.243"), BigDecimal.valueOf(37_000_000L),
+                    new BigDecimal("-2.48"), "tencent-qfq-kline", now));
+        }
+
+        // 3) 构造 1,500 根更新至 2026-12-22 的本地 etf_price_history 预取序列（无成交量）
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> freshPrefetched = new ArrayList<>();
+        LocalDate pd = LocalDate.of(2026, 12, 22).minusDays(1499);
+        for (int i = 0; i < 1500; i++) {
+            freshPrefetched.add(new GlobalBenchmarkKlineRepository.DailyBarRow(
+                    "159915", pd.plusDays(i), new BigDecimal("2.370"), new BigDecimal("2.390"),
+                    new BigDecimal("2.300"), new BigDecimal("2.300"), null,
+                    new BigDecimal("-2.10"), "腾讯前复权日线", now));
+        }
+
+        // 场景 A：腾讯现取即使只有 801 根，也必须击败 2,600 根停更两个月的东财旧数据
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> chosenA =
+                MarketQuotesService.selectBestSeries(staleLocal, freshTencent, freshPrefetched, true);
+        assertThat(chosenA.get(chosenA.size() - 1).source()).isEqualTo("tencent-qfq-kline");
+        assertThat(chosenA.get(chosenA.size() - 1).tradeDate()).isEqualTo(LocalDate.of(2026, 12, 23));
+
+        // 场景 B：腾讯冷却失败为空时，ETF 预取库（12-22）必须击败停更两个月的本地数仓（10-21）
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> chosenB =
+                MarketQuotesService.selectBestSeries(staleLocal, List.of(), freshPrefetched, true);
+        assertThat(chosenB.get(chosenB.size() - 1).source()).isEqualTo("腾讯前复权日线");
+        assertThat(chosenB.get(chosenB.size() - 1).tradeDate()).isEqualTo(LocalDate.of(2026, 12, 22));
+
+        // 场景 C：本地序列尾部混入 2 个月断档（10-21 直跳 12-22）时，必须优先选连续无断档序列
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> gappedLocal = new ArrayList<>(staleLocal);
+        gappedLocal.add(new GlobalBenchmarkKlineRepository.DailyBarRow(
+                "159915", LocalDate.of(2026, 12, 22), new BigDecimal("2.370"), new BigDecimal("2.390"),
+                new BigDecimal("2.300"), new BigDecimal("2.300"), BigDecimal.valueOf(40_000_000L),
+                new BigDecimal("-2.10"), "eastmoney-kline", now));
+        assertThat(MarketQuotesService.hasRecentDateGap(gappedLocal, 15, 250)).isTrue();
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> chosenC =
+                MarketQuotesService.selectBestSeries(gappedLocal, List.of(), freshPrefetched, true);
+        assertThat(chosenC.get(chosenC.size() - 1).source()).isEqualTo("腾讯前复权日线");
+
+        // 场景 D：即便极端情况下只剩停更到 10-21 的历史日 K，绝不允许把 12-23 实时价强拼在 10-21 右侧伪造 -18.61% 单日长阴线
+        MarketPulseDTO.GlobalBenchmarkCard liveToday = new MarketPulseDTO.GlobalBenchmarkCard(
+                "159915", "创业板ETF易方达", "ETF", new BigDecimal("2.243"), new BigDecimal("-2.48"),
+                "2026-12-23 16:14:15");
+        GlobalBenchmarkKlineView gappedView = GlobalBenchmarkKlineRules.buildInstrumentView(
+                "159915", "创业板ETF易方达", "ETF", "all", 3,
+                staleLocal, liveToday, false, false, null, List.of(), null);
+        assertThat(gappedView.bars()).hasSize(2600);
+        assertThat(gappedView.latestDate()).isEqualTo("2026-10-21");
+        assertThat(gappedView.bars().get(gappedView.bars().size() - 1).tradeDate()).isEqualTo("2026-10-21");
+        assertThat(gappedView.latestPrice()).isEqualByComparingTo("2.243");
+        assertThat(gappedView.diagnosis().summary()).contains("存在较长断档");
+
+        // 场景 E：正常相邻交易日（12-22 -> 12-23，间隔 1 天 ≤ 14 天）仍正常拼装当日实时预览柱
+        GlobalBenchmarkKlineView adjacentView = GlobalBenchmarkKlineRules.buildInstrumentView(
+                "159915", "创业板ETF易方达", "ETF", "all", 3,
+                freshPrefetched, liveToday, false, false, null, List.of(), null);
+        assertThat(adjacentView.bars()).hasSize(1501);
+        assertThat(adjacentView.latestDate()).isEqualTo("2026-12-23");
+        assertThat(adjacentView.bars().get(adjacentView.bars().size() - 1).close()).isEqualByComparingTo("2.243");
+    }
+
+    @Test
+    void persistsHistorySeparatesIntradayLiveOverlayAndDetectsQfqDrift() {
+        // 1) 盘中/盘后边界与已收盘日 K 过滤
+        LocalDateTime intraday = LocalDateTime.of(2026, 12, 23, 10, 30);
+        LocalDateTime postClose = LocalDateTime.of(2026, 12, 23, 15, 15);
+        LocalDateTime weekend = LocalDateTime.of(2026, 12, 26, 10, 0);
+        assertThat(MarketQuotesService.isIntradaySession(intraday)).isTrue();
+        assertThat(MarketQuotesService.isIntradaySession(postClose)).isFalse();
+        assertThat(MarketQuotesService.isIntradaySession(weekend)).isFalse();
+        assertThat(MarketQuotesService.expectedPersistedDate(intraday)).isEqualTo(LocalDate.of(2026, 12, 22));
+        assertThat(MarketQuotesService.expectedPersistedDate(postClose)).isEqualTo(LocalDate.of(2026, 12, 23));
+
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> mixed = List.of(
+                new GlobalBenchmarkKlineRepository.DailyBarRow("510300", LocalDate.of(2026, 12, 22),
+                        new BigDecimal("4.020"), new BigDecimal("4.050"), new BigDecimal("4.010"), new BigDecimal("4.032"),
+                        BigDecimal.valueOf(12_000_000L), BigDecimal.ZERO, "tencent-qfq-kline", intraday),
+                new GlobalBenchmarkKlineRepository.DailyBarRow("510300", LocalDate.of(2026, 12, 23),
+                        new BigDecimal("4.028"), new BigDecimal("4.041"), new BigDecimal("3.993"), new BigDecimal("4.003"),
+                        BigDecimal.valueOf(14_516_112L), new BigDecimal("-0.72"), "tencent-qfq-kline", intraday));
+        // 盘中绝不把未收盘的 12-23 半成品写入收盘账本；盘后 15:15 允许落库 12-23
+        assertThat(MarketQuotesService.closedBarsOnly(mixed, intraday)).hasSize(1);
+        assertThat(MarketQuotesService.closedBarsOnly(mixed, postClose)).hasSize(2);
+
+        // 2) 除权前复权漂移检测（>= 0.1% 触发全量重写）
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> drifted = List.of(
+                new GlobalBenchmarkKlineRepository.DailyBarRow("510300", LocalDate.of(2026, 12, 22),
+                        new BigDecimal("3.920"), new BigDecimal("3.950"), new BigDecimal("3.910"), new BigDecimal("3.932"),
+                        BigDecimal.valueOf(12_000_000L), BigDecimal.ZERO, "tencent-qfq-kline", postClose));
+        assertThat(MarketQuotesService.hasQfqDrift(mixed, mixed)).isFalse();
+        assertThat(MarketQuotesService.hasQfqDrift(mixed, drifted)).isTrue();
+
+        // 3) 命中本地持久化表 market_quotes_kline_daily 时零外部日 K 请求，且叠加真实盘中 OHLCV 实时柱
+        GlobalBenchmarkKlineService globalSvc = mock(GlobalBenchmarkKlineService.class);
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        InstrumentResolver resolver = new InstrumentResolver(pool);
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        EtfPriceHistoryService etfHist = mock(EtfPriceHistoryService.class);
+        AltQuoteSource altQuote = mock(AltQuoteSource.class);
+        TencentInstrumentSearchClient searchClient = mock(TencentInstrumentSearchClient.class);
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        MarketPulseClient pulseClient = mock(MarketPulseClient.class);
+        MarketQuotesKlineRepository klineRepo = mock(MarketQuotesKlineRepository.class);
+
+        LocalDate expectedClosed = MarketQuotesService.expectedPersistedDate(LocalDateTime.now());
+        LocalDate liveDay = expectedClosed.plusDays(1);
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> persistedHistory = new ArrayList<>();
+        for (int i = 99; i >= 0; i--) {
+            persistedHistory.add(new GlobalBenchmarkKlineRepository.DailyBarRow(
+                    "510300", expectedClosed.minusDays(i),
+                    new BigDecimal("4.000"), new BigDecimal("4.060"), new BigDecimal("3.980"), new BigDecimal("4.032"),
+                    BigDecimal.valueOf(11_000_000L), BigDecimal.ZERO, "tencent-qfq-kline", LocalDateTime.now()));
+        }
+        when(repo.findInstrument(anyString())).thenReturn(Optional.empty());
+        when(klineRepo.findAllAsc("sh510300", "510300")).thenReturn(persistedHistory);
+        when(altQuote.fetchTencentQuotesBySymbols(List.of("sh510300"))).thenReturn(Map.of(
+                "510300", new MarketDataClient.EtfQuote(
+                        "510300", "沪深300ETF华泰柏瑞", new BigDecimal("4.003"), new BigDecimal("-0.72"),
+                        new BigDecimal("5832410000"), new BigDecimal("269540000000"),
+                        null, null, null, new BigDecimal("4.001"), new BigDecimal("0.05"),
+                        AltQuoteSource.PROVIDER_TENCENT, liveDay.atTime(14, 30),
+                        new BigDecimal("4.028"), new BigDecimal("4.041"), new BigDecimal("3.993"),
+                        BigDecimal.valueOf(14_516_112L))));
+
+        MarketQuotesService service = new MarketQuotesService(
+                globalSvc, resolver, pool, repo, etfHist, altQuote, searchClient,
+                cache, pulseClient, null, null, klineRepo, false);
+
+        GlobalBenchmarkKlineView view = service.getKline("510300", "all", false);
+        // 零外部日 K 翻页请求！直接从 MySQL 持久化表秒出
+        org.mockito.Mockito.verify(altQuote, org.mockito.Mockito.never())
+                .fetchTencentKlineRowsBySymbol(anyString(), any(), anyInt());
+        var lastBar = view.bars().get(view.bars().size() - 1);
+        assertThat(lastBar.open()).isEqualByComparingTo("4.028");
+        assertThat(lastBar.high()).isEqualByComparingTo("4.041");
+        assertThat(lastBar.low()).isEqualByComparingTo("3.993");
+        assertThat(lastBar.close()).isEqualByComparingTo("4.003");
+        assertThat(lastBar.volume()).isEqualByComparingTo("14516112");
+    }
+
+    @Test
+    void attachesCapitalFlowForEtfStockAndIndexWithoutFabricatingMissingDays() {
+        GlobalBenchmarkKlineService globalSvc = mock(GlobalBenchmarkKlineService.class);
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        InstrumentResolver resolver = new InstrumentResolver(pool);
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        EtfPriceHistoryService etfHist = mock(EtfPriceHistoryService.class);
+        AltQuoteSource altQuote = mock(AltQuoteSource.class);
+        TencentInstrumentSearchClient searchClient = mock(TencentInstrumentSearchClient.class);
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        MarketPulseClient pulseClient = mock(MarketPulseClient.class);
+        MarketQuotesKlineRepository klineRepo = mock(MarketQuotesKlineRepository.class);
+        MarketFlowRepository flowRepo = mock(MarketFlowRepository.class);
+        MarketFlowService flowSvc = mock(MarketFlowService.class);
+
+        LocalDate expectedClosed = MarketQuotesService.expectedPersistedDate(LocalDateTime.now());
+        LocalDate d1 = expectedClosed.minusDays(2);
+        LocalDate d2 = expectedClosed.minusDays(1);
+        LocalDate d3 = expectedClosed;
+
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> etfBars = List.of(
+                new GlobalBenchmarkKlineRepository.DailyBarRow("159915", d1,
+                        new BigDecimal("2.300"), new BigDecimal("2.350"), new BigDecimal("2.280"), new BigDecimal("2.320"),
+                        BigDecimal.valueOf(30_000_000L), BigDecimal.ZERO, "tencent-qfq-kline", LocalDateTime.now()),
+                new GlobalBenchmarkKlineRepository.DailyBarRow("159915", d2,
+                        new BigDecimal("2.310"), new BigDecimal("2.340"), new BigDecimal("2.260"), new BigDecimal("2.280"),
+                        BigDecimal.valueOf(32_000_000L), new BigDecimal("-1.72"), "tencent-qfq-kline", LocalDateTime.now()),
+                new GlobalBenchmarkKlineRepository.DailyBarRow("159915", d3,
+                        new BigDecimal("2.270"), new BigDecimal("2.290"), new BigDecimal("2.240"), new BigDecimal("2.243"),
+                        BigDecimal.valueOf(35_000_000L), new BigDecimal("-1.62"), "tencent-qfq-kline", LocalDateTime.now())
+        );
+        when(repo.findInstrument(anyString())).thenReturn(Optional.empty());
+        when(klineRepo.findAllAsc("sz159915", "159915")).thenReturn(etfBars);
+        when(altQuote.fetchTencentQuotesBySymbols(anyList())).thenReturn(Map.of());
+
+        // 仅 d2/d3 有官方净申赎，d1 缺失应严格保持 null 而不伪造 0
+        when(flowRepo.findEtfShareFlowHistoryBetween(eq("159915"), any(), any())).thenReturn(List.of(
+                new MarketFlowDTO.EtfShareFlowRow("159915", d2, "SZSE", "创业板ETF易方达",
+                        new BigDecimal("63100000000"), new BigDecimal("500000000"), new BigDecimal("2.280"),
+                        new BigDecimal("1140000000"), null, "szse-official"),
+                new MarketFlowDTO.EtfShareFlowRow("159915", d3, "SZSE", "创业板ETF易方达",
+                        new BigDecimal("63700000000"), new BigDecimal("600000000"), new BigDecimal("2.243"),
+                        new BigDecimal("1345800000"), null, "szse-official")
+        ));
+
+        // 个股 600519 主力资金流（仅 d3 有记录）
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> stockBars = List.of(
+                new GlobalBenchmarkKlineRepository.DailyBarRow("600519", d2,
+                        new BigDecimal("1500"), new BigDecimal("1510"), new BigDecimal("1490"), new BigDecimal("1505"),
+                        BigDecimal.valueOf(20_000L), BigDecimal.ZERO, "tencent-qfq-kline", LocalDateTime.now()),
+                new GlobalBenchmarkKlineRepository.DailyBarRow("600519", d3,
+                        new BigDecimal("1506"), new BigDecimal("1530"), new BigDecimal("1500"), new BigDecimal("1525"),
+                        BigDecimal.valueOf(25_000L), new BigDecimal("1.33"), "tencent-qfq-kline", LocalDateTime.now())
+        );
+        when(klineRepo.findAllAsc("sh600519", "600519")).thenReturn(stockBars);
+        when(repo.moneyflowBetween(eq("600519"), any(), any())).thenReturn(List.of(
+                new WarehouseRows.MoneyFlow("600519", d3,
+                        new BigDecimal("185000000"), new BigDecimal("110000000"),
+                        new BigDecimal("75000000"), new BigDecimal("-90000000"),
+                        new BigDecimal("-95000000"), new BigDecimal("4.20"),
+                        "eastmoney-fflow", LocalDateTime.now())
+        ));
+
+        // 指数 SH000001 沪深两融净买入
+        List<GlobalBenchmarkKlineRepository.DailyBarRow> idxBars = List.of(
+                new GlobalBenchmarkKlineRepository.DailyBarRow("SH000001", d2,
+                        new BigDecimal("3400"), new BigDecimal("3420"), new BigDecimal("3390"), new BigDecimal("3410"),
+                        BigDecimal.valueOf(400_000_000L), BigDecimal.ZERO, "tencent-qfq-kline", LocalDateTime.now()),
+                new GlobalBenchmarkKlineRepository.DailyBarRow("SH000001", d3,
+                        new BigDecimal("3412"), new BigDecimal("3435"), new BigDecimal("3405"), new BigDecimal("3430"),
+                        BigDecimal.valueOf(420_000_000L), new BigDecimal("0.59"), "tencent-qfq-kline", LocalDateTime.now())
+        );
+        when(klineRepo.findAllAsc("sh000001", "SH000001")).thenReturn(idxBars);
+        when(flowRepo.findRecentMarketDays(600)).thenReturn(List.of(
+                new MarketFlowDTO.MarketFlowRow(
+                        d3,
+                        null, null, null, null,
+                        null, null, null,
+                        null, null, null, null,
+                        null, null, null,
+                        null,
+                        new BigDecimal("2200000000000"), null, null,
+                        null, null, new BigDecimal("5200000000"),
+                        null, null, null, null,
+                        null, null, "test", null)
+        ));
+
+        MarketQuotesService service = new MarketQuotesService(
+                globalSvc, resolver, pool, repo, etfHist, altQuote, searchClient,
+                cache, pulseClient, null, null, klineRepo, flowRepo, flowSvc, false);
+
+        // 1) ETF：官方真实净申赎 + 份额变动，缺失日严格为 null，历史薄时触发后台异步补深市历史
+        GlobalBenchmarkKlineView etfView = service.getKline("159915", "all", false);
+        assertThat(etfView.capitalFlow()).isNotNull();
+        assertThat(etfView.capitalFlow().supported()).isTrue();
+        assertThat(etfView.capitalFlow().hasData()).isTrue();
+        assertThat(etfView.capitalFlow().kind()).isEqualTo("ETF_SHARE_FLOW");
+        assertThat(etfView.capitalFlow().validBars()).isEqualTo(2);
+        assertThat(etfView.bars().get(0).netFlowYuan()).isNull();
+        assertThat(etfView.bars().get(1).netFlowYuan()).isEqualByComparingTo("1140000000");
+        assertThat(etfView.bars().get(1).flowAuxValue()).isEqualByComparingTo("500000000");
+        assertThat(etfView.bars().get(2).netFlowYuan()).isEqualByComparingTo("1345800000");
+        verify(flowSvc).ensureSymbolFlowAsync("ETF", "159915");
+
+        // 2) 个股：东财主力净流入 + 超大单，缺失日严格为 null
+        GlobalBenchmarkKlineView stockView = service.getKline("600519", "all", false);
+        assertThat(stockView.capitalFlow()).isNotNull();
+        assertThat(stockView.capitalFlow().kind()).isEqualTo("STOCK_MAIN_FLOW");
+        assertThat(stockView.capitalFlow().validBars()).isEqualTo(1);
+        assertThat(stockView.bars().get(0).netFlowYuan()).isNull();
+        assertThat(stockView.bars().get(1).netFlowYuan()).isEqualByComparingTo("185000000");
+        assertThat(stockView.bars().get(1).flowAuxValue()).isEqualByComparingTo("110000000");
+
+        // 3) 核心指数：两市融资净买入，flowAuxValue 为 null
+        GlobalBenchmarkKlineView idxView = service.getKline("SH000001", "all", false);
+        assertThat(idxView.capitalFlow()).isNotNull();
+        assertThat(idxView.capitalFlow().kind()).isEqualTo("INDEX_MARGIN_FLOW");
+        assertThat(idxView.capitalFlow().validBars()).isEqualTo(1);
+        assertThat(idxView.bars().get(0).netFlowYuan()).isNull();
+        assertThat(idxView.bars().get(1).netFlowYuan()).isEqualByComparingTo("5200000000");
+        assertThat(idxView.bars().get(1).flowAuxValue()).isNull();
     }
 }

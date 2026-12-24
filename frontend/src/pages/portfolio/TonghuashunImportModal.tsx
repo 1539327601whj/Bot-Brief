@@ -6,6 +6,7 @@ import {
   previewTonghuashunScreenshot,
   previewTonghuashunText,
   type AssetGroupMeta,
+  type HoldingView,
   type ImportCodeCandidate,
   type ImportConfirmRow,
   type ImportPreviewResponse,
@@ -74,6 +75,7 @@ interface Props {
   open: boolean
   assetGroups: AssetGroupMeta[]
   ocrCapability: ScreenshotOcrCapabilityView
+  existingHoldings?: HoldingView[]
   onClose: () => void
   onImported: (summary: string) => void
 }
@@ -84,6 +86,7 @@ export default function TonghuashunImportModal({
   open,
   assetGroups,
   ocrCapability,
+  existingHoldings = [],
   onClose,
   onImported,
 }: Props) {
@@ -98,6 +101,8 @@ export default function TonghuashunImportModal({
   const [screenshotCount, setScreenshotCount] = useState(0)
   const [dedupedOverlapCount, setDedupedOverlapCount] = useState(0)
   const [syncMode, setSyncMode] = useState<'REPLACE' | 'MERGE'>('REPLACE')
+  const [autoSwitchedToMerge, setAutoSwitchedToMerge] = useState(false)
+  const [skipTradeLog, setSkipTradeLog] = useState(false)
   const [updateCash, setUpdateCash] = useState(true)
   const [cashText, setCashText] = useState('')
 
@@ -124,6 +129,9 @@ export default function TonghuashunImportModal({
     setRows([])
     setScreenshotCount(0)
     setDedupedOverlapCount(0)
+    setSyncMode('REPLACE')
+    setAutoSwitchedToMerge(false)
+    setSkipTradeLog(false)
     setCashText('')
     setUpdateCash(false)
     setError('')
@@ -139,6 +147,15 @@ export default function TonghuashunImportModal({
       setRows(mapped)
       setScreenshotCount(res.source === 'SCREENSHOT_OCR' ? 1 : 0)
       setDedupedOverlapCount(0)
+      if (res.source !== 'SCREENSHOT_OCR') {
+        if (res.source === 'THS_TEXT' && existingHoldings.length > 0 && mapped.length < existingHoldings.length) {
+          setSyncMode('MERGE')
+          setAutoSwitchedToMerge(true)
+        } else {
+          setSyncMode('REPLACE')
+          setAutoSwitchedToMerge(false)
+        }
+      }
       if (res.detectedCashBalance != null) {
         setCashText(String(res.detectedCashBalance))
         setUpdateCash(true)
@@ -219,7 +236,8 @@ export default function TonghuashunImportModal({
     setLoading(true)
     setError('')
     try {
-      let shouldAppend = appendToExisting && rows.length > 0
+      const wasEmpty = !appendToExisting || rowsRef.current.length === 0
+      let shouldAppend = !wasEmpty
       for (let i = 0; i < files.length; i++) {
         setLoadingTip(
           files.length > 1
@@ -229,6 +247,14 @@ export default function TonghuashunImportModal({
         const res = await previewTonghuashunScreenshot(files[i])
         applyPreview(res, shouldAppend)
         shouldAppend = true
+      }
+      // 防呆：截图识别的标的数少于当前云端已有持仓时，自动切为「增量合并」，避免分图上传误删原持仓并误记清仓流水
+      if (wasEmpty && existingHoldings.length > 0 && rowsRef.current.length < existingHoldings.length) {
+        setSyncMode('MERGE')
+        setAutoSwitchedToMerge(true)
+      } else if (wasEmpty) {
+        setSyncMode('REPLACE')
+        setAutoSwitchedToMerge(false)
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '识别截图失败')
@@ -336,6 +362,14 @@ export default function TonghuashunImportModal({
     ])
   }
 
+  const selectedCodeSet = new Set(
+    rows
+      .filter(r => r.selected)
+      .map(r => r.rawCode.trim().replace(/^(SH|SZ|BJ)/i, ''))
+      .filter(code => /^[0135689]\d{5}$/.test(code)),
+  )
+  const missingExistingHoldings = existingHoldings.filter(h => !selectedCodeSet.has(h.rawCode))
+
   async function handleConfirm() {
     setError('')
     const chosen = rows.filter(r => r.selected)
@@ -378,6 +412,20 @@ export default function TonghuashunImportModal({
       return
     }
 
+    if (syncMode === 'REPLACE' && missingExistingHoldings.length > 0) {
+      const sampleNames = missingExistingHoldings
+        .slice(0, 6)
+        .map(h => `${h.name}(${h.rawCode})`)
+        .join('、')
+      const suffix = missingExistingHoldings.length > 6 ? ` 等 ${missingExistingHoldings.length} 只` : ''
+      const confirmed = window.confirm(
+        `当前为「全量覆盖」模式，云端原有的 ${missingExistingHoldings.length} 只持仓（${sampleNames}${suffix}）未出现在本次导入列表中。\n\n` +
+          `继续确认将把这 ${missingExistingHoldings.length} 只从当前持仓中删除${skipTradeLog ? '（已勾选不记入交易流水）' : '，并自动记录为「清仓卖出」流水'}。\n\n` +
+          `如果只是分批上传部分滚动截图，请点「取消」并改选「增量合并」。确认继续全量覆盖吗？`,
+      )
+      if (!confirmed) return
+    }
+
     setSubmitting(true)
     try {
       const res = await confirmPortfolioImport({
@@ -386,6 +434,7 @@ export default function TonghuashunImportModal({
         updateCashBalance: updateCash && parsedCash != null,
         cashBalance: updateCash ? parsedCash : null,
         rows: payloadRows,
+        skipTradeLog,
       })
       clearPreview()
       onImported(res.summary)
@@ -725,6 +774,42 @@ export default function TonghuashunImportModal({
               </table>
             </div>
 
+            {autoSwitchedToMerge && syncMode === 'MERGE' && (
+              <div className="pf-banner pf-banner-info">
+                <span>
+                  防误删保护：本次截图识别出 <strong>{rows.length}</strong> 只标的，少于云端现有持仓（
+                  <strong>{existingHoldings.length}</strong> 只），已自动为您切换为<strong>「增量合并」</strong>
+                  ，避免未入镜的持仓被误删并误记为清仓流水；若确认已把全部滚动截图追加合齐，可手动切回「全量覆盖」。
+                </span>
+              </div>
+            )}
+
+            {syncMode === 'REPLACE' && missingExistingHoldings.length > 0 && (
+              <div className="pf-banner pf-banner-err">
+                <span>
+                  <strong>全量覆盖风险提示：</strong>云端原有 <strong>{missingExistingHoldings.length}</strong> 只持仓未出现在本次导入列表中（
+                  {missingExistingHoldings
+                    .slice(0, 6)
+                    .map(h => `${h.name}(${h.rawCode})`)
+                    .join('、')}
+                  {missingExistingHoldings.length > 6 ? ` 等 ${missingExistingHoldings.length} 只` : ''}
+                  ），直接确认会把它们从持仓中删除
+                  {skipTradeLog ? '（已勾选不生成交易流水）' : '并自动记为「清仓卖出」流水'}。
+                </span>
+                <button
+                  type="button"
+                  className="pf-btn pf-btn-sm pf-btn-primary"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => {
+                    setSyncMode('MERGE')
+                    setAutoSwitchedToMerge(false)
+                  }}
+                >
+                  改用「增量合并」
+                </button>
+              </div>
+            )}
+
             <div className="pf-modal-foot">
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'center' }}>
                 <label className="pf-check-row">
@@ -732,18 +817,35 @@ export default function TonghuashunImportModal({
                     type="radio"
                     name="syncMode"
                     checked={syncMode === 'REPLACE'}
-                    onChange={() => setSyncMode('REPLACE')}
+                    onChange={() => {
+                      setSyncMode('REPLACE')
+                      setAutoSwitchedToMerge(false)
+                    }}
                   />
-                  <span>全量覆盖（对齐同花顺最新持仓，推荐）</span>
+                  <span>全量覆盖（对齐完整持仓）</span>
                 </label>
                 <label className="pf-check-row">
                   <input
                     type="radio"
                     name="syncMode"
                     checked={syncMode === 'MERGE'}
-                    onChange={() => setSyncMode('MERGE')}
+                    onChange={() => {
+                      setSyncMode('MERGE')
+                      setAutoSwitchedToMerge(false)
+                    }}
                   />
-                  <span>增量合并（保留原有其他持仓）</span>
+                  <span>增量合并（保留原有其他持仓，分图导入推荐）</span>
+                </label>
+                <label
+                  className="pf-check-row"
+                  title="首次建档、修正 OCR 错配代码或补录旧截图时建议勾选，仅同步持仓不写入自动交易流水"
+                >
+                  <input
+                    type="checkbox"
+                    checked={skipTradeLog}
+                    onChange={e => setSkipTradeLog(e.target.checked)}
+                  />
+                  <span>仅校准持仓（不记入自动交易流水）</span>
                 </label>
                 <label className="pf-check-row">
                   <input
