@@ -16,6 +16,7 @@ import org.springframework.core.io.ClassPathResource;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -334,7 +335,8 @@ class MarketQuotesServiceTest {
         MarketPulseClient pulseClient = mock(MarketPulseClient.class);
         MarketQuotesKlineRepository klineRepo = mock(MarketQuotesKlineRepository.class);
 
-        LocalDate expectedClosed = MarketQuotesService.expectedPersistedDate(LocalDateTime.now());
+        LocalDate expectedClosed = MarketQuotesService.expectedPersistedDate(
+                LocalDateTime.now(ZoneId.of("Asia/Shanghai")));
         LocalDate liveDay = expectedClosed.plusDays(1);
         List<GlobalBenchmarkKlineRepository.DailyBarRow> persistedHistory = new ArrayList<>();
         for (int i = 99; i >= 0; i--) {
@@ -385,7 +387,8 @@ class MarketQuotesServiceTest {
         MarketFlowRepository flowRepo = mock(MarketFlowRepository.class);
         MarketFlowService flowSvc = mock(MarketFlowService.class);
 
-        LocalDate expectedClosed = MarketQuotesService.expectedPersistedDate(LocalDateTime.now());
+        LocalDate expectedClosed = MarketQuotesService.expectedPersistedDate(
+                LocalDateTime.now(ZoneId.of("Asia/Shanghai")));
         LocalDate d1 = expectedClosed.minusDays(2);
         LocalDate d2 = expectedClosed.minusDays(1);
         LocalDate d3 = expectedClosed;
