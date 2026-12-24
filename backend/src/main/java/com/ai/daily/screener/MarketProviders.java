@@ -52,6 +52,7 @@ final class MarketProviders {
             case "qt.gtimg.cn", "web.ifzq.gtimg.cn", "proxy.finance.qq.com" ->
                     AltQuoteSource.PROVIDER_TENCENT;
             case "hq.sinajs.cn" -> AltQuoteSource.PROVIDER_SINA;
+            case "vip.stock.finance.sina.com.cn" -> SectorMoneyFlowClient.PROVIDER_SINA_MONEYFLOW;
             case "zhibo.sina.com.cn" -> MarketPulseClient.PROVIDER_SINA_7X24;
             case "news.10jqka.com.cn" -> "ths-7x24";
             case "api-one-wscn.awtmt.com" -> "wscn-7x24";

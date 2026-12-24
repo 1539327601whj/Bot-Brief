@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
 import PreMarketBriefingPanel from '../components/PreMarketBriefingPanel'
 import IntradayBriefingPanel from '../components/IntradayBriefingPanel'
+import SectorMoneyFlowPanel from '../components/SectorMoneyFlowPanel'
 import MarketKlineTerminal, { type KlineSidebarItem } from '../components/MarketKlineTerminal'
 import TaskStatusBanner from '../components/TaskStatusBanner'
 import { useAuth } from '../context/AuthContext'
@@ -549,6 +550,7 @@ export default function MarketWatch() {
   const [activeBottomTab, setActiveBottomTab] = useState<'LIVE_FEED' | 'DAILY_REPORTS'>('LIVE_FEED')
   const [selectedNews, setSelectedNews] = useState<SelectedNewsModalState | null>(null)
   const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({})
+  const [sectorRefreshTick, setSectorRefreshTick] = useState(0)
 
   const [searchInput, setSearchInput] = useState('')
   const [searchHits, setSearchHits] = useState<EtfSearchCandidate[]>([])
@@ -650,6 +652,7 @@ export default function MarketWatch() {
     if (snapshot && snapshot.marketStatus !== 'TRADING') return
     const timer = window.setInterval(() => {
       loadPulse(effectiveRequestCodes, false)
+      setSectorRefreshTick(v => v + 1)
     }, 180_000)
     return () => window.clearInterval(timer)
   }, [canSeePublicDigest, autoRefresh, snapshot, effectiveRequestCodes, loadPulse])
@@ -759,6 +762,17 @@ export default function MarketWatch() {
     }
     return map
   }, [cloudHoldings])
+
+  const userHoldingCodes = useMemo(() => {
+    const set = new Set<string>()
+    for (const ch of cloudHoldings) {
+      if (ch.rawCode) set.add(ch.rawCode)
+    }
+    for (const h of portfolio.holdings) {
+      if (h.code) set.add(h.code)
+    }
+    return Array.from(set)
+  }, [cloudHoldings, portfolio.holdings])
 
   const portfolioHintsByCode = useMemo(() => {
     const map: Record<string, PortfolioCardHint> = {}
@@ -890,7 +904,10 @@ export default function MarketWatch() {
             type="button"
             className="mp-btn mp-btn-primary"
             disabled={refreshing || loading}
-            onClick={() => loadPulse(effectiveRequestCodes, true)}
+            onClick={() => {
+              loadPulse(effectiveRequestCodes, true)
+              setSectorRefreshTick(v => v + 1)
+            }}
             title={isAdmin ? '穿透缓存实时重新抓取最新行情与快讯并重新研判' : '刷新最新消息面看板'}
           >
             {refreshing ? '正在抓取研判…' : '🔄 实时抓取刷新'}
@@ -924,7 +941,7 @@ export default function MarketWatch() {
           <span className="mp-view-tab-icon" aria-hidden="true">📡</span>
           <span className="mp-view-tab-body">
             <span className="mp-view-tab-title">实时大盘看板</span>
-            <span className="mp-view-tab-sub">6大指数 · 12全球风向 · ETF四象限</span>
+            <span className="mp-view-tab-sub">6大指数 · 48行业资金流 · ETF四象限</span>
           </span>
         </button>
 
@@ -1368,6 +1385,34 @@ export default function MarketWatch() {
               <span className="mp-headline-text">{ov.marketHeadline}</span>
             </div>
           </section>
+
+          {/* ================= 行业板块实时资金流向 & 每日收盘历史账本 ================= */}
+          <SectorMoneyFlowPanel
+            isAdmin={isAdmin}
+            holdingCodes={userHoldingCodes}
+            refreshSignal={sectorRefreshTick}
+            onNotify={msg => setToastMsg(msg)}
+            onOpenKline={(etf, siblings, sectorName) =>
+              setTerminalSession({
+                code: etf.code,
+                title: `${sectorName} · 旗舰ETF`,
+                items: siblings.map(s => {
+                  const ch = cloudHoldingsByCode[s.code]
+                  return {
+                    code: s.code,
+                    name: s.name,
+                    subtitle: `${s.code} · ${s.sector}`,
+                    assetType: 'ETF',
+                    price: ch?.livePrice ?? null,
+                    pctChange: ch?.pctChange ?? null,
+                    priceScale: 3,
+                    costPrice: ch?.avgCost ?? null,
+                    badge: ch ? '持' : undefined,
+                  }
+                }),
+              })
+            }
+          />
 
           {/* ================= 我的组合与持仓联动条（功能 4） ================= */}
           <section className="mp-portfolio-bar" aria-label="我的组合与持仓联动">

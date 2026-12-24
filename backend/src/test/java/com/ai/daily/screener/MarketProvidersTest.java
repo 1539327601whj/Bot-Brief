@@ -38,6 +38,10 @@ class MarketProvidersTest {
                 .isEqualTo(AltQuoteSource.PROVIDER_TENCENT);
         assertThat(MarketProviders.of(URI.create("https://hq.sinajs.cn/list=sh510300")))
                 .isEqualTo(AltQuoteSource.PROVIDER_SINA);
+        assertThat(MarketProviders.of(URI.create(
+                "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_bkzj_bk")))
+                .isEqualTo(SectorMoneyFlowClient.PROVIDER_SINA_MONEYFLOW)
+                .isNotEqualTo(MarketDataClient.PROVIDER_EASTMONEY);
     }
 
     @Test

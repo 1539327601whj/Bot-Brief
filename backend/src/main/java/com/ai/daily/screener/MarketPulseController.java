@@ -5,10 +5,13 @@ import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.SyncSummaryResponse;
 import com.ai.daily.screener.MarketPulseDTO.PulseSnapshot;
 import com.ai.daily.screener.MarketPulseDTO.RefreshRequest;
+import com.ai.daily.screener.SectorMoneyFlowDTO.ArchiveResult;
+import com.ai.daily.screener.SectorMoneyFlowDTO.SectorFlowSnapshot;
+import com.ai.daily.screener.SectorMoneyFlowDTO.SectorHistoryView;
 import com.ai.daily.security.IngestTokens;
 import com.ai.daily.security.SecurityUtils;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,6 +22,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,11 +41,27 @@ import java.util.Map;
 @Slf4j
 @RestController
 @RequestMapping("/api/market-pulse")
-@RequiredArgsConstructor
 public class MarketPulseController {
 
     private final MarketPulseService marketPulseService;
     private final GlobalBenchmarkKlineService globalBenchmarkKlineService;
+    private final SectorMoneyFlowService sectorMoneyFlowService;
+
+    @Autowired
+    public MarketPulseController(
+            MarketPulseService marketPulseService,
+            GlobalBenchmarkKlineService globalBenchmarkKlineService,
+            SectorMoneyFlowService sectorMoneyFlowService) {
+        this.marketPulseService = marketPulseService;
+        this.globalBenchmarkKlineService = globalBenchmarkKlineService;
+        this.sectorMoneyFlowService = sectorMoneyFlowService;
+    }
+
+    MarketPulseController(
+            MarketPulseService marketPulseService,
+            GlobalBenchmarkKlineService globalBenchmarkKlineService) {
+        this(marketPulseService, globalBenchmarkKlineService, null);
+    }
 
     @Value("${report.ingest-token:}")
     private String ingestToken;
@@ -148,6 +169,76 @@ public class MarketPulseController {
         } catch (RuntimeException e) {
             log.error("手工同步全球跨市场日 K 失败", e);
             return Result.error(500, "同步跨市场日 K 失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/sector-flow")
+    public Result<SectorFlowSnapshot> getSectorMoneyFlow(
+            @RequestParam(value = "date", required = false) String date,
+            @RequestParam(value = "refresh", defaultValue = "false") boolean refresh) {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "行业板块资金流向仅管理员和公开 Demo 可见");
+        }
+        if (sectorMoneyFlowService == null) {
+            return Result.error(503, "板块资金流向服务暂不可用");
+        }
+        LocalDate requestedDate = null;
+        if (date != null && !date.isBlank()) {
+            try {
+                requestedDate = LocalDate.parse(date.trim());
+            } catch (DateTimeParseException e) {
+                return Result.error(400, "日期格式须为 yyyy-MM-dd");
+            }
+        }
+        try {
+            boolean forceRefresh = refresh && SecurityUtils.isAdmin();
+            return Result.ok(sectorMoneyFlowService.getSnapshot(requestedDate, forceRefresh));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            log.warn("板块资金流向读取被限流：{}", e.getMessage());
+            return Result.error(429, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("读取行业板块资金流向失败 date={}", date, e);
+            return Result.error(500, "读取行业板块资金流向失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/sector-flow/history")
+    public Result<SectorHistoryView> getSectorMoneyFlowHistory(
+            @RequestParam("sectorCode") String sectorCode,
+            @RequestParam(value = "days", defaultValue = "30") int days) {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "行业板块资金流向历史仅管理员和公开 Demo 可见");
+        }
+        if (sectorMoneyFlowService == null) {
+            return Result.error(503, "板块资金流向服务暂不可用");
+        }
+        try {
+            return Result.ok(sectorMoneyFlowService.getSectorHistory(sectorCode, days));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("读取单板块资金流向历史失败 sectorCode={}", sectorCode, e);
+            return Result.error(500, "读取板块历史资金流失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/sector-flow/archive")
+    public Result<ArchiveResult> archiveSectorMoneyFlow() {
+        if (!SecurityUtils.isAdmin()) {
+            return Result.error(403, "仅管理员可手动执行板块资金流向收盘归档");
+        }
+        if (sectorMoneyFlowService == null) {
+            return Result.error(503, "板块资金流向服务暂不可用");
+        }
+        try {
+            return Result.ok(sectorMoneyFlowService.archiveCurrentSnapshot("manual-admin"));
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            return Result.error(429, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("手动归档板块资金流向失败", e);
+            return Result.error(500, "收盘归档失败：" + e.getMessage());
         }
     }
 }

@@ -1,0 +1,306 @@
+package com.ai.daily.screener;
+
+import com.ai.daily.screener.SectorMoneyFlowClient.RawSectorFlow;
+import com.ai.daily.screener.SectorMoneyFlowDTO.ArchiveResult;
+import com.ai.daily.screener.SectorMoneyFlowDTO.SectorFlowSnapshot;
+import com.ai.daily.screener.SectorMoneyFlowDTO.SectorHistoryView;
+import com.ai.daily.screener.SectorMoneyFlowRules.DailySectorRow;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * 「市场观察 · 实时板块资金流向与收盘历史账本」核心业务服务。
+ *
+ * <ul>
+ *   <li>实时视图：60 秒单飞内存缓存，保护新浪接口不被多用户并发刷爆；遇限流/异常自动回退缓存或最近收盘归档。</li>
+ *   <li>历史视图：按交易日查询 {@code market_sector_moneyflow_daily} 归档账本，并附带当期多日持续性与拐点指标。</li>
+ *   <li>自动归档：交易日 15:05 自动收盘入库 + 15:30 漏归档兜底补录，受 {@link ChinaTradingCalendar} 节假日门禁保护。</li>
+ * </ul>
+ */
+@Slf4j
+@Service
+public class SectorMoneyFlowService {
+
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final LocalTime MARKET_OPEN_PREP = LocalTime.of(9, 25);
+    private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final Pattern SECTOR_CODE_PATTERN = Pattern.compile("^[a-zA-Z0-9_]{2,32}$");
+    private static final int HISTORY_DATES_LIMIT = 90;
+    private static final int ROLLING_WINDOW_DAYS = 15;
+
+    private final SectorMoneyFlowClient client;
+    private final SectorMoneyFlowRepository repository;
+    private final long liveCacheSeconds;
+    private final boolean schedulerEnabled;
+    private final Clock clock;
+
+    private final Object liveLock = new Object();
+    private volatile CachedLive liveCache;
+
+    private record CachedLive(LocalDate tradeDate, LocalDateTime capturedAt, List<DailySectorRow> rows) {
+    }
+
+    @Autowired
+    public SectorMoneyFlowService(
+            SectorMoneyFlowClient client,
+            SectorMoneyFlowRepository repository,
+            @Value("${sector-flow.live-cache-seconds:60}") long liveCacheSeconds,
+            @Value("${sector-flow.scheduler.enabled:true}") boolean schedulerEnabled) {
+        this(client, repository, liveCacheSeconds, schedulerEnabled, Clock.system(SHANGHAI));
+    }
+
+    SectorMoneyFlowService(
+            SectorMoneyFlowClient client,
+            SectorMoneyFlowRepository repository,
+            long liveCacheSeconds,
+            boolean schedulerEnabled,
+            Clock clock) {
+        this.client = client;
+        this.repository = repository;
+        this.liveCacheSeconds = Math.max(5, liveCacheSeconds);
+        this.schedulerEnabled = schedulerEnabled;
+        this.clock = clock;
+    }
+
+    /**
+     * 读取实时或指定历史交易日的 48 行业板块资金流向快照。
+     *
+     * @param requestedDate 指定历史交易日；{@code null} 表示读取实时视图
+     * @param forceRefresh  是否穿透 60s 内存缓存（仅管理员允许传 true）
+     */
+    public SectorFlowSnapshot getSnapshot(LocalDate requestedDate, boolean forceRefresh) {
+        List<LocalDate> historyDates = repository.findRecentArchivedDates(HISTORY_DATES_LIMIT);
+
+        if (requestedDate != null) {
+            List<DailySectorRow> rows = repository.findByTradeDate(requestedDate);
+            if (rows.isEmpty()) {
+                throw new IllegalArgumentException("暂无 " + requestedDate + " 的板块资金流向收盘归档记录");
+            }
+            List<DailySectorRow> hist = repository.findRowsUpToDate(requestedDate, ROLLING_WINDOW_DAYS);
+            LocalDateTime captured = rows.stream()
+                    .map(DailySectorRow::capturedAt)
+                    .filter(t -> t != null)
+                    .max(Comparator.naturalOrder())
+                    .orElse(requestedDate.atTime(15, 5));
+            return SectorMoneyFlowRules.buildSnapshot(
+                    SectorMoneyFlowDTO.MODE_HISTORY,
+                    requestedDate,
+                    captured,
+                    rows,
+                    hist,
+                    historyDates,
+                    true,
+                    null
+            );
+        }
+
+        try {
+            CachedLive live = getOrFetchLive(forceRefresh);
+            List<DailySectorRow> hist = repository.findRowsUpToDate(live.tradeDate(), ROLLING_WINDOW_DAYS);
+            boolean archivedToday = historyDates.contains(live.tradeDate());
+            return SectorMoneyFlowRules.buildSnapshot(
+                    SectorMoneyFlowDTO.MODE_LIVE,
+                    live.tradeDate(),
+                    live.capturedAt(),
+                    live.rows(),
+                    hist,
+                    historyDates,
+                    archivedToday,
+                    null
+            );
+        } catch (RuntimeException e) {
+            CachedLive stale = liveCache;
+            if (stale != null && !stale.rows().isEmpty()) {
+                List<DailySectorRow> hist = repository.findRowsUpToDate(stale.tradeDate(), ROLLING_WINDOW_DAYS);
+                boolean archivedToday = historyDates.contains(stale.tradeDate());
+                String note = "实时拉取受限，当前展示 " + stale.capturedAt().format(DT_FMT)
+                        + " 缓存快照（" + e.getMessage() + "）";
+                return SectorMoneyFlowRules.buildSnapshot(
+                        SectorMoneyFlowDTO.MODE_LIVE,
+                        stale.tradeDate(),
+                        stale.capturedAt(),
+                        stale.rows(),
+                        hist,
+                        historyDates,
+                        archivedToday,
+                        note
+                );
+            }
+            if (!historyDates.isEmpty()) {
+                LocalDate latestDate = historyDates.get(0);
+                List<DailySectorRow> fallbackRows = repository.findByTradeDate(latestDate);
+                if (!fallbackRows.isEmpty()) {
+                    List<DailySectorRow> hist = repository.findRowsUpToDate(latestDate, ROLLING_WINDOW_DAYS);
+                    LocalDateTime captured = fallbackRows.stream()
+                            .map(DailySectorRow::capturedAt)
+                            .filter(t -> t != null)
+                            .max(Comparator.naturalOrder())
+                            .orElse(latestDate.atTime(15, 5));
+                    String note = "新浪实时资金流暂不可用，已自动展示最近收盘归档 " + latestDate
+                            + "（" + e.getMessage() + "）";
+                    return SectorMoneyFlowRules.buildSnapshot(
+                            SectorMoneyFlowDTO.MODE_FALLBACK_HISTORY,
+                            latestDate,
+                            captured,
+                            fallbackRows,
+                            hist,
+                            historyDates,
+                            true,
+                            note
+                    );
+                }
+            }
+            throw e;
+        }
+    }
+
+    /** 读取指定行业板块近 N 个交易日的资金流向历史趋势（含当日未归档的实时点位）。 */
+    public SectorHistoryView getSectorHistory(String sectorCode, int days) {
+        if (sectorCode == null || !SECTOR_CODE_PATTERN.matcher(sectorCode.trim()).matches()) {
+            throw new IllegalArgumentException("无效的行业板块代码：" + sectorCode);
+        }
+        String code = sectorCode.trim();
+        int safeDays = Math.max(5, Math.min(days, 60));
+
+        List<DailySectorRow> dbRows = repository.findSectorHistory(code, safeDays);
+        Map<LocalDate, DailySectorRow> merged = new LinkedHashMap<>();
+        for (DailySectorRow row : dbRows) {
+            if (row != null && row.tradeDate() != null) {
+                merged.put(row.tradeDate(), row);
+            }
+        }
+
+        // 若内存已有当日实时快照（或静默尝试刷新一次），将其叠加到最新交易日，让盘中与首日也能立即看到柱状图
+        CachedLive live = liveCache;
+        if (live == null) {
+            try {
+                live = getOrFetchLive(false);
+            } catch (RuntimeException ex) {
+                log.debug("单板块历史叠加实时快照跳过：{}", ex.getMessage());
+            }
+        }
+        String fallbackName = code;
+        if (live != null) {
+            for (DailySectorRow r : live.rows()) {
+                if (code.equals(r.sectorCode())) {
+                    fallbackName = r.sectorName();
+                    merged.put(r.tradeDate(), r);
+                    break;
+                }
+            }
+        }
+
+        List<DailySectorRow> ordered = new ArrayList<>(merged.values());
+        ordered.sort(Comparator.comparing(DailySectorRow::tradeDate));
+        if (ordered.size() > safeDays) {
+            ordered = ordered.subList(ordered.size() - safeDays, ordered.size());
+        }
+        return SectorMoneyFlowRules.buildHistoryView(code, fallbackName, ordered);
+    }
+
+    /** 抓取最新 48 行业板块资金流向并幂等归档入库。 */
+    public ArchiveResult archiveCurrentSnapshot(String trigger) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDate tradeDate = resolveEffectiveTradeDate(now);
+        List<RawSectorFlow> raw = client.fetchLiveSectors();
+        List<DailySectorRow> rows = SectorMoneyFlowRules.toDailyRows(raw, tradeDate, now);
+        int saved = repository.batchUpsert(rows);
+        liveCache = new CachedLive(tradeDate, now, rows);
+        String capturedStr = now.format(DT_FMT);
+        log.info("板块资金流向收盘归档成功 trigger={} tradeDate={} saved={}", trigger, tradeDate, saved);
+        return new ArchiveResult(
+                tradeDate.toString(),
+                saved,
+                capturedStr,
+                "已归档 " + tradeDate + " 共 " + saved + " 个行业板块资金流向"
+        );
+    }
+
+    /** 交易日 15:05 自动收盘归档。 */
+    @Scheduled(cron = "${sector-flow.archive-cron:0 5 15 * * MON-FRI}", zone = "Asia/Shanghai")
+    public void scheduledCloseArchive() {
+        if (!schedulerEnabled) return;
+        LocalDate today = LocalDate.now(clock);
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            log.debug("板块资金流收盘定时任务跳过休市日 {}", today);
+            return;
+        }
+        try {
+            archiveCurrentSnapshot("scheduled-1505");
+        } catch (RuntimeException e) {
+            log.warn("15:05 自动归档板块资金流向失败（将在 15:30 兜底补录）：{}", e.getMessage());
+        }
+    }
+
+    /** 交易日 15:30 兜底检查：若 15:05 因网络波动未入库，自动补录一次。 */
+    @Scheduled(cron = "${sector-flow.archive-backup-cron:0 30 15 * * MON-FRI}", zone = "Asia/Shanghai")
+    public void scheduledCloseArchiveBackup() {
+        if (!schedulerEnabled) return;
+        LocalDate today = LocalDate.now(clock);
+        if (!ChinaTradingCalendar.isTradingDay(today)) return;
+        if (repository.hasDate(today)) return;
+        try {
+            archiveCurrentSnapshot("scheduled-1530-backup");
+        } catch (RuntimeException e) {
+            log.warn("15:30 兜底归档板块资金流向失败：{}", e.getMessage());
+        }
+    }
+
+    private CachedLive getOrFetchLive(boolean forceRefresh) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        CachedLive cached = liveCache;
+        if (!forceRefresh && isFresh(cached, now)) {
+            return cached;
+        }
+        synchronized (liveLock) {
+            now = LocalDateTime.now(clock);
+            cached = liveCache;
+            if (!forceRefresh && isFresh(cached, now)) {
+                return cached;
+            }
+            List<RawSectorFlow> raw = client.fetchLiveSectors();
+            LocalDate effectiveDate = resolveEffectiveTradeDate(now);
+            List<DailySectorRow> rows = SectorMoneyFlowRules.toDailyRows(raw, effectiveDate, now);
+            CachedLive fresh = new CachedLive(effectiveDate, now, rows);
+            liveCache = fresh;
+            return fresh;
+        }
+    }
+
+    private boolean isFresh(CachedLive cached, LocalDateTime now) {
+        if (cached == null || cached.capturedAt() == null || cached.rows().isEmpty()) {
+            return false;
+        }
+        long ageSeconds = Duration.between(cached.capturedAt(), now).getSeconds();
+        return ageSeconds >= 0 && ageSeconds < liveCacheSeconds;
+    }
+
+    /**
+     * 推断当前新浪接口数据归属的 A 股交易日：
+     * 交易日 09:25 起归属当日；集合竞价前、周末或法定节假日归属最近一个已收盘交易日。
+     */
+    static LocalDate resolveEffectiveTradeDate(LocalDateTime now) {
+        LocalDate d = now.toLocalDate();
+        if (ChinaTradingCalendar.isTradingDay(d) && !now.toLocalTime().isBefore(MARKET_OPEN_PREP)) {
+            return d;
+        }
+        return ChinaTradingCalendar.previousTradingDay(d);
+    }
+}
