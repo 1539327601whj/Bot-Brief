@@ -494,5 +494,20 @@ class MarketQuotesServiceTest {
         assertThat(idxView.bars().get(0).netFlowYuan()).isNull();
         assertThat(idxView.bars().get(1).netFlowYuan()).isEqualByComparingTo("5200000000");
         assertThat(idxView.bars().get(1).flowAuxValue()).isNull();
+
+        // 4) 沪市 ETF 516970 存在近期断档（如缺 12 月）或历史不足 60 日时，也应触发后台按需补齐
+        when(klineRepo.findAllAsc("sh516970", "516970")).thenReturn(List.of(
+                new GlobalBenchmarkKlineRepository.DailyBarRow("516970", d2,
+                        new BigDecimal("0.980"), new BigDecimal("0.995"), new BigDecimal("0.975"), new BigDecimal("0.990"),
+                        BigDecimal.valueOf(1_500_000L), BigDecimal.ZERO, "tencent-qfq-kline", LocalDateTime.now()),
+                new GlobalBenchmarkKlineRepository.DailyBarRow("516970", d3,
+                        new BigDecimal("0.990"), new BigDecimal("0.995"), new BigDecimal("0.970"), new BigDecimal("0.973"),
+                        BigDecimal.valueOf(1_600_000L), new BigDecimal("-1.72"), "tencent-qfq-kline", LocalDateTime.now())
+        ));
+        when(flowRepo.findEtfShareFlowHistoryBetween(eq("516970"), any(), any())).thenReturn(List.of());
+        GlobalBenchmarkKlineView sseEtfView = service.getKline("516970", "all", false);
+        assertThat(sseEtfView.capitalFlow()).isNotNull();
+        assertThat(sseEtfView.capitalFlow().supported()).isTrue();
+        verify(flowSvc).ensureSymbolFlowAsync("ETF", "516970");
     }
 }

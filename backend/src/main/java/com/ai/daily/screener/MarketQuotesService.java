@@ -543,9 +543,15 @@ public class MarketQuotesService {
                     log.debug("读取 ETF {} 资金流历史跳过: {}", code, e.getMessage());
                 }
             }
-            // 深市 ETF 本地历史偏薄时，后台按单代码 2 次请求极速补近 1 年官方份额（绝不阻塞 K 线首屏）
-            if (!isSse && flowByDate.size() < 60 && marketFlowService != null) {
-                marketFlowService.ensureSymbolFlowAsync("ETF", code);
+            // 沪深 ETF 本地历史偏薄（<60 日）或最近交易日存在断档（如缺 12 月）时，后台非阻塞补齐，绝不阻塞 K 线首屏
+            if (marketFlowService != null) {
+                LocalDate expectedEtfLatest = ChinaTradingCalendar.previousTradingDay(today);
+                String latestStored = flowByDate.isEmpty() ? null
+                        : flowByDate.keySet().stream().max(String::compareTo).orElse(null);
+                boolean stale = latestStored == null || LocalDate.parse(latestStored).isBefore(expectedEtfLatest);
+                if (flowByDate.size() < 60 || stale) {
+                    marketFlowService.ensureSymbolFlowAsync("ETF", code);
+                }
             }
         } else if (instrument.isStock()) {
             String code = instrument.rawCode();

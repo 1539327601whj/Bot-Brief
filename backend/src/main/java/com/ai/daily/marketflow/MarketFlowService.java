@@ -51,7 +51,8 @@ public class MarketFlowService {
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100L);
     private static final BigDecimal SPLIT_CHECK_MIN_UNITS = BigDecimal.valueOf(500_000_000L);
-    private static final int TOP_EXCHANGE_ETF_LIMIT = 80;
+    private static final int TOP_EXCHANGE_ETF_LIMIT = 150;
+    private static final int COMPLETE_EXCHANGE_ETF_MIN_COUNT = 135;
     private static final int SSE_COLD_BACKFILL_DAYS = 10;
     private static final int HISTORY_TARGET_YEARS = 2;
 
@@ -316,22 +317,21 @@ public class MarketFlowService {
             coreAndTracked.add("518880");
             coreAndTracked.addAll(repository.loadTrackedExtraEtfCodes());
 
-            // 1. 确保先拿到最近一个披露日，再从近往远找缺失交易日
-            LocalDate latestAnchor = ChinaTradingCalendar.isTradingDay(today) && now.toLocalTime().isAfter(LocalTime.of(16, 0))
-                    ? today : ChinaTradingCalendar.previousTradingDay(today);
+            // 1. 交易所官方 ETF 份额为 T+1 早间终值，以最近已披露交易日（通常为上一交易日）为起点从近往远补齐缺失或半成品日期
+            LocalDate latestAnchor = ChinaTradingCalendar.previousTradingDay(today);
 
-            Set<LocalDate> existingSse = repository.findExistingEtfDatesByExchange("SSE", floorDate);
-            Set<LocalDate> existingSzse = repository.findExistingEtfDatesByExchange("SZSE", floorDate);
+            Set<LocalDate> completeSse = repository.findCompleteEtfDatesByExchange("SSE", floorDate, COMPLETE_EXCHANGE_ETF_MIN_COUNT);
+            Set<LocalDate> completeSzse = repository.findCompleteEtfDatesByExchange("SZSE", floorDate, COMPLETE_EXCHANGE_ETF_MIN_COUNT);
 
             int sseDays = 0;
             int sseRows = 0;
             int sseAttempts = 0;
             LocalDate earliestTouched = null;
-            int safeMaxSse = Math.max(0, Math.min(maxSseDays, 40));
+            int safeMaxSse = Math.max(0, Math.min(maxSseDays, 60));
             int maxSseAttempts = safeMaxSse * 2 + 4;
             LocalDate cursor = latestAnchor;
             while (sseDays < safeMaxSse && sseAttempts < maxSseAttempts && !cursor.isBefore(floorDate)) {
-                if (!existingSse.contains(cursor)) {
+                if (!completeSse.contains(cursor)) {
                     sseAttempts++;
                     List<ExchangeEtfShareRow> hist = client.fetchSseEtfShares(cursor, notes);
                     if (hist.isEmpty()) {
@@ -348,7 +348,7 @@ public class MarketFlowService {
                             }
                         }
                     }
-                    sleepQuietly(350L);
+                    sleepQuietly(300L);
                 }
                 cursor = ChinaTradingCalendar.previousTradingDay(cursor);
             }
@@ -356,11 +356,11 @@ public class MarketFlowService {
             int szseDays = 0;
             int szseRows = 0;
             int szseAttempts = 0;
-            int safeMaxSzse = Math.max(0, Math.min(maxSzseDays, 40));
+            int safeMaxSzse = Math.max(0, Math.min(maxSzseDays, 60));
             int maxSzseAttempts = safeMaxSzse * 2 + 4;
             cursor = latestAnchor;
             while (szseDays < safeMaxSzse && szseAttempts < maxSzseAttempts && !cursor.isBefore(floorDate)) {
-                if (!existingSzse.contains(cursor)) {
+                if (!completeSzse.contains(cursor)) {
                     szseAttempts++;
                     List<ExchangeEtfShareRow> hist = client.fetchSzseEtfSharesByRange(cursor, cursor, null, notes);
                     if (hist.isEmpty()) {
@@ -376,7 +376,7 @@ public class MarketFlowService {
                             }
                         }
                     }
-                    sleepQuietly(450L);
+                    sleepQuietly(400L);
                 }
                 cursor = ChinaTradingCalendar.previousTradingDay(cursor);
             }
@@ -404,17 +404,20 @@ public class MarketFlowService {
     /**
      * 按需非阻塞补齐单只标的资金流（供「市场行情」K 线打开时后台静默触发，绝不阻塞 K 线秒开）：
      * <ul>
-     *   <li>深市 ETF（1 开头）：本地不足 60 天时，调深交所官方 scsj_fund_jjgm 按单代码 2 次请求补近 1 年份额并重算净申赎；</li>
+     *   <li>深市 ETF（1 开头）：本地不足 60 天或最新披露滞后时，调深交所官方 scsj_fund_jjgm 按单代码拉近 1 年份额并重算净申赎；</li>
+     *   <li>沪市 ETF（5 开头）：本地不足 60 天或最新披露滞后时，触发一次全沪市 35 个缺失/半成品交易日的温和补齐（全沪市 ETF 一起受益）；</li>
      *   <li>A 股个股：本地缺失或滞后时，调东财 fflow 拉取近 120 交易日主力资金流落库。</li>
      * </ul>
      */
     public void ensureSymbolFlowAsync(String assetType, String rawCode) {
         if (assetType == null || rawCode == null || !rawCode.trim().matches("[0-9]{6}")) return;
         String code = rawCode.trim();
-        String key = assetType + ":" + code;
+        boolean isSseEtf = "ETF".equalsIgnoreCase(assetType) && code.startsWith("5");
+        String key = isSseEtf ? "ETF:SSE_BATCH" : (assetType + ":" + code);
+        long cooldownMin = isSseEtf ? 3 : 10;
         LocalDateTime now = LocalDateTime.now(CN);
         LocalDateTime lastTry = onDemandAttemptAt.get(key);
-        if (lastTry != null && Duration.between(lastTry, now).toMinutes() < 10) {
+        if (lastTry != null && Duration.between(lastTry, now).toMinutes() < cooldownMin) {
             return;
         }
         onDemandAttemptAt.put(key, now);
@@ -422,23 +425,38 @@ public class MarketFlowService {
         Thread t = new Thread(() -> {
             try {
                 LocalDate today = LocalDate.now(CN);
+                LocalDate expectedEtfLatest = ChinaTradingCalendar.previousTradingDay(today);
                 List<String> notes = new ArrayList<>();
                 if ("ETF".equalsIgnoreCase(assetType) && code.startsWith("1")) {
                     int existing = repository.countEtfShareFlowDays(code, today.minusYears(1));
-                    if (existing >= 60) return;
+                    LocalDate latestDate = repository.findLatestEtfShareDate(code);
+                    boolean stale = latestDate == null || latestDate.isBefore(expectedEtfLatest);
+                    if (existing >= 60 && !stale) return;
                     LocalDate end1 = today;
-                    LocalDate start1 = today.minusMonths(6).plusDays(2);
-                    LocalDate end2 = start1.minusDays(1);
-                    LocalDate start2 = end2.minusMonths(6).plusDays(2);
-                    List<ExchangeEtfShareRow> all = new ArrayList<>();
-                    all.addAll(client.fetchSzseEtfSharesByRange(start1, end1, code, notes));
-                    sleepQuietly(350L);
-                    all.addAll(client.fetchSzseEtfSharesByRange(start2, end2, code, notes));
+                    LocalDate start1 = existing >= 60 ? latestDate.minusDays(5) : today.minusMonths(6).plusDays(2);
+                    List<ExchangeEtfShareRow> all = new ArrayList<>(
+                            client.fetchSzseEtfSharesByRange(start1, end1, code, notes));
+                    LocalDate recomputeFrom = start1.minusDays(10);
+                    if (existing < 60) {
+                        LocalDate end2 = start1.minusDays(1);
+                        LocalDate start2 = end2.minusMonths(6).plusDays(2);
+                        sleepQuietly(350L);
+                        all.addAll(client.fetchSzseEtfSharesByRange(start2, end2, code, notes));
+                        recomputeFrom = start2.minusDays(10);
+                    }
                     if (!all.isEmpty()) {
                         repository.upsertExchangeEtfShares(all, LocalDateTime.now(CN));
-                        recomputeSingleEtfFlows(code, start2.minusDays(10));
-                        log.info("按需补齐深市 ETF {} 近 1 年官方份额 {} 天", code, all.size());
+                        recomputeSingleEtfFlows(code, recomputeFrom);
+                        log.info("按需补齐深市 ETF {} 官方份额 {} 天", code, all.size());
                     }
+                } else if (isSseEtf) {
+                    int existing = repository.countEtfShareFlowDays(code, today.minusYears(1));
+                    LocalDate latestDate = repository.findLatestEtfShareDate(code);
+                    boolean stale = latestDate == null || latestDate.isBefore(expectedEtfLatest);
+                    if (existing >= 60 && !stale) return;
+                    HistoryBackfillReport rep = runGentleHistoryBackfill(35, 0, 0);
+                    log.info("按需触发沪市 ETF 温和回补（由 {} 触发）：补齐 {} 天 / {} 行，重算 {} 行",
+                            code, rep.sseDaysFetched(), rep.sseRowsWritten(), rep.etfFlowsRecomputed());
                 } else if ("STOCK".equalsIgnoreCase(assetType) && warehouseRepository != null) {
                     List<WarehouseRows.MoneyFlow> recent = warehouseRepository.moneyflow(code, 3);
                     LocalDate expected = ChinaTradingCalendar.isTradingDay(today) && now.toLocalTime().isAfter(LocalTime.of(15, 25))

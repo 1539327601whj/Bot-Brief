@@ -325,16 +325,35 @@ public class MarketFlowRepository {
     }
 
     public Set<LocalDate> findExistingEtfDatesByExchange(String exchange, LocalDate fromDate) {
+        return findCompleteEtfDatesByExchange(exchange, fromDate, 1);
+    }
+
+    /**
+     * 查询某交易所自 {@code fromDate} 起已完整落库（当日去重 ETF 数 >= {@code minDistinctEtfs}）的交易日，
+     * 防止历史上仅存了旧版 Top 80 或单只按需记录的“半成品日期”被回补任务误跳过。
+     */
+    public Set<LocalDate> findCompleteEtfDatesByExchange(String exchange, LocalDate fromDate, int minDistinctEtfs) {
         if (exchange == null || exchange.isBlank()) return Set.of();
+        int safeMin = Math.max(1, minDistinctEtfs);
         List<LocalDate> dates = jdbc.query(
-                "SELECT DISTINCT trade_date FROM etf_share_flow_daily WHERE exchange = ? AND trade_date >= ?",
+                "SELECT trade_date FROM etf_share_flow_daily "
+                        + "WHERE exchange = ? AND trade_date >= ? "
+                        + "GROUP BY trade_date HAVING COUNT(DISTINCT etf_code) >= ?",
                 (rs, i) -> rs.getObject("trade_date", LocalDate.class),
-                exchange, Date.valueOf(fromDate));
+                exchange, Date.valueOf(fromDate), safeMin);
         Set<LocalDate> out = new HashSet<>(dates.size() * 2);
         for (LocalDate d : dates) {
             if (d != null) out.add(d);
         }
         return out;
+    }
+
+    @Nullable
+    public LocalDate findLatestEtfShareDate(String etfCode) {
+        if (etfCode == null || etfCode.isBlank()) return null;
+        return jdbc.queryForObject(
+                "SELECT MAX(trade_date) FROM etf_share_flow_daily WHERE etf_code = ?",
+                LocalDate.class, etfCode.trim());
     }
 
     public int updateComputedEtfFlows(List<Object[]> updates) {

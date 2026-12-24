@@ -416,17 +416,23 @@ export default function MarketKlineTerminal({
     return null
   }, [bars])
 
-  // 当后端对该标的支持资金流且首次访问正在后台温和回补时，5 秒后自动静默刷新一次以立即可见新入库资金流
+  // 当后端对该标的支持资金流且本地空白或滞后（后端已触发后台温和回补）时，自动静默刷新一次
   useEffect(() => {
     if (!isVisible || !activeCode) return
-    if (!capitalFlow?.supported || capitalFlow.hasData) return
+    if (!capitalFlow?.supported) return
+    const prevTradingDate = bars.length >= 2 ? bars[bars.length - 2].tradeDate : null
+    const isStale =
+      !capitalFlow.hasData ||
+      (prevTradingDate !== null &&
+        (!capitalFlow.latestDate || capitalFlow.latestDate < prevTradingDate))
+    if (!isStale) return
     if (flowRetrySetRef.current.has(activeCode)) return
     flowRetrySetRef.current.add(activeCode)
     const timer = window.setTimeout(() => {
       void loadCode(activeCode, true, true)
-    }, 5_000)
+    }, capitalFlow.hasData ? 8_000 : 5_000)
     return () => window.clearTimeout(timer)
-  }, [isVisible, activeCode, capitalFlow?.supported, capitalFlow?.hasData, loadCode])
+  }, [isVisible, activeCode, capitalFlow?.supported, capitalFlow?.hasData, capitalFlow?.latestDate, bars, loadCode])
 
   useEffect(() => {
     barsLengthRef.current = bars.length
@@ -882,6 +888,16 @@ export default function MarketKlineTerminal({
             fontSize: 10,
             formatter: (v: number) => (hasVolume ? formatCompactVol(v) : `${v.toFixed(1)}%`),
           },
+          axisPointer: {
+            label: {
+              formatter: ({ value }: { value: unknown }) =>
+                typeof value === 'number'
+                  ? hasVolume
+                    ? formatCompactVol(value)
+                    : `${value.toFixed(1)}%`
+                  : '',
+            },
+          },
           splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
         })
       }
@@ -900,6 +916,12 @@ export default function MarketKlineTerminal({
             color: p.muted,
             fontSize: 10,
             formatter: (v: number) => (hasCapitalFlow ? formatCompactFlowYuan(v, true) : v === 0 ? '0' : ''),
+          },
+          axisPointer: {
+            label: {
+              formatter: ({ value }: { value: unknown }) =>
+                typeof value === 'number' && hasCapitalFlow ? formatCompactFlowYuan(value, true) : '0',
+            },
           },
           splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
         })
@@ -1739,7 +1761,11 @@ export default function MarketKlineTerminal({
                 </>
               ) : capitalFlow.hasData ? (
                 <span className="mp-kterm-flow-src">
-                  该{activeTfMeta.unit}暂无资金流（已覆盖 {capitalFlow.earliestDate} ~ {capitalFlow.latestDate}，共 {capitalFlow.validBars} 日）
+                  {timeframe === 'day' &&
+                  isShowingLatest &&
+                  (capitalFlow.kind === 'ETF_SHARE_FLOW' || capitalFlow.kind === 'INDEX_MARGIN_FLOW')
+                    ? `今日官方数据次日早间(T+1)披露（已覆盖 ${capitalFlow.earliestDate} ~ ${capitalFlow.latestDate}，共 ${capitalFlow.validBars} 日）`
+                    : `该${activeTfMeta.unit}暂无资金流（已覆盖 ${capitalFlow.earliestDate} ~ ${capitalFlow.latestDate}，共 ${capitalFlow.validBars} 日）`}
                 </span>
               ) : (
                 <span className="mp-kterm-flow-src">
