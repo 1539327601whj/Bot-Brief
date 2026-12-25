@@ -734,6 +734,7 @@ public class MarketQuotesService {
 
             LinkedHashSet<String> targets = new LinkedHashSet<>(collectCoreTencentSymbols());
             targets.addAll(klineRepository.findPortfolioTencentSymbols());
+            targets.addAll(klineRepository.findWatchlistTencentSymbols());
             targets.addAll(existingStats.keySet());
 
             int skipped = 0;

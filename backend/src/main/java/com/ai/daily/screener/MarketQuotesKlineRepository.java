@@ -239,6 +239,26 @@ public class MarketQuotesKlineRepository {
         }
     }
 
+    /** 读取用户云端自选/重点关注池里去重后的 6 位 A 股与 ETF 代码，供收盘日 K 持久化同步一并覆盖。 */
+    public List<String> findWatchlistTencentSymbols() {
+        try {
+            return jdbcTemplate.query(
+                    "SELECT DISTINCT raw_code FROM user_watchlist_item",
+                    (rs, i) -> {
+                        String raw = rs.getString("raw_code");
+                        if (raw == null || !raw.trim().matches("\\d{6}")) return null;
+                        String clean = raw.trim();
+                        String m = com.ai.daily.warehouse.InstrumentCode.guessMarket(clean);
+                        if ("SH".equals(m) || "SZ".equals(m) || "BJ".equals(m)) {
+                            return m.toLowerCase() + clean;
+                        }
+                        return null;
+                    }).stream().filter(s -> s != null && !s.isBlank()).distinct().toList();
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
     public long countAll() {
         Long n = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM market_quotes_kline_daily", Long.class);
         return n == null ? 0L : n;

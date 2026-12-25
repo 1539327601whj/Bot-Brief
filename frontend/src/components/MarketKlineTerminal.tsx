@@ -68,6 +68,12 @@ export interface KlineSidebarItem {
   badge?: string
 }
 
+export interface FocusTogglePayload {
+  code: string
+  name: string
+  assetType?: QuoteAssetType
+}
+
 interface Props {
   mode: 'modal' | 'embedded'
   open?: boolean
@@ -78,6 +84,9 @@ interface Props {
   enableRemoteSearch?: boolean
   showGlobalSync?: boolean
   isAdmin?: boolean
+  focusedCodes?: ReadonlySet<string>
+  focusPendingCode?: string | null
+  onToggleFocus?: (item: FocusTogglePayload) => void
   onSelectCode: (code: string, extraItem?: KlineSidebarItem) => void
   onClose?: () => void
 }
@@ -218,6 +227,12 @@ function assetTypeLabel(type?: QuoteAssetType): string {
   return '标的'
 }
 
+function isFocusableEquityCode(code: string | null | undefined, assetType?: QuoteAssetType): boolean {
+  if (!code) return false
+  if (assetType === 'INDEX' || assetType === 'GLOBAL') return false
+  return /^[01345689]\d{5}$/.test(code.trim())
+}
+
 function readTerminalPalette(el: HTMLElement): TerminalPalette {
   const cs = getComputedStyle(el)
   const v = (name: string) => cs.getPropertyValue(name).trim()
@@ -255,6 +270,9 @@ export default function MarketKlineTerminal({
   enableRemoteSearch = true,
   showGlobalSync = false,
   isAdmin = false,
+  focusedCodes,
+  focusPendingCode = null,
+  onToggleFocus,
   onSelectCode,
   onClose,
 }: Props) {
@@ -1218,6 +1236,15 @@ export default function MarketKlineTerminal({
   const titleName = data?.name || activeItem?.name || activeCode || '未选择标的'
   const titleRegion = data?.regionTag || activeItem?.subtitle || '市场行情'
   const isExpanded = isFullscreen || isMaximized
+  const activeAssetType: QuoteAssetType | undefined = activeItem?.assetType
+  const canToggleActiveFocus = Boolean(
+    onToggleFocus && activeCode && isFocusableEquityCode(activeCode, activeAssetType),
+  )
+  const normalizedActiveCode = (activeCode ?? '').trim().toUpperCase()
+  const isActiveFocused = Boolean(normalizedActiveCode && focusedCodes?.has(normalizedActiveCode))
+  const isActiveFocusPending = Boolean(
+    normalizedActiveCode && focusPendingCode?.toUpperCase() === normalizedActiveCode,
+  )
 
   const handlePickRemoteHit = (hit: QuoteSearchHit) => {
     const item: KlineSidebarItem = {
@@ -1288,14 +1315,18 @@ export default function MarketKlineTerminal({
           </div>
           <div className="mp-kterm-sb-list" role="listbox" aria-label="标的切换列表">
             {filteredItems.map(b => {
-              const isSelected = b.code.toUpperCase() === (activeCode ?? '').toUpperCase()
+              const normCode = b.code.trim().toUpperCase()
+              const isSelected = normCode === normalizedActiveCode
               const bScale = b.priceScale ?? (b.code === 'fx_susdcnh' ? 4 : b.assetType === 'ETF' ? 3 : 2)
               const tone = pctTone(b.pctChange)
+              const rowFocusable = Boolean(onToggleFocus && isFocusableEquityCode(b.code, b.assetType))
+              const rowFocused = Boolean(focusedCodes?.has(normCode))
+              const rowFocusPending = focusPendingCode?.toUpperCase() === normCode
               return (
-                <button
+                <div
                   key={b.code}
-                  type="button"
                   role="option"
+                  tabIndex={0}
                   aria-selected={isSelected}
                   className={`mp-kterm-sb-row ${isSelected ? 'is-active' : ''}`}
                   title={b.tooltip}
@@ -1303,9 +1334,35 @@ export default function MarketKlineTerminal({
                     setSyncNotice('')
                     onSelectCode(b.code, b)
                   }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      setSyncNotice('')
+                      onSelectCode(b.code, b)
+                    }
+                  }}
                 >
                   <div className="mp-kterm-sb-namecol">
                     <div className="mp-kterm-sb-nameline">
+                      {rowFocusable && (
+                        <button
+                          type="button"
+                          className={`mp-kterm-sb-star ${rowFocused ? 'is-focused' : ''}`}
+                          disabled={rowFocusPending}
+                          title={rowFocused ? `取消重点关注 ${b.name}` : `加入重点关注 ${b.name}`}
+                          aria-label={rowFocused ? `取消重点关注 ${b.name}` : `加入重点关注 ${b.name}`}
+                          onClick={e => {
+                            e.stopPropagation()
+                            onToggleFocus?.({
+                              code: b.code,
+                              name: b.name,
+                              assetType: b.assetType,
+                            })
+                          }}
+                        >
+                          {rowFocused ? '★' : '☆'}
+                        </button>
+                      )}
                       <span className="mp-kterm-sb-name">{b.name}</span>
                       {b.badge && <span className="mp-kterm-sb-badge">{b.badge}</span>}
                     </div>
@@ -1317,7 +1374,7 @@ export default function MarketKlineTerminal({
                   <span className={`mp-kterm-sb-pct ${tone}`}>
                     {formatSignedPct(b.pctChange)}
                   </span>
-                </button>
+                </div>
               )
             })}
 
@@ -1326,25 +1383,57 @@ export default function MarketKlineTerminal({
                 <div className="mp-kterm-sb-divider">
                   {searchingRemote ? '正在检索全市场股票/ETF...' : '全市场代码查找结果（点击直看 K 线）'}
                 </div>
-                {remoteHits.map(hit => (
-                  <button
-                    key={`${hit.assetType}-${hit.code}`}
-                    type="button"
-                    className="mp-kterm-sb-row is-remote"
-                    onClick={() => handlePickRemoteHit(hit)}
-                  >
-                    <div className="mp-kterm-sb-namecol">
-                      <div className="mp-kterm-sb-nameline">
-                        <span className="mp-kterm-sb-name">{hit.name}</span>
-                        <span className="mp-kterm-sb-badge">{assetTypeLabel(hit.assetType)}</span>
+                {remoteHits.map(hit => {
+                  const hitCode = hit.code.trim().toUpperCase()
+                  const hitFocusable = Boolean(onToggleFocus && isFocusableEquityCode(hit.code, hit.assetType))
+                  const hitFocused = Boolean(focusedCodes?.has(hitCode))
+                  return (
+                    <div
+                      key={`${hit.assetType}-${hit.code}`}
+                      role="option"
+                      tabIndex={0}
+                      aria-selected={false}
+                      className="mp-kterm-sb-row is-remote"
+                      onClick={() => handlePickRemoteHit(hit)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          handlePickRemoteHit(hit)
+                        }
+                      }}
+                    >
+                      <div className="mp-kterm-sb-namecol">
+                        <div className="mp-kterm-sb-nameline">
+                          {hitFocusable && (
+                            <button
+                              type="button"
+                              className={`mp-kterm-sb-star is-visible ${hitFocused ? 'is-focused' : ''}`}
+                              disabled={focusPendingCode?.toUpperCase() === hitCode}
+                              title={hitFocused ? `取消重点关注 ${hit.name}` : `加入重点关注 ${hit.name}`}
+                              aria-label={hitFocused ? `取消重点关注 ${hit.name}` : `加入重点关注 ${hit.name}`}
+                              onClick={e => {
+                                e.stopPropagation()
+                                onToggleFocus?.({
+                                  code: hit.code,
+                                  name: hit.name,
+                                  assetType: hit.assetType,
+                                })
+                              }}
+                            >
+                              {hitFocused ? '★' : '☆'}
+                            </button>
+                          )}
+                          <span className="mp-kterm-sb-name">{hit.name}</span>
+                          <span className="mp-kterm-sb-badge">{assetTypeLabel(hit.assetType)}</span>
+                        </div>
+                        <span className="mp-kterm-sb-code">
+                          {hit.code} · {hit.tag}
+                        </span>
                       </div>
-                      <span className="mp-kterm-sb-code">
-                        {hit.code} · {hit.tag}
-                      </span>
+                      <span className="mp-kterm-sb-code">看K线 →</span>
                     </div>
-                    <span className="mp-kterm-sb-code">看K线 →</span>
-                  </button>
-                ))}
+                  )
+                })}
                 {!searchingRemote && remoteHits.length === 0 && filteredItems.length === 0 && (
                   <div className="mp-kterm-sb-empty">
                     未找到匹配项；可直接输 6 位股票/ETF 代码按回车查 K 线
@@ -1416,6 +1505,31 @@ export default function MarketKlineTerminal({
             </div>
 
             <div className="mp-kterm-actions">
+              {canToggleActiveFocus && activeCode && (
+                <button
+                  type="button"
+                  className={`mp-kterm-btn ${isActiveFocused ? 'is-amber' : ''}`}
+                  disabled={isActiveFocusPending}
+                  onClick={() =>
+                    onToggleFocus?.({
+                      code: activeCode,
+                      name: titleName,
+                      assetType: activeAssetType,
+                    })
+                  }
+                  title={
+                    isActiveFocused
+                      ? '已加入「重点关注」（同步云端自选、日K与资金流持久化），点击移出'
+                      : '将当前标的加入「重点关注」（同步云端自选观察池）'
+                  }
+                >
+                  {isActiveFocusPending
+                    ? '保存中...'
+                    : isActiveFocused
+                      ? '★ 已重点关注'
+                      : '☆ 重点关注'}
+                </button>
+              )}
               <button
                 type="button"
                 className="mp-kterm-btn"

@@ -4,6 +4,7 @@ import com.ai.daily.portfolio.WatchlistRepository.WatchlistRow;
 import com.ai.daily.screener.AltQuoteSource;
 import com.ai.daily.screener.IndexFundPool;
 import com.ai.daily.screener.MarketDataClient;
+import com.ai.daily.screener.MarketQuotesEtfCatalog;
 import com.ai.daily.warehouse.InstrumentCode;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
@@ -34,7 +35,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class WatchlistService {
 
-    private static final int MAX_ITEMS = 40;
+    private static final int MAX_ITEMS = 60;
     private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
 
@@ -118,14 +119,14 @@ public class WatchlistService {
     }
 
     public List<WatchlistItemView> upsert(Long userId, UpsertWatchlistRequest req) {
-        if (req == null || req.rawCode() == null || !req.rawCode().trim().matches("^[0135689]\\d{5}$")) {
+        if (req == null || req.rawCode() == null || !req.rawCode().trim().matches("^[01345689]\\d{5}$")) {
             throw new IllegalArgumentException("请输入 6 位有效 A 股或 ETF 代码");
         }
         String code = req.rawCode().trim();
         List<WatchlistRow> current = watchlistRepository.listByUser(userId);
         boolean exists = current.stream().anyMatch(r -> code.equals(r.rawCode()));
         if (!exists && current.size() >= MAX_ITEMS) {
-            throw new IllegalArgumentException("自选观察池最多支持 " + MAX_ITEMS + " 只标的，请先精简后再添加");
+            throw new IllegalArgumentException("重点关注/自选观察池最多支持 " + MAX_ITEMS + " 只标的，请先精简后再添加");
         }
 
         String assetType = resolveAssetType(code, req.assetType());
@@ -160,7 +161,7 @@ public class WatchlistService {
     public List<WatchlistItemView> batchSync(Long userId, List<UpsertWatchlistRequest> items) {
         if (items != null) {
             for (UpsertWatchlistRequest item : items) {
-                if (item == null || item.rawCode() == null || !item.rawCode().trim().matches("^[0135689]\\d{5}$")) {
+                if (item == null || item.rawCode() == null || !item.rawCode().trim().matches("^[01345689]\\d{5}$")) {
                     continue;
                 }
                 try {
@@ -221,19 +222,39 @@ public class WatchlistService {
         if (requested != null && !requested.isBlank() && !requested.trim().equals(code)) {
             return requested.trim();
         }
+        MarketQuotesEtfCatalog.Entry catEntry = MarketQuotesEtfCatalog.byCode(code);
+        if (catEntry != null && catEntry.name() != null && !catEntry.name().isBlank()) {
+            return catEntry.name();
+        }
         if (indexFundPool != null) {
             IndexFundPool.Fund f = indexFundPool.byEtfCode(code);
             if (f != null && f.etfName() != null && !f.etfName().isBlank()) return f.etfName();
         }
         if (warehouseRepository != null) {
             try {
-                return warehouseRepository.findInstrumentByRaw(assetType, code)
+                String fromWarehouse = warehouseRepository.findInstrumentByRaw(assetType, code)
                         .or(() -> warehouseRepository.findInstrumentByRaw("ETF", code))
                         .or(() -> warehouseRepository.findInstrumentByRaw("STOCK", code))
                         .map(WarehouseRows.Instrument::name)
-                        .filter(n -> n != null && !n.isBlank())
-                        .orElse(code);
+                        .filter(n -> n != null && !n.isBlank() && !n.trim().equals(code))
+                        .orElse(null);
+                if (fromWarehouse != null) return fromWarehouse;
             } catch (Exception ignored) {}
+        }
+        if (altQuoteSource != null) {
+            try {
+                String m = InstrumentCode.guessMarket(code);
+                if (m != null) {
+                    Map<String, MarketDataClient.EtfQuote> quotes =
+                            altQuoteSource.fetchTencentQuotesBySymbols(List.of(m.toLowerCase(Locale.ROOT) + code));
+                    MarketDataClient.EtfQuote q = quotes.get(code);
+                    if (q != null && q.name() != null && !q.name().isBlank() && !q.name().trim().equals(code)) {
+                        return q.name().trim();
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("通过实时行情解析重点关注标的名称跳过 code={}: {}", code, e.getMessage());
+            }
         }
         return code;
     }

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import MarketKlineTerminal, { type KlineSidebarItem } from '../../components/MarketKlineTerminal'
+import MarketKlineTerminal, {
+  type FocusTogglePayload,
+  type KlineSidebarItem,
+} from '../../components/MarketKlineTerminal'
 import { useAuth } from '../../context/AuthContext'
 import {
   fetchMarketQuotesBoard,
@@ -10,13 +13,42 @@ import {
   type QuoteListItem,
   type QuoteSearchHit,
 } from '../../api/marketQuotes'
-import { fetchPortfolioOverview, type HoldingView } from '../../api/portfolio'
+import {
+  deletePortfolioWatchlist,
+  fetchPortfolioOverview,
+  fetchPortfolioWatchlist,
+  upsertPortfolioWatchlist,
+  type HoldingView,
+  type WatchlistItemView,
+} from '../../api/portfolio'
 import { formatPrice, formatSignedPct } from '../../utils/globalKlineTransform'
 import './MarketQuotesPage.css'
 
-type QuoteTabKey = 'holdings' | 'etfs' | 'indices' | 'stocks' | 'global'
+type QuoteTabKey = 'holdings' | 'etfs' | 'indices' | 'stocks' | 'global' | 'focus'
 type ViewMode = 'kline' | 'table'
 type EtfSortKey = 'mcap' | 'amount' | 'pct'
+
+const FOCUS_MAX_ITEMS = 60
+
+function isFocusableCode(code: string | null | undefined, assetType?: QuoteAssetType): boolean {
+  if (!code) return false
+  if (assetType === 'INDEX' || assetType === 'GLOBAL') return false
+  return /^[01345689]\d{5}$/.test(code.trim())
+}
+
+function inferEquityAssetType(code: string, requested?: QuoteAssetType): 'ETF' | 'STOCK' {
+  if (requested === 'ETF' || requested === 'STOCK') return requested
+  const clean = code.trim()
+  if (
+    clean.startsWith('51') ||
+    clean.startsWith('56') ||
+    clean.startsWith('58') ||
+    clean.startsWith('159')
+  ) {
+    return 'ETF'
+  }
+  return 'STOCK'
+}
 
 const ETF_SECTOR_ORDER = [
   '核心宽基',
@@ -100,14 +132,18 @@ function pctClass(v: number | null | undefined): string {
 export default function MarketQuotesPage() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'ADMIN'
+  const isDemoReadOnly = user?.accountType === 'DEMO' && !isAdmin
   const [searchParams, setSearchParams] = useSearchParams()
   const initialCodeParam = searchParams.get('code')?.trim() || ''
 
   const [board, setBoard] = useState<MarketQuotesBoardView | null>(null)
   const [holdings, setHoldings] = useState<HoldingView[]>([])
+  const [watchlist, setWatchlist] = useState<WatchlistItemView[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
+  const [focusToast, setFocusToast] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null)
+  const [focusPendingCode, setFocusPendingCode] = useState<string | null>(null)
 
   const [activeTab, setActiveTab] = useState<QuoteTabKey>('etfs')
   const [etfSector, setEtfSector] = useState<string>('全部')
@@ -121,16 +157,35 @@ export default function MarketQuotesPage() {
   const [lookupHits, setLookupHits] = useState<QuoteSearchHit[]>([])
   const [lookupOpen, setLookupOpen] = useState(false)
   const [searching, setSearching] = useState(false)
+
+  // 「重点关注」专属快速添加搜索框与常用速选面板
+  const [focusInput, setFocusInput] = useState('')
+  const [focusHits, setFocusHits] = useState<QuoteSearchHit[]>([])
+  const [focusOpen, setFocusOpen] = useState(false)
+  const [focusSearching, setFocusSearching] = useState(false)
+  const [showQuickPicker, setShowQuickPicker] = useState(false)
+
   const initializedRef = useRef(false)
+
+  const notifyFocus = useCallback((tone: 'ok' | 'err', text: string) => {
+    setFocusToast({ tone, text })
+  }, [])
+
+  useEffect(() => {
+    if (!focusToast) return
+    const timer = window.setTimeout(() => setFocusToast(null), 2800)
+    return () => window.clearTimeout(timer)
+  }, [focusToast])
 
   const loadAll = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true)
     else setLoading(true)
     setError('')
     try {
-      const [boardRes, pfRes] = await Promise.allSettled([
+      const [boardRes, pfRes, wlRes] = await Promise.allSettled([
         fetchMarketQuotesBoard(),
         fetchPortfolioOverview(),
+        fetchPortfolioWatchlist(),
       ])
       let loadedBoard: MarketQuotesBoardView | null = null
       let loadedHoldings: HoldingView[] = []
@@ -143,6 +198,9 @@ export default function MarketQuotesPage() {
       if (pfRes.status === 'fulfilled' && Array.isArray(pfRes.value?.holdings)) {
         loadedHoldings = pfRes.value.holdings.filter(h => h.shares > 0)
         setHoldings(loadedHoldings)
+      }
+      if (wlRes.status === 'fulfilled' && Array.isArray(wlRes.value)) {
+        setWatchlist(wlRes.value)
       }
 
       if (!initializedRef.current) {
@@ -167,7 +225,7 @@ export default function MarketQuotesPage() {
     void loadAll(false)
   }, [loadAll])
 
-  // 交易日盘中自动每 45 秒静默刷新左侧实时榜单报价（仅页面可见时触发）
+  // 交易日盘中自动每 45 秒静默刷新左侧实时榜单与重点关注报价（仅页面可见时触发）
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
@@ -181,6 +239,9 @@ export default function MarketQuotesPage() {
       if (!inSession) return
       void fetchMarketQuotesBoard()
         .then(fresh => setBoard(fresh))
+        .catch(() => {})
+      void fetchPortfolioWatchlist()
+        .then(list => setWatchlist(list))
         .catch(() => {})
     }, 45_000)
     return () => window.clearInterval(timer)
@@ -215,10 +276,96 @@ export default function MarketQuotesPage() {
     }
   }, [lookupInput])
 
+  // 「重点关注」添加栏实时联想（仅返回 A 股个股与场内 ETF）
+  useEffect(() => {
+    const q = focusInput.trim()
+    if (!q) {
+      setFocusHits([])
+      setFocusSearching(false)
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      setFocusSearching(true)
+      try {
+        const list = await searchMarketQuotes(q, 14)
+        if (!cancelled) {
+          const filtered = list.filter(h => isFocusableCode(h.code, h.assetType))
+          setFocusHits(filtered)
+          setFocusOpen(true)
+        }
+      } catch {
+        if (!cancelled) setFocusHits([])
+      } finally {
+        if (!cancelled) setFocusSearching(false)
+      }
+    }, 180)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [focusInput])
+
+  const focusedCodeSet = useMemo(
+    () => new Set(watchlist.map(w => w.rawCode.trim().toUpperCase())),
+    [watchlist],
+  )
+
+  const holdingsByCode = useMemo(() => {
+    const m = new Map<string, HoldingView>()
+    for (const h of holdings) {
+      m.set(h.rawCode.trim().toUpperCase(), h)
+    }
+    return m
+  }, [holdings])
+
+  const boardItemByCode = useMemo(() => {
+    const m = new Map<string, QuoteListItem>()
+    for (const q of board?.etfs ?? []) m.set(q.code.trim().toUpperCase(), q)
+    for (const q of board?.stocks ?? []) m.set(q.code.trim().toUpperCase(), q)
+    return m
+  }, [board])
+
   const holdingSidebarItems = useMemo<KlineSidebarItem[]>(
     () => holdings.map(holdingToSidebarItem),
     [holdings],
   )
+
+  const focusSidebarItems = useMemo<KlineSidebarItem[]>(() => {
+    return watchlist.map(w => {
+      const key = w.rawCode.trim().toUpperCase()
+      const holding = holdingsByCode.get(key)
+      const boardRef = boardItemByCode.get(key)
+      const scale = w.assetType === 'ETF' ? 3 : 2
+      const livePrice = w.livePrice ?? holding?.livePrice ?? boardRef?.price ?? null
+      const pctChange = w.pctChange ?? holding?.pctChange ?? boardRef?.pctChange ?? null
+      let subDetail = w.assetType === 'ETF' ? '场内ETF' : 'A股个股'
+      if (w.targetBuyPrice != null && w.targetBuyPrice > 0) {
+        subDetail = `目标 ${formatPrice(w.targetBuyPrice, scale)}`
+      } else if (w.note) {
+        subDetail = w.note
+      } else if (holding && holding.pnlPct != null) {
+        subDetail = `浮盈 ${holding.pnlPct > 0 ? '+' : ''}${holding.pnlPct.toFixed(1)}%`
+      } else if (w.premiumRatePct != null) {
+        subDetail = `溢价 ${formatSignedPct(w.premiumRatePct)}`
+      }
+      const tooltipParts = [`${w.name}（${w.rawCode}）`, w.assetType === 'ETF' ? 'ETF' : '个股']
+      if (w.targetBuyPrice != null) tooltipParts.push(`目标价 ${formatPrice(w.targetBuyPrice, scale)}`)
+      if (w.note) tooltipParts.push(`备注：${w.note}`)
+      return {
+        code: w.rawCode,
+        name: w.name,
+        subtitle: `${w.rawCode} · ${subDetail}`,
+        tooltip: tooltipParts.join(' · '),
+        assetType: w.assetType,
+        price: livePrice,
+        pctChange,
+        priceScale: scale,
+        costPrice: holding?.avgCost ?? null,
+        badge: holding ? '持' : w.assetType === 'ETF' ? 'ETF' : '股',
+      }
+    })
+  }, [watchlist, holdingsByCode, boardItemByCode])
   const etfSectorCounts = useMemo(() => {
     const counts = new Map<string, number>()
     for (const q of board?.etfs ?? []) {
@@ -282,6 +429,8 @@ export default function MarketQuotesPage() {
     switch (activeTab) {
       case 'holdings':
         return holdingSidebarItems
+      case 'focus':
+        return focusSidebarItems
       case 'indices':
         return indexSidebarItems
       case 'stocks':
@@ -291,20 +440,30 @@ export default function MarketQuotesPage() {
       default:
         return etfSidebarItems
     }
-  }, [activeTab, holdingSidebarItems, etfSidebarItems, indexSidebarItems, stockSidebarItems, globalSidebarItems])
+  }, [
+    activeTab,
+    holdingSidebarItems,
+    focusSidebarItems,
+    etfSidebarItems,
+    indexSidebarItems,
+    stockSidebarItems,
+    globalSidebarItems,
+  ])
 
-  // 把用户通过股票号/搜索框查过的标的置顶合并进当前左侧列表，方便来回切换
+  // 把用户通过股票号/搜索框查过的标的置顶合并进当前左侧列表（「重点关注」严格只展示已关注标的，避免混淆）
   const currentSidebarItems = useMemo<KlineSidebarItem[]>(() => {
-    if (pinnedItems.length === 0) return tabBaseItems
+    if (activeTab === 'focus' || pinnedItems.length === 0) return tabBaseItems
     const existing = new Set(tabBaseItems.map(i => i.code.toUpperCase()))
     const extra = pinnedItems.filter(p => !existing.has(p.code.toUpperCase()))
     return [...extra, ...tabBaseItems]
-  }, [tabBaseItems, pinnedItems])
+  }, [activeTab, tabBaseItems, pinnedItems])
 
   const sidebarTitle = useMemo(() => {
     switch (activeTab) {
       case 'holdings':
         return '我的持仓'
+      case 'focus':
+        return '重点关注'
       case 'indices':
         return '核心指数'
       case 'stocks':
@@ -330,16 +489,114 @@ export default function MarketQuotesPage() {
     const nextList =
       tab === 'holdings'
         ? holdingSidebarItems
-        : tab === 'indices'
-          ? indexSidebarItems
-          : tab === 'stocks'
-            ? stockSidebarItems
-            : tab === 'global'
-              ? globalSidebarItems
-              : etfSidebarItems
+        : tab === 'focus'
+          ? focusSidebarItems
+          : tab === 'indices'
+            ? indexSidebarItems
+            : tab === 'stocks'
+              ? stockSidebarItems
+              : tab === 'global'
+                ? globalSidebarItems
+                : etfSidebarItems
     if (nextList.length > 0 && !nextList.some(i => i.code === activeCode)) {
       setActiveCode(nextList[0].code)
     }
+  }
+
+  const handleToggleFocus = useCallback(
+    async (
+      payload: FocusTogglePayload,
+      opts?: { selectAfterAdd?: boolean; onlyAdd?: boolean },
+    ) => {
+      if (isDemoReadOnly) {
+        notifyFocus('err', '公开演示账号暂不支持修改云端重点关注列表')
+        return
+      }
+      const cleanCode = payload.code.trim()
+      if (!isFocusableCode(cleanCode, payload.assetType)) {
+        notifyFocus('err', '重点关注支持添加 6 位 A 股个股或场内 ETF 代码')
+        return
+      }
+      const upper = cleanCode.toUpperCase()
+      const alreadyFocused = focusedCodeSet.has(upper)
+
+      if (alreadyFocused && opts?.onlyAdd) {
+        if (opts.selectAfterAdd) {
+          setActiveCode(cleanCode)
+          setViewMode('kline')
+        }
+        notifyFocus('ok', `${payload.name || cleanCode}（${cleanCode}）已在重点关注列表中`)
+        return
+      }
+
+      setFocusPendingCode(upper)
+      try {
+        if (alreadyFocused) {
+          const updated = await deletePortfolioWatchlist(cleanCode)
+          setWatchlist(updated)
+          const label = payload.name && payload.name !== cleanCode ? `${payload.name}（${cleanCode}）` : cleanCode
+          notifyFocus('ok', `已从重点关注移出 ${label}`)
+          if (activeTab === 'focus' && activeCode?.toUpperCase() === upper) {
+            setActiveCode(updated.length > 0 ? updated[0].rawCode : null)
+          }
+        } else {
+          const assetType = inferEquityAssetType(cleanCode, payload.assetType)
+          const updated = await upsertPortfolioWatchlist({
+            rawCode: cleanCode,
+            assetType,
+            name: payload.name && payload.name !== cleanCode ? payload.name : undefined,
+          })
+          setWatchlist(updated)
+          const saved = updated.find(w => w.rawCode.toUpperCase() === upper)
+          const displayName = saved?.name || payload.name || cleanCode
+          notifyFocus(
+            'ok',
+            `已将 ${displayName}（${cleanCode}）加入重点关注（已同步云端自选、资金流与日K）`,
+          )
+          if (opts?.selectAfterAdd) {
+            setActiveCode(cleanCode)
+            setViewMode('kline')
+          }
+        }
+      } catch (err) {
+        notifyFocus('err', err instanceof Error ? err.message : '更新重点关注失败，请稍后重试')
+      } finally {
+        setFocusPendingCode(null)
+      }
+    },
+    [isDemoReadOnly, focusedCodeSet, activeTab, activeCode, notifyFocus],
+  )
+
+  const handleFocusPickHit = (hit: QuoteSearchHit) => {
+    setFocusInput('')
+    setFocusHits([])
+    setFocusOpen(false)
+    void handleToggleFocus(
+      { code: hit.code, name: hit.name, assetType: hit.assetType },
+      { selectAfterAdd: true, onlyAdd: true },
+    )
+  }
+
+  const handleFocusSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (focusHits.length > 0) {
+      const firstUnstarred = focusHits.find(h => !focusedCodeSet.has(h.code.trim().toUpperCase()))
+      handleFocusPickHit(firstUnstarred || focusHits[0])
+      return
+    }
+    const raw = focusInput.trim()
+    if (!raw) return
+    if (!isFocusableCode(raw)) {
+      notifyFocus('err', '请输入有效的 6 位 A 股或 ETF 代码，或从下拉结果中选择')
+      return
+    }
+    setFocusInput('')
+    setFocusHits([])
+    setFocusOpen(false)
+    void handleToggleFocus(
+      { code: raw, name: raw, assetType: inferEquityAssetType(raw) },
+      { selectAfterAdd: true, onlyAdd: true },
+    )
   }
 
   const handleSelectCode = useCallback(
@@ -400,13 +657,17 @@ export default function MarketQuotesPage() {
     })
   }
 
-  const tabs: { key: QuoteTabKey; label: string; count: number }[] = [
+  const tabs: { key: QuoteTabKey; label: string; count: number; isFocus?: boolean }[] = [
     ...(holdings.length > 0 ? [{ key: 'holdings' as const, label: '我的持仓', count: holdings.length }] : []),
     { key: 'etfs', label: '全行业 ETF', count: board?.etfs.length ?? 0 },
     { key: 'indices', label: '核心指数', count: indexSidebarItems.length },
     { key: 'stocks', label: '龙头个股', count: stockSidebarItems.length },
     { key: 'global', label: '全球跨市场', count: globalSidebarItems.length },
+    { key: 'focus', label: '★ 重点关注', count: watchlist.length, isFocus: true },
   ]
+
+  const quickPickStocks = useMemo(() => (board?.stocks ?? []).slice(0, 12), [board?.stocks])
+  const quickPickEtfs = useMemo(() => (board?.etfs ?? []).slice(0, 10), [board?.etfs])
 
   const showMarketCapCol = activeTab === 'etfs' || activeTab === 'stocks'
 
@@ -424,6 +685,34 @@ export default function MarketQuotesPage() {
         extraSub: `成本 ${formatPrice(h.avgCost, h.assetType === 'ETF' ? 3 : 2)}`,
         scale: h.assetType === 'ETF' ? 3 : 2,
       }))
+    }
+    if (activeTab === 'focus') {
+      return watchlist.map(w => {
+        const key = w.rawCode.trim().toUpperCase()
+        const holding = holdingsByCode.get(key)
+        const boardRef = boardItemByCode.get(key)
+        const scale = w.assetType === 'ETF' ? 3 : 2
+        const targetLabel =
+          w.targetBuyPrice != null && w.targetBuyPrice > 0
+            ? `目标 ${formatPrice(w.targetBuyPrice, scale)}`
+            : w.note || (holding ? '已持仓' : '--')
+        const subLabel =
+          w.premiumRatePct != null
+            ? `溢价 ${formatSignedPct(w.premiumRatePct)}`
+            : w.updatedAt || '--'
+        return {
+          code: w.rawCode,
+          name: w.name,
+          tag: holding ? '已持仓 · 云端自选' : w.assetType === 'ETF' ? '场内ETF' : 'A股个股',
+          assetType: w.assetType as QuoteAssetType,
+          price: w.livePrice ?? holding?.livePrice ?? boardRef?.price ?? null,
+          pctChange: w.pctChange ?? holding?.pctChange ?? boardRef?.pctChange ?? null,
+          marketCapLabel: '--',
+          extraLabel: targetLabel,
+          extraSub: subLabel,
+          scale,
+        }
+      })
     }
     const list =
       activeTab === 'indices'
@@ -445,7 +734,7 @@ export default function MarketQuotesPage() {
       extraSub: q.premiumRatePct != null ? `溢价 ${formatSignedPct(q.premiumRatePct)}` : q.quoteTime || '--',
       scale: q.priceScale,
     }))
-  }, [activeTab, board, holdings, filteredSortedEtfs])
+  }, [activeTab, board, holdings, watchlist, holdingsByCode, boardItemByCode, filteredSortedEtfs])
 
   return (
     <div className="mq-page">
@@ -458,7 +747,7 @@ export default function MarketQuotesPage() {
               type="button"
               role="tab"
               aria-selected={activeTab === t.key}
-              className={`mq-tab-btn ${activeTab === t.key ? 'is-active' : ''}`}
+              className={`mq-tab-btn ${t.isFocus ? 'is-focus' : ''} ${activeTab === t.key ? 'is-active' : ''}`}
               onClick={() => handleSelectTab(t.key)}
             >
               <span>{t.label}</span>
@@ -492,23 +781,51 @@ export default function MarketQuotesPage() {
                 {searching && lookupHits.length === 0 ? (
                   <div className="mq-search-empty">正在检索全市场股票与 ETF...</div>
                 ) : (
-                  lookupHits.map(hit => (
-                    <button
-                      key={`${hit.assetType}-${hit.code}`}
-                      type="button"
-                      className="mq-search-item"
-                      onMouseDown={e => {
-                        e.preventDefault()
-                        handlePickLookup(hit)
-                      }}
-                    >
-                      <span className="mq-hit-code">{hit.code}</span>
-                      <span className="mq-hit-name">{hit.name}</span>
-                      <span className="mq-hit-tag">
-                        {assetBadgeLabel(hit.assetType)} · {hit.tag}
-                      </span>
-                    </button>
-                  ))
+                  lookupHits.map(hit => {
+                    const hitKey = hit.code.trim().toUpperCase()
+                    const canFocus = isFocusableCode(hit.code, hit.assetType)
+                    const isFocused = focusedCodeSet.has(hitKey)
+                    return (
+                      <div
+                        key={`${hit.assetType}-${hit.code}`}
+                        className="mq-search-item-row"
+                      >
+                        <button
+                          type="button"
+                          className="mq-search-item"
+                          onMouseDown={e => {
+                            e.preventDefault()
+                            handlePickLookup(hit)
+                          }}
+                        >
+                          <span className="mq-hit-code">{hit.code}</span>
+                          <span className="mq-hit-name">{hit.name}</span>
+                          <span className="mq-hit-tag">
+                            {assetBadgeLabel(hit.assetType)} · {hit.tag}
+                          </span>
+                        </button>
+                        {canFocus && (
+                          <button
+                            type="button"
+                            className={`mq-hit-star ${isFocused ? 'is-focused' : ''}`}
+                            disabled={focusPendingCode === hitKey}
+                            title={isFocused ? `取消重点关注 ${hit.name}` : `加入重点关注 ${hit.name}`}
+                            onMouseDown={e => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              void handleToggleFocus({
+                                code: hit.code,
+                                name: hit.name,
+                                assetType: hit.assetType,
+                              })
+                            }}
+                          >
+                            {isFocused ? '★' : '☆'}
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })
                 )}
               </div>
             )}
@@ -581,10 +898,220 @@ export default function MarketQuotesPage() {
         </div>
       )}
 
+      {activeTab === 'focus' && (
+        <div className="mq-focus-toolbar" aria-label="重点关注添加与管理">
+          <div className="mq-focus-toolbar-top">
+            <div className="mq-focus-search-wrap">
+              <form onSubmit={handleFocusSubmit} className="mq-search-form">
+                <input
+                  type="text"
+                  value={focusInput}
+                  onChange={e => setFocusInput(e.target.value)}
+                  onFocus={() => {
+                    if (focusHits.length > 0) setFocusOpen(true)
+                  }}
+                  onBlur={() => window.setTimeout(() => setFocusOpen(false), 180)}
+                  placeholder="搜索并添加任意 A 股或 ETF 到重点关注（代码 / 名称 / 拼音，如 600519、寒武纪、510300）"
+                  className="mq-search-input"
+                  aria-label="搜索添加重点关注标的"
+                />
+                <button
+                  type="submit"
+                  className="mq-focus-add-btn"
+                  disabled={focusPendingCode !== null}
+                >
+                  + 加入重点关注
+                </button>
+              </form>
+
+              {focusOpen && (focusSearching || focusHits.length > 0) && (
+                <div className="mq-search-dropdown" role="listbox">
+                  {focusSearching && focusHits.length === 0 ? (
+                    <div className="mq-search-empty">正在检索全市场 A 股与 ETF...</div>
+                  ) : (
+                    focusHits.map(hit => {
+                      const key = hit.code.trim().toUpperCase()
+                      const isFocused = focusedCodeSet.has(key)
+                      return (
+                        <button
+                          key={`focus-${hit.assetType}-${hit.code}`}
+                          type="button"
+                          className="mq-search-item"
+                          onMouseDown={e => {
+                            e.preventDefault()
+                            handleFocusPickHit(hit)
+                          }}
+                        >
+                          <span className="mq-hit-code">{hit.code}</span>
+                          <span className="mq-hit-name">{hit.name}</span>
+                          <span className="mq-hit-tag">
+                            {assetBadgeLabel(hit.assetType)} · {hit.tag}
+                          </span>
+                          <span className={`mq-focus-pick-pill ${isFocused ? 'is-focused' : ''}`}>
+                            {isFocused ? '★ 已关注' : '+ 关注'}
+                          </span>
+                        </button>
+                      )
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="mq-focus-meta">
+              <span className="mq-focus-meta-count">
+                已关注 <strong>{watchlist.length}</strong> / {FOCUS_MAX_ITEMS} 只
+              </span>
+              <span className="mq-focus-meta-sep">·</span>
+              <span className="mq-focus-meta-tip">同步云端自选、日K与资金流持久化</span>
+              {watchlist.length > 0 && (
+                <button
+                  type="button"
+                  className={`mq-sector-btn ${showQuickPicker ? 'is-active' : ''}`}
+                  onClick={() => setShowQuickPicker(v => !v)}
+                >
+                  {showQuickPicker ? '收起常用速选' : '+ 常用标的速选'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showQuickPicker && watchlist.length > 0 && (quickPickStocks.length > 0 || quickPickEtfs.length > 0) && (
+            <div className="mq-quick-picker">
+              {quickPickStocks.length > 0 && (
+                <div className="mq-quick-row">
+                  <span className="mq-quick-label">热门个股</span>
+                  <div className="mq-quick-chips">
+                    {quickPickStocks.map(q => {
+                      const key = q.code.toUpperCase()
+                      const isFocused = focusedCodeSet.has(key)
+                      return (
+                        <button
+                          key={`qp-s-${q.code}`}
+                          type="button"
+                          className={`mq-quick-chip ${isFocused ? 'is-focused' : ''}`}
+                          disabled={focusPendingCode === key}
+                          onClick={() =>
+                            void handleToggleFocus(
+                              { code: q.code, name: q.name, assetType: 'STOCK' },
+                              { selectAfterAdd: !isFocused },
+                            )
+                          }
+                        >
+                          <span>{isFocused ? '★' : '+'}</span>
+                          <span>{q.name}</span>
+                          <em className="mq-quick-code">{q.code}</em>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+              {quickPickEtfs.length > 0 && (
+                <div className="mq-quick-row">
+                  <span className="mq-quick-label">旗舰 ETF</span>
+                  <div className="mq-quick-chips">
+                    {quickPickEtfs.map(q => {
+                      const key = q.code.toUpperCase()
+                      const isFocused = focusedCodeSet.has(key)
+                      return (
+                        <button
+                          key={`qp-e-${q.code}`}
+                          type="button"
+                          className={`mq-quick-chip ${isFocused ? 'is-focused' : ''}`}
+                          disabled={focusPendingCode === key}
+                          onClick={() =>
+                            void handleToggleFocus(
+                              { code: q.code, name: q.name, assetType: 'ETF' },
+                              { selectAfterAdd: !isFocused },
+                            )
+                          }
+                        >
+                          <span>{isFocused ? '★' : '+'}</span>
+                          <span>{q.name}</span>
+                          <em className="mq-quick-code">{q.code}</em>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {focusToast && (
+        <div className={`mq-focus-toast ${focusToast.tone === 'err' ? 'is-err' : 'is-ok'}`}>
+          {focusToast.text}
+        </div>
+      )}
+
       {error && <div className="mq-error-banner">{error}</div>}
 
       {loading && !board ? (
         <div className="mq-loading-box">正在加载全市场行情列表与实时报价...</div>
+      ) : activeTab === 'focus' && watchlist.length === 0 ? (
+        <section className="mq-focus-empty" aria-label="重点关注空状态引导">
+          <div className="mq-focus-empty-title">尚未添加「重点关注」标的</div>
+          <p className="mq-focus-empty-desc">
+            可在上方搜索框输入任意 A 股代码 / 名称 / 拼音加入重点关注，或在任意 K 线看盘页点击右上角「☆ 重点关注」一键收藏；加入后自动同步至云端自选观察池，并开启收盘日 K 与资金流持久化跟踪。
+          </p>
+          {(quickPickStocks.length > 0 || quickPickEtfs.length > 0) && (
+            <div className="mq-quick-picker is-inline">
+              {quickPickStocks.length > 0 && (
+                <div className="mq-quick-row">
+                  <span className="mq-quick-label">速选龙头个股</span>
+                  <div className="mq-quick-chips">
+                    {quickPickStocks.map(q => (
+                      <button
+                        key={`empty-s-${q.code}`}
+                        type="button"
+                        className="mq-quick-chip"
+                        disabled={focusPendingCode === q.code.toUpperCase()}
+                        onClick={() =>
+                          void handleToggleFocus(
+                            { code: q.code, name: q.name, assetType: 'STOCK' },
+                            { selectAfterAdd: true, onlyAdd: true },
+                          )
+                        }
+                      >
+                        <span>+</span>
+                        <span>{q.name}</span>
+                        <em className="mq-quick-code">{q.code}</em>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {quickPickEtfs.length > 0 && (
+                <div className="mq-quick-row">
+                  <span className="mq-quick-label">速选旗舰 ETF</span>
+                  <div className="mq-quick-chips">
+                    {quickPickEtfs.map(q => (
+                      <button
+                        key={`empty-e-${q.code}`}
+                        type="button"
+                        className="mq-quick-chip"
+                        disabled={focusPendingCode === q.code.toUpperCase()}
+                        onClick={() =>
+                          void handleToggleFocus(
+                            { code: q.code, name: q.name, assetType: 'ETF' },
+                            { selectAfterAdd: true, onlyAdd: true },
+                          )
+                        }
+                      >
+                        <span>+</span>
+                        <span>{q.name}</span>
+                        <em className="mq-quick-code">{q.code}</em>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       ) : viewMode === 'kline' ? (
         <div className="mq-terminal-host">
           <MarketKlineTerminal
@@ -592,10 +1119,17 @@ export default function MarketQuotesPage() {
             activeCode={activeCode}
             items={currentSidebarItems}
             sidebarTitle={sidebarTitle}
-            sidebarPlaceholder="过滤当前列表或输 6 位股票/ETF代码"
+            sidebarPlaceholder={
+              activeTab === 'focus'
+                ? '过滤已关注列表或搜全市场股票/ETF'
+                : '过滤当前列表或输 6 位股票/ETF代码'
+            }
             enableRemoteSearch={true}
             showGlobalSync={activeTab === 'global'}
             isAdmin={isAdmin}
+            focusedCodes={focusedCodeSet}
+            focusPendingCode={focusPendingCode}
+            onToggleFocus={item => void handleToggleFocus(item)}
             onSelectCode={handleSelectCode}
           />
         </div>
@@ -615,51 +1149,86 @@ export default function MarketQuotesPage() {
                   <th className="mq-num">最新价</th>
                   <th className="mq-num">今日涨跌</th>
                   {showMarketCapCol && <th className="mq-num">市值规模</th>}
-                  <th className="mq-num">{activeTab === 'holdings' ? '累计浮盈' : '成交额'}</th>
+                  <th className="mq-num">
+                    {activeTab === 'holdings'
+                      ? '累计浮盈'
+                      : activeTab === 'focus'
+                        ? '目标价 / 备注'
+                        : '成交额'}
+                  </th>
                   <th className="mq-num">{activeTab === 'holdings' ? '成本价' : '溢价 / 时间'}</th>
                   <th className="mq-num">操作</th>
                 </tr>
               </thead>
               <tbody>
-                {currentBoardRows.map(row => (
-                  <tr
-                    key={row.code}
-                    className={row.code === activeCode ? 'is-selected' : ''}
-                    onClick={() => {
-                      setActiveCode(row.code)
-                      setViewMode('kline')
-                    }}
-                  >
-                    <td className="mq-code">{row.code}</td>
-                    <td className="mq-name">{row.name}</td>
-                    <td>
-                      <span className="mq-tag">{assetBadgeLabel(row.assetType)}</span>
-                      <span className="mq-subtag">{row.tag}</span>
-                    </td>
-                    <td className={`mq-num mq-bold ${pctClass(row.pctChange)}`}>
-                      {formatPrice(row.price, row.scale)}
-                    </td>
-                    <td className={`mq-num mq-bold ${pctClass(row.pctChange)}`}>
-                      {formatSignedPct(row.pctChange)}
-                    </td>
-                    {showMarketCapCol && <td className="mq-num mq-bold">{row.marketCapLabel}</td>}
-                    <td className="mq-num">{row.extraLabel}</td>
-                    <td className="mq-num mq-muted">{row.extraSub}</td>
-                    <td className="mq-num">
-                      <button
-                        type="button"
-                        className="mq-row-btn"
-                        onClick={e => {
-                          e.stopPropagation()
-                          setActiveCode(row.code)
-                          setViewMode('kline')
-                        }}
-                      >
-                        看K线
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {currentBoardRows.map(row => {
+                  const rowKey = row.code.trim().toUpperCase()
+                  const canFocus = isFocusableCode(row.code, row.assetType)
+                  const isFocused = focusedCodeSet.has(rowKey)
+                  return (
+                    <tr
+                      key={row.code}
+                      className={row.code === activeCode ? 'is-selected' : ''}
+                      onClick={() => {
+                        setActiveCode(row.code)
+                        setViewMode('kline')
+                      }}
+                    >
+                      <td className="mq-code">{row.code}</td>
+                      <td className="mq-name">{row.name}</td>
+                      <td>
+                        <span className="mq-tag">{assetBadgeLabel(row.assetType)}</span>
+                        <span className="mq-subtag">{row.tag}</span>
+                      </td>
+                      <td className={`mq-num mq-bold ${pctClass(row.pctChange)}`}>
+                        {formatPrice(row.price, row.scale)}
+                      </td>
+                      <td className={`mq-num mq-bold ${pctClass(row.pctChange)}`}>
+                        {formatSignedPct(row.pctChange)}
+                      </td>
+                      {showMarketCapCol && <td className="mq-num mq-bold">{row.marketCapLabel}</td>}
+                      <td className="mq-num">{row.extraLabel}</td>
+                      <td className="mq-num mq-muted">{row.extraSub}</td>
+                      <td className="mq-num">
+                        <div className="mq-row-actions">
+                          {canFocus && (
+                            <button
+                              type="button"
+                              className={`mq-row-focus-btn ${isFocused ? 'is-focused' : ''}`}
+                              disabled={focusPendingCode === rowKey}
+                              onClick={e => {
+                                e.stopPropagation()
+                                void handleToggleFocus({
+                                  code: row.code,
+                                  name: row.name,
+                                  assetType: row.assetType,
+                                })
+                              }}
+                              title={isFocused ? '从重点关注中移出' : '加入重点关注'}
+                            >
+                              {activeTab === 'focus'
+                                ? '移出'
+                                : isFocused
+                                  ? '★ 已关注'
+                                  : '☆ 关注'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="mq-row-btn"
+                            onClick={e => {
+                              e.stopPropagation()
+                              setActiveCode(row.code)
+                              setViewMode('kline')
+                            }}
+                          >
+                            看K线
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
