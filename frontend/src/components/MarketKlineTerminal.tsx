@@ -30,6 +30,7 @@ import {
   computeBetweenBarsStats,
   computePriceDistance,
   computeSinceBarStats,
+  computeTightFlowAxisBounds,
   computeWindowIndices,
   formatCompactFlowYuan,
   formatCompactVol,
@@ -37,6 +38,9 @@ import {
   formatSignedPct,
   formatSignedPrice,
   formatSignedUnits,
+  invertSignedSqrt,
+  signedSqrtTransform,
+  type FlowScaleMode,
   type KlineTimeframe,
   type KlineWindowPreset,
   type TerminalBar,
@@ -301,6 +305,7 @@ export default function MarketKlineTerminal({
   })
   const [showSubPane, setShowSubPane] = useState(true)
   const [showFlowPane, setShowFlowPane] = useState(true)
+  const [flowScaleMode, setFlowScaleMode] = useState<FlowScaleMode>('compress')
   const [showCostLine, setShowCostLine] = useState(true)
 
   const [loading, setLoading] = useState(false)
@@ -934,6 +939,10 @@ export default function MarketKlineTerminal({
         }
       })
       const subMa = bars.map(b => b.subMa20)
+      const isCompressFlow = flowScaleMode === 'compress'
+      const toFlowPlotVal = (v: number) => (isCompressFlow ? signedSqrtTransform(v) : v)
+      const fromFlowPlotVal = (v: number) => (isCompressFlow ? invertSignedSqrt(v) : v)
+
       const flowData = bars.map(b => {
         if (b.netFlowYuan === null) return null
         if (b.netFlowYuan === 0) {
@@ -948,14 +957,16 @@ export default function MarketKlineTerminal({
         }
         const isInflow = b.netFlowYuan > 0
         return {
-          value: b.netFlowYuan,
+          value: toFlowPlotVal(b.netFlowYuan),
           itemStyle: {
             color: isInflow ? p.up : p.down,
             opacity: 0.88,
           },
         }
       })
-      const flowCum5Data = bars.map(b => b.flowCum5)
+      const flowCum5Data = bars.map(b =>
+        b.flowCum5 === null ? null : toFlowPlotVal(b.flowCum5),
+      )
       const { startIndex, endIndex } = computeWindowIndices(bars.length, timeframe, windowPreset)
       const zoomSpan = manualZoomRef.current
         ? { start: manualZoomRef.current.start, end: manualZoomRef.current.end }
@@ -1087,11 +1098,13 @@ export default function MarketKlineTerminal({
           type: 'value' as const,
           gridIndex: flowGridIdx,
           scale: true,
-          splitNumber: 2,
+          splitNumber: 3,
           ...(hasCapitalFlow
             ? {
-                min: (v: { min: number }) => Math.min(0, v.min),
-                max: (v: { max: number }) => Math.max(0, v.max),
+                min: (v: { min: number; max: number }) =>
+                  computeTightFlowAxisBounds(v.min, v.max, flowScaleMode).min,
+                max: (v: { min: number; max: number }) =>
+                  computeTightFlowAxisBounds(v.min, v.max, flowScaleMode).max,
               }
             : { min: -1, max: 1 }),
           position: 'left' as const,
@@ -1100,12 +1113,15 @@ export default function MarketKlineTerminal({
           axisLabel: {
             color: p.muted,
             fontSize: 10,
-            formatter: (v: number) => (hasCapitalFlow ? formatCompactFlowYuan(v, true) : v === 0 ? '0' : ''),
+            formatter: (v: number) =>
+              hasCapitalFlow ? formatCompactFlowYuan(fromFlowPlotVal(v), true) : v === 0 ? '0' : '',
           },
           axisPointer: {
             label: {
               formatter: ({ value }: { value: unknown }) =>
-                typeof value === 'number' && hasCapitalFlow ? formatCompactFlowYuan(value, true) : '0',
+                typeof value === 'number' && hasCapitalFlow
+                  ? formatCompactFlowYuan(fromFlowPlotVal(value), true)
+                  : '0',
             },
           },
           splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
@@ -1115,11 +1131,13 @@ export default function MarketKlineTerminal({
           type: 'value' as const,
           gridIndex: flowGridIdx,
           scale: true,
-          splitNumber: 2,
+          splitNumber: 3,
           ...(hasCapitalFlow
             ? {
-                min: (v: { min: number }) => Math.min(0, v.min),
-                max: (v: { max: number }) => Math.max(0, v.max),
+                min: (v: { min: number; max: number }) =>
+                  computeTightFlowAxisBounds(v.min, v.max, flowScaleMode).min,
+                max: (v: { min: number; max: number }) =>
+                  computeTightFlowAxisBounds(v.min, v.max, flowScaleMode).max,
               }
             : { min: -1, max: 1 }),
           position: 'right' as const,
@@ -1128,7 +1146,8 @@ export default function MarketKlineTerminal({
           axisLabel: {
             color: p.amber,
             fontSize: 9.5,
-            formatter: (v: number) => (hasCapitalFlow ? formatCompactFlowYuan(v, true) : ''),
+            formatter: (v: number) =>
+              hasCapitalFlow ? formatCompactFlowYuan(fromFlowPlotVal(v), true) : '',
           },
           axisPointer: { show: false },
           splitLine: { show: false },
@@ -1427,6 +1446,7 @@ export default function MarketKlineTerminal({
     visibleMa,
     showSubPane,
     renderFlowPane,
+    flowScaleMode,
     hasCapitalFlow,
     capitalFlow?.label,
     activeTfMeta.unit,
@@ -2109,7 +2129,6 @@ export default function MarketKlineTerminal({
             <div
               className="mp-kterm-flow-overlay"
               style={{ top: showSubPane ? 'calc(74% - 17px)' : 'calc(76% - 17px)' }}
-              aria-hidden="true"
             >
               <span className="mp-kterm-sub-title">{capitalFlow.label}</span>
               {activeBar.netFlowYuan !== null ? (
@@ -2149,6 +2168,22 @@ export default function MarketKlineTerminal({
                 <span className="mp-kterm-flow-src">
                   正在后台温和回补历史资金流（{capitalFlow.sourceLabel || '官方源'}），稍后自动更新…
                 </span>
+              )}
+              {hasCapitalFlow && (
+                <button
+                  type="button"
+                  className={`mp-kterm-flow-scale-btn ${flowScaleMode === 'compress' ? 'is-active' : ''}`}
+                  onClick={() =>
+                    setFlowScaleMode(m => (m === 'compress' ? 'linear' : 'compress'))
+                  }
+                  title={
+                    flowScaleMode === 'compress'
+                      ? '当前：柔和均显纵轴（自动按标的规模与可视区间缩紧，中小额与巨量尖峰同图清晰可见；点击切换为严格线性比例）'
+                      : '当前：严格线性纵轴（按标的规模与可视区间自动紧凑定标；点击切换回柔和均显防尖峰压扁）'
+                  }
+                >
+                  {flowScaleMode === 'compress' ? '纵轴:均显' : '纵轴:线性'}
+                </button>
               )}
             </div>
           )}

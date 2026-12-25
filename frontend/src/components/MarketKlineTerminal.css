@@ -834,6 +834,34 @@
   text-overflow: ellipsis;
 }
 
+.mp-kterm-flow-scale-btn {
+  margin-left: auto;
+  pointer-events: auto;
+  flex-shrink: 0;
+  padding: 0 7px;
+  height: 17px;
+  line-height: 15px;
+  border: 1px solid var(--kterm-border-strong);
+  border-radius: 4px;
+  background: var(--kterm-surface-2);
+  color: var(--kterm-muted);
+  font-size: 10px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.mp-kterm-flow-scale-btn:hover {
+  border-color: var(--kterm-accent);
+  color: var(--kterm-text);
+}
+
+.mp-kterm-flow-scale-btn.is-active {
+  border-color: var(--kterm-amber-border);
+  background: var(--kterm-amber-bg);
+  color: var(--kterm-amber);
+}
+
 .mp-kterm-br-flowrow {
   display: flex;
   align-items: center;

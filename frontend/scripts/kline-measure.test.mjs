@@ -7,7 +7,14 @@ const file = new URL('../src/utils/globalKlineTransform.ts', import.meta.url)
 const js = ts.transpileModule(readFileSync(file, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 }).outputText
-const { computePriceDistance, computeSinceBarStats, computeBetweenBarsStats } = await import(
+const {
+  computePriceDistance,
+  computeSinceBarStats,
+  computeBetweenBarsStats,
+  signedSqrtTransform,
+  invertSignedSqrt,
+  computeTightFlowAxisBounds,
+} = await import(
   'data:text/javascript;base64,' + Buffer.from(js).toString('base64')
 )
 
@@ -83,4 +90,33 @@ test('computePriceDistance 正确处理有效与非法价位', () => {
   assert.equal(computePriceDistance(0, 0.9), null)
   assert.equal(computePriceDistance(-1, 0.9), null)
   assert.equal(computePriceDistance(null, 0.9), null)
+})
+
+test('signedSqrtTransform 与 invertSignedSqrt 保持符号、单调性与可逆性', () => {
+  for (const v of [-1.5e10, -3.76e8, -2.7e7, 0, 8e7, 1.3e10]) {
+    const t = signedSqrtTransform(v)
+    assert.equal(Math.sign(t), Math.sign(v))
+    const back = invertSignedSqrt(t)
+    assert.ok(Math.abs(back - v) <= Math.max(1e-6, Math.abs(v) * 1e-9))
+  }
+  // 130亿 vs 4亿：线性比值 32.5:1，柔和均显后压缩为 ~5.7:1，小柱仍清晰可见且保持大柱更高
+  const ratio = signedSqrtTransform(1.3e10) / signedSqrtTransform(4e8)
+  assert.ok(ratio > 5 && ratio < 6)
+})
+
+test('computeTightFlowAxisBounds 按不同规模 ETF 自动收紧纵轴区间不浪费留白', () => {
+  // 1. 巨型宽基（-80亿 ~ +130亿）：线性模式紧贴 -90亿 ~ +150亿（绝不胀到 -200亿 ~ +600亿）
+  const giantLinear = computeTightFlowAxisBounds(-8e9, 1.3e10, 'linear')
+  assert.equal(giantLinear.min, -9e9)
+  assert.equal(giantLinear.max, 1.5e10)
+
+  // 2. 中小规模 ETF（-1800万 ~ +2600万）：独立匹配千万级紧凑区间
+  const smallLinear = computeTightFlowAxisBounds(-1.8e7, 2.6e7, 'linear')
+  assert.equal(smallLinear.min, -2e7)
+  assert.equal(smallLinear.max, 3e7)
+
+  // 3. 单边净流入时也在负轴留出少量呼吸空间，不裁切 0 轴
+  const oneSide = computeTightFlowAxisBounds(0, 5e8, 'compress')
+  assert.ok(oneSide.max > 5e8 && oneSide.max < 6e8)
+  assert.ok(oneSide.min < 0 && Math.abs(oneSide.min) < 1e8)
 })

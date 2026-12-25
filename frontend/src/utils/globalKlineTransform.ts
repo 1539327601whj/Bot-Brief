@@ -521,3 +521,55 @@ export function formatSignedUnits(v: number | null | undefined): string {
   if (abs >= 1e4) return `${sign}${(abs / 1e4).toFixed(abs >= 1e6 ? 0 : 1)}万份`
   return `${sign}${Math.round(abs).toLocaleString('zh-CN')}份`
 }
+
+export type FlowScaleMode = 'compress' | 'linear'
+
+/** 带符号平方根压缩：保留正负方向与大小顺序，同时让巨量尖峰与中小额净申赎同图清晰可见。 */
+export function signedSqrtTransform(v: number): number {
+  if (!Number.isFinite(v) || v === 0) return 0
+  return (v > 0 ? 1 : -1) * Math.sqrt(Math.abs(v))
+}
+
+/** 将带符号平方根坐标反算回真实资金金额（元），供纵坐标刻度与十字线读数使用。 */
+export function invertSignedSqrt(v: number): number {
+  if (!Number.isFinite(v) || v === 0) return 0
+  return (v > 0 ? 1 : -1) * v * v
+}
+
+const FINE_NICE_STEPS = [1, 1.2, 1.5, 1.8, 2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10]
+
+function ceilFineNice(val: number): number {
+  if (!Number.isFinite(val) || val <= 0) return 0
+  const exp = Math.floor(Math.log10(val))
+  const mag = Math.pow(10, exp)
+  const norm = val / mag
+  for (const s of FINE_NICE_STEPS) {
+    if (norm <= s + 1e-9) return s * mag
+  }
+  return 10 * mag
+}
+
+/**
+ * 为资金流纵轴计算按「当前标的规模 + 当前可视缩放窗口」自适应的紧凑上下限，
+ * 避免 ECharts 默认把 +135亿 向上凑整到 +200亿 或 +600亿 导致大量留白、压扁中小额净申赎柱子。
+ */
+export function computeTightFlowAxisBounds(
+  minVal: number,
+  maxVal: number,
+  mode: FlowScaleMode,
+): { min: number; max: number } {
+  const pos = Number.isFinite(maxVal) && maxVal > 0 ? maxVal : 0
+  const neg = Number.isFinite(minVal) && minVal < 0 ? -minVal : 0
+  const peak = Math.max(pos, neg)
+  if (peak <= 0) {
+    return { min: -1, max: 1 }
+  }
+  if (mode === 'compress') {
+    const top = Math.max(pos * 1.1, peak * 0.12)
+    const bottom = Math.max(neg * 1.1, peak * 0.12)
+    return { min: -bottom, max: top }
+  }
+  const top = pos > 0 ? ceilFineNice(pos * 1.08) : ceilFineNice(peak * 0.12)
+  const bottom = neg > 0 ? ceilFineNice(neg * 1.08) : ceilFineNice(peak * 0.12)
+  return { min: -bottom, max: top }
+}
