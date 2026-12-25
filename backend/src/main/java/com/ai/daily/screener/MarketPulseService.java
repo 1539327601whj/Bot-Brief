@@ -88,6 +88,8 @@ public class MarketPulseService {
     private final MarketPulseAlertSentinel alertSentinel;
     @Nullable
     private final NewsRadarRepository newsRadarRepository;
+    @Nullable
+    private final SectorMoneyFlowService sectorMoneyFlowService;
     private final AiClientService aiClientService;
     private final ReportService reportService;
     private final Clock clock;
@@ -113,14 +115,16 @@ public class MarketPulseService {
             MarketPulseJournalService journalService,
             MarketPulseAlertSentinel alertSentinel,
             @Nullable NewsRadarRepository newsRadarRepository,
+            @Nullable SectorMoneyFlowService sectorMoneyFlowService,
             AiClientService aiClientService,
             ReportService reportService,
-            @Value("${market.pulse.intraday-ttl-minutes:3}") long intradayTtlMinutes,
+            @Value("${market.pulse.intraday-ttl-minutes:5}") long intradayTtlMinutes,
             @Value("${market.pulse.offhours-ttl-minutes:10}") long offHoursTtlMinutes,
             @Value("${market.pulse.ai-timeout-ms:18000}") int aiTimeoutMs,
             @Value("${market.pulse.daily-enabled:true}") boolean dailyArchiveEnabled) {
         this(pulseClient, indexFundPool, valuationHistoryService, etfPriceHistoryService,
-                etfResearch, journalService, alertSentinel, newsRadarRepository, aiClientService, reportService,
+                etfResearch, journalService, alertSentinel, newsRadarRepository, sectorMoneyFlowService,
+                aiClientService, reportService,
                 intradayTtlMinutes, offHoursTtlMinutes, aiTimeoutMs, dailyArchiveEnabled,
                 Clock.system(SHANGHAI));
     }
@@ -136,7 +140,7 @@ public class MarketPulseService {
             int aiTimeoutMs,
             boolean dailyArchiveEnabled,
             Clock clock) {
-        this(pulseClient, indexFundPool, null, null, null, null, null, null,
+        this(pulseClient, indexFundPool, null, null, null, null, null, null, null,
                 aiClientService, reportService,
                 intradayTtlMinutes, offHoursTtlMinutes, aiTimeoutMs, dailyArchiveEnabled, clock);
     }
@@ -157,6 +161,29 @@ public class MarketPulseService {
             int aiTimeoutMs,
             boolean dailyArchiveEnabled,
             Clock clock) {
+        this(pulseClient, indexFundPool, valuationHistoryService, etfPriceHistoryService,
+                etfResearch, journalService, alertSentinel, newsRadarRepository, null,
+                aiClientService, reportService,
+                intradayTtlMinutes, offHoursTtlMinutes, aiTimeoutMs, dailyArchiveEnabled, clock);
+    }
+
+    MarketPulseService(
+            MarketPulseClient pulseClient,
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            EtfResearch etfResearch,
+            MarketPulseJournalService journalService,
+            MarketPulseAlertSentinel alertSentinel,
+            @Nullable NewsRadarRepository newsRadarRepository,
+            @Nullable SectorMoneyFlowService sectorMoneyFlowService,
+            AiClientService aiClientService,
+            ReportService reportService,
+            long intradayTtlMinutes,
+            long offHoursTtlMinutes,
+            int aiTimeoutMs,
+            boolean dailyArchiveEnabled,
+            Clock clock) {
         this.pulseClient = pulseClient;
         this.indexFundPool = indexFundPool;
         this.valuationHistoryService = valuationHistoryService;
@@ -165,6 +192,7 @@ public class MarketPulseService {
         this.journalService = journalService;
         this.alertSentinel = alertSentinel;
         this.newsRadarRepository = newsRadarRepository;
+        this.sectorMoneyFlowService = sectorMoneyFlowService;
         this.aiClientService = aiClientService;
         this.reportService = reportService;
         this.intradayTtlMinutes = Math.max(1, intradayTtlMinutes);
@@ -213,7 +241,7 @@ public class MarketPulseService {
                     return hit.snapshot().withFromCache(true);
                 }
             }
-            PulseSnapshot fresh = computeFreshSnapshot(now, normalizedCustom, allowAi);
+            PulseSnapshot fresh = computeFreshSnapshot(now, normalizedCustom, forceRefresh, allowAi);
             if (cache.size() >= MAX_CACHE_KEYS && !cache.containsKey(cacheKey)) {
                 cache.clear();
             }
@@ -223,7 +251,7 @@ public class MarketPulseService {
     }
 
     private PulseSnapshot computeFreshSnapshot(
-            LocalDateTime now, List<String> customCodes, boolean allowAi) {
+            LocalDateTime now, List<String> customCodes, boolean forceRefresh, boolean allowAi) {
         List<String> degradations = new ArrayList<>();
 
         Set<String> symbols = new LinkedHashSet<>();
@@ -240,11 +268,22 @@ public class MarketPulseService {
             if (sym != null) symbols.add(sym);
         }
 
-        // 1. 抓取实时报价（含 IOPV、折溢价率、量比、日内开高低）、全球隔夜风向、成交额历史、涨跌家数
+        // 1. 抓取实时报价（含 IOPV、折溢价率、量比、日内开高低）、全球隔夜风向、成交额历史、涨跌家数（主源财联社，零东财风控）
         Map<String, RawQuote> quotes = pulseClient.fetchQuotes(List.copyOf(symbols), degradations);
         Map<String, GlobalBenchmarkCard> globals = pulseClient.fetchGlobalBenchmarks();
         RawTurnoverHistory turnoverHistory = pulseClient.fetchTurnoverHistory(now.toLocalDate(), degradations);
         RawBreadthFlow breadthFlow = pulseClient.fetchMarketBreadthAndFlow(degradations);
+        if (breadthFlow != null && breadthFlow.netInflowYuan() == null && sectorMoneyFlowService != null) {
+            BigDecimal sinaTotalNet = sectorMoneyFlowService.getLiveTotalNetYuanSafe();
+            if (sinaTotalNet != null) {
+                breadthFlow = new RawBreadthFlow(
+                        breadthFlow.upCount(),
+                        breadthFlow.downCount(),
+                        breadthFlow.flatCount(),
+                        sinaTotalNet,
+                        breadthFlow.note());
+            }
+        }
 
         // 1.5 优先复用五源持久化降噪资讯库（含跨源印证 + AI 精标 + 精准逐 ETF 方向映射），仅库不足时回退新浪瞬时流
         RadarNewsBundle radarBundle = loadPersistedRadarNews(now);
@@ -273,8 +312,10 @@ public class MarketPulseService {
         Map<String, List<PricePositionCalculator.Bar>> localSeries = loadLocalEtfSeries(allEtfCodes, now.toLocalDate(), quotes);
         Map<String, EtfValuationContext> valuationContexts = buildValuationContexts(allSpecs, localSeries);
 
-        // 4. 对快讯流与五源映射均命中不足的 ETF 补充东财专项资讯（带正文摘要）
-        Map<String, List<RawNews>> extraNewsByEtf = fetchSupplementalEtfNews(allSpecs, rawFeed, preMappedByEtf);
+        // 4. 仅在手动强刷或本地五源资讯库偏薄时才补充东财专项搜索，避免盘中自动刷新频繁触发东财风控
+        Map<String, List<RawNews>> extraNewsByEtf = (forceRefresh || rawFeed.size() < 8)
+                ? fetchSupplementalEtfNews(allSpecs, rawFeed, preMappedByEtf)
+                : Map.of();
 
         // 5. 运行纯函数规则引擎
         PulseSnapshot evaluated = MarketPulseRuleEngine.evaluate(

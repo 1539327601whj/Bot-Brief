@@ -50,6 +50,7 @@ public class MarketPulseClient {
 
     public static final String PROVIDER_SINA_7X24 = "sina-7x24";
     public static final String PROVIDER_SOHU_INDEX = "sohu-index";
+    public static final String PROVIDER_CLS_BREADTH = "cls-breadth";
 
     private static final String UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -73,6 +74,10 @@ public class MarketPulseClient {
 
     static final String SOHU_HIS_HQ_URL = "https://q.stock.sohu.com/hisHq";
     static final String SOHU_REFERER = "https://q.stock.sohu.com/";
+
+    static final String CLS_BREADTH_URL =
+            "https://x-quote.cls.cn/quote/index/home?app=CailianpressWeb&os=web&sv=7.7.5";
+    static final String CLS_REFERER = "https://www.cls.cn/";
 
     static final String EASTMONEY_BREADTH_URL =
             "https://push2.eastmoney.com/api/qt/ulist.np/get"
@@ -443,10 +448,27 @@ public class MarketPulseClient {
     }
 
     // ==================================================================
-    // 3. 三市涨跌家数与大盘主力资金净流入（东财 ulist.np 单次请求）
+    // 3. 全 A 股涨跌家数（主源：财联社轻量接口，零东财风控；降级兜底：东财 ulist.np）
     // ==================================================================
 
     public RawBreadthFlow fetchMarketBreadthAndFlow(List<String> degradations) {
+        // 1) 主源：财联社 x-quote.cls.cn（单次 ~1.5KB JSON，直出全市场涨/跌/平与涨跌停家数，不触发东财云机房风控）
+        if (!screenerCache.inCooldown(PROVIDER_CLS_BREADTH)) {
+            try {
+                String body = fetchText(URI.create(CLS_BREADTH_URL), CLS_REFERER, StandardCharsets.UTF_8);
+                RawBreadthFlow cls = parseClsBreadth(body);
+                if (cls != null && (cls.upCount() > 0 || cls.downCount() > 0)) {
+                    return cls;
+                }
+            } catch (MarketDataException.MarketDataRateLimitedException e) {
+                screenerCache.enterCooldown(PROVIDER_CLS_BREADTH);
+                log.warn("财联社涨跌家数源触发限流，降级至备用源");
+            } catch (RuntimeException e) {
+                log.debug("读取财联社涨跌家数失败，降级至备用源：{}", MarketDataClient.shortReason(e));
+            }
+        }
+
+        // 2) 备用降级：东财 ulist.np（仅当财联社不可用且东财不在冷却期时才调用）
         if (screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)) {
             long mins = screenerCache.cooldownRemainingMinutes(MarketDataClient.PROVIDER_EASTMONEY);
             String msg = "涨跌家数源处于限流保护冷却期（约剩 " + mins + " 分钟），大盘点位与消息面不受影响";
@@ -467,6 +489,34 @@ public class MarketPulseClient {
             String msg = "涨跌家数暂不可达（" + MarketDataClient.shortReason(e) + "）";
             degradations.add(msg);
             return new RawBreadthFlow(0, 0, 0, null, msg);
+        }
+    }
+
+    static RawBreadthFlow parseClsBreadth(String jsonText) {
+        if (jsonText == null || jsonText.isBlank()) return null;
+        try {
+            JsonNode root = MAPPER.readTree(jsonText);
+            JsonNode ud = root.path("data").path("up_down_dis");
+            if (ud.isMissingNode() || !ud.isObject()) return null;
+            int up = Math.max(0, ud.path("rise_num").asInt(0));
+            int down = Math.max(0, ud.path("fall_num").asInt(0));
+            int flat = Math.max(0, ud.path("flat_num").asInt(0));
+            if (up <= 0 && down <= 0) return null;
+
+            int limitUp = Math.max(0, ud.path("up_num").asInt(0));
+            int limitDown = Math.max(0, ud.path("down_num").asInt(0));
+            StringBuilder note = new StringBuilder();
+            note.append("涨停 ").append(limitUp).append(" / 跌停 ").append(limitDown);
+            JsonNode avgRise = ud.get("average_rise");
+            if (avgRise != null && avgRise.isNumber()) {
+                BigDecimal avgPct = avgRise.decimalValue().multiply(HUNDRED).setScale(2, RoundingMode.HALF_UP);
+                note.append(" · 均涨 ").append(avgPct.signum() > 0 ? "+" : "").append(avgPct).append("%");
+            }
+            note.append("（财联社）");
+            return new RawBreadthFlow(up, down, flat, null, note.toString());
+        } catch (Exception e) {
+            log.debug("解析财联社涨跌家数失败：{}", e.getMessage());
+            return null;
         }
     }
 

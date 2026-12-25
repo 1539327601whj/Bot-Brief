@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -77,6 +78,29 @@ public class SectorMoneyFlowService {
         this.liveCacheSeconds = Math.max(5, liveCacheSeconds);
         this.schedulerEnabled = schedulerEnabled;
         this.clock = clock;
+    }
+
+    /**
+     * 复用内存短时缓存的新浪 48 行业资金流（零东财依赖），返回全市场 48 行业净流入合计（单位：元）。
+     * 供「市场观察」顶部大盘资金流在避开东财风控时透明展示；失败静默返回 {@code null}，不阻断主看板。
+     */
+    public BigDecimal getLiveTotalNetYuanSafe() {
+        try {
+            CachedLive live = getOrFetchLive(false);
+            if (live == null || live.rows() == null || live.rows().isEmpty()) return null;
+            BigDecimal sum = BigDecimal.ZERO;
+            boolean hasAny = false;
+            for (DailySectorRow r : live.rows()) {
+                if (r != null && r.netAmount() != null) {
+                    sum = sum.add(r.netAmount());
+                    hasAny = true;
+                }
+            }
+            return hasAny ? sum : null;
+        } catch (RuntimeException e) {
+            log.debug("读取新浪 48 行业净流入合计跳过：{}", e.getMessage());
+            return null;
+        }
     }
 
     /**

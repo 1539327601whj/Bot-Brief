@@ -466,7 +466,22 @@ export default function MarketWatch() {
   )
   const [loading, setLoading] = useState(() => !getPageStateCache<PulseSnapshot>(MARKET_WATCH_SNAPSHOT_CACHE))
   const [archiveTick, setArchiveTick] = useState(0)
-  const [autoRefresh, setAutoRefresh] = useState(true)
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('brief.marketWatch.autoRefresh')
+      return saved === null ? true : saved !== 'false'
+    } catch {
+      return true
+    }
+  })
+  const handleToggleAutoRefresh = useCallback((checked: boolean) => {
+    setAutoRefresh(checked)
+    try {
+      localStorage.setItem('brief.marketWatch.autoRefresh', String(checked))
+    } catch {
+      // 忽略无痕模式存储异常
+    }
+  }, [])
   const [errorMsg, setErrorMsg] = useState('')
   const [toastMsg, setToastMsg] = useState('')
   const refreshing = refreshTask?.status === 'running'
@@ -679,12 +694,22 @@ export default function MarketWatch() {
   useEffect(() => {
     if (!canSeePublicDigest || !autoRefresh) return
     if (snapshot && snapshot.marketStatus !== 'TRADING') return
+    const isContinuousTradingBeijing = () => {
+      const now = new Date()
+      const bj = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60_000)
+      const dow = bj.getDay()
+      if (dow === 0 || dow === 6) return false
+      const mins = bj.getHours() * 60 + bj.getMinutes()
+      return (mins >= 9 * 60 + 25 && mins <= 11 * 60 + 32) || (mins >= 12 * 60 + 58 && mins <= 15 * 60 + 5)
+    }
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      if (!isContinuousTradingBeijing()) return
       loadPulse(effectiveRequestCodes, false)
       setSectorRefreshTick(v => v + 1)
-    }, 180_000)
+    }, 300_000)
     return () => window.clearInterval(timer)
-  }, [canSeePublicDigest, autoRefresh, snapshot, effectiveRequestCodes, loadPulse])
+  }, [canSeePublicDigest, autoRefresh, snapshot?.marketStatus, effectiveRequestCodes, loadPulse])
 
   useEffect(() => {
     if (!toastMsg) return
@@ -920,13 +945,16 @@ export default function MarketWatch() {
         </div>
 
         <div className="mp-topbar-actions">
-          <label className="mp-auto-toggle" title="交易时段内每 3 分钟自动同步最新数据">
+          <label
+            className="mp-auto-toggle"
+            title="交易时段每 5 分钟自动刷新（切至后台标签页或午休 11:30–13:00 自动暂停；涨跌家数已切财联社、资金流复用新浪，避开东财风控）"
+          >
             <input
               type="checkbox"
               checked={autoRefresh}
-              onChange={e => setAutoRefresh(e.target.checked)}
+              onChange={e => handleToggleAutoRefresh(e.target.checked)}
             />
-            <span>盘中自动刷新</span>
+            <span>盘中自动刷新 (5分)</span>
           </label>
 
           <button
@@ -1194,15 +1222,18 @@ export default function MarketWatch() {
 
               <div className="mp-status-right">
                 {ov.netInflowYi !== null ? (
-                  <div className="mp-netflow-box">
+                  <div
+                    className="mp-netflow-box"
+                    title="全市场资金净流入（优先复用新浪 48 行业实时资金净流合计，避开东财云机房风控）"
+                  >
                     <span className={`mp-netflow-val ${trendClass(ov.netInflowYi)}`}>
                       {signedNum(ov.netInflowYi, 2, '亿')}
                     </span>
-                    <span className="mp-netflow-label">大盘主力资金净流入</span>
+                    <span className="mp-netflow-label">全市场资金净流入</span>
                   </div>
                 ) : (
                   <div className="mp-netflow-box">
-                    <span className="mp-netflow-label">主力资金流待收盘/冷却后更新</span>
+                    <span className="mp-netflow-label">资金流待更新</span>
                   </div>
                 )}
               </div>
@@ -1302,6 +1333,11 @@ export default function MarketWatch() {
                     <span className="is-down">跌 {ov.breadth.downCount}</span>
                     {ov.breadth.flatCount !== null && (
                       <span className="mp-breadth-flat">平 {ov.breadth.flatCount}</span>
+                    )}
+                    {ov.breadth.note && (
+                      <span className="mp-breadth-flat" title="全市场涨跌停与均涨统计">
+                        {ov.breadth.note}
+                      </span>
                     )}
                     <span className="is-up">涨 {ov.breadth.upCount}</span>
                   </div>

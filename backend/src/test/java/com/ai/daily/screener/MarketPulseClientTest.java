@@ -119,10 +119,38 @@ class MarketPulseClientTest {
     }
 
     @Test
-    void skipsEastMoneyBreadthCallWhenProviderInCooldown() {
+    void parsesClsBreadthAccurately() {
+        String clsJson = """
+                {
+                  "code": 200,
+                  "data": {
+                    "up_down_dis": {
+                      "up_num": 25,
+                      "down_num": 38,
+                      "average_rise": -0.0209,
+                      "rise_num": 785,
+                      "fall_num": 4352,
+                      "flat_num": 88,
+                      "status": true
+                    }
+                  }
+                }
+                """;
+        RawBreadthFlow bf = MarketPulseClient.parseClsBreadth(clsJson);
+        assertThat(bf).isNotNull();
+        assertThat(bf.upCount()).isEqualTo(785);
+        assertThat(bf.downCount()).isEqualTo(4352);
+        assertThat(bf.flatCount()).isEqualTo(88);
+        assertThat(bf.netInflowYuan()).isNull();
+        assertThat(bf.note()).contains("涨停 25").contains("跌停 38").contains("-2.09%").contains("财联社");
+    }
+
+    @Test
+    void skipsBreadthCallsWhenClsAndEastMoneyBothInCooldown() {
         RestTemplate rt = new MarketHttpClientConfig().marketRestTemplate(
                 Duration.ofSeconds(2), Duration.ofSeconds(2));
         ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        cache.enterCooldown(MarketPulseClient.PROVIDER_CLS_BREADTH, 10);
         cache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY, 10);
 
         MarketPulseClient client = new MarketPulseClient(rt, cache);
