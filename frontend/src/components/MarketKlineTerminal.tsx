@@ -936,12 +936,22 @@ export default function MarketKlineTerminal({
       const subMa = bars.map(b => b.subMa20)
       const flowData = bars.map(b => {
         if (b.netFlowYuan === null) return null
-        const isInflow = b.netFlowYuan >= 0
+        if (b.netFlowYuan === 0) {
+          // 配合 barMinHeight：严格 0 变动保持透明，避免 ECharts 把 0 画成向上假红柱
+          return {
+            value: 0,
+            itemStyle: {
+              color: 'transparent',
+              opacity: 0,
+            },
+          }
+        }
+        const isInflow = b.netFlowYuan > 0
         return {
           value: b.netFlowYuan,
           itemStyle: {
             color: isInflow ? p.up : p.down,
-            opacity: 0.85,
+            opacity: 0.88,
           },
         }
       })
@@ -961,16 +971,16 @@ export default function MarketKlineTerminal({
 
       const grids = hasThreePanes
         ? [
-            { left: 78, right: 66, top: 24, bottom: '45%' },
-            { left: 78, right: 66, top: '59%', bottom: '28%' },
-            { left: 78, right: 66, top: '77%', bottom: 52 },
+            { left: 78, right: 74, top: 24, bottom: '47%' },
+            { left: 78, right: 74, top: '57%', bottom: '31%' },
+            { left: 78, right: 74, top: '74%', bottom: 48 },
           ]
         : showSubPane || renderFlowPane
           ? [
-              { left: 78, right: 66, top: 26, bottom: '28%' },
-              { left: 78, right: 66, top: '76%', bottom: 52 },
+              { left: 78, right: 74, top: 26, bottom: '28%' },
+              { left: 78, right: 74, top: '76%', bottom: 48 },
             ]
-          : [{ left: 78, right: 66, top: 26, bottom: 52 }]
+          : [{ left: 78, right: 74, top: 26, bottom: 48 }]
 
       const makeXAxis = (gridIndex: number, isMain: boolean) => {
         const isBottom = gridIndex === bottomGridIdx
@@ -1069,13 +1079,21 @@ export default function MarketKlineTerminal({
         })
       }
 
+      let flowBarYAxisIdx = -1
+      let flowCumYAxisIdx = -1
       if (flowGridIdx >= 0) {
+        flowBarYAxisIdx = yAxes.length
         yAxes.push({
           type: 'value' as const,
           gridIndex: flowGridIdx,
           scale: true,
           splitNumber: 2,
-          ...(hasCapitalFlow ? {} : { min: -1, max: 1 }),
+          ...(hasCapitalFlow
+            ? {
+                min: (v: { min: number }) => Math.min(0, v.min),
+                max: (v: { max: number }) => Math.max(0, v.max),
+              }
+            : { min: -1, max: 1 }),
           position: 'left' as const,
           axisLine: { show: false },
           axisTick: { show: false },
@@ -1091,6 +1109,29 @@ export default function MarketKlineTerminal({
             },
           },
           splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
+        })
+        flowCumYAxisIdx = yAxes.length
+        yAxes.push({
+          type: 'value' as const,
+          gridIndex: flowGridIdx,
+          scale: true,
+          splitNumber: 2,
+          ...(hasCapitalFlow
+            ? {
+                min: (v: { min: number }) => Math.min(0, v.min),
+                max: (v: { max: number }) => Math.max(0, v.max),
+              }
+            : { min: -1, max: 1 }),
+          position: 'right' as const,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: {
+            color: p.amber,
+            fontSize: 9.5,
+            formatter: (v: number) => (hasCapitalFlow ? formatCompactFlowYuan(v, true) : ''),
+          },
+          axisPointer: { show: false },
+          splitLine: { show: false },
         })
       }
 
@@ -1271,15 +1312,16 @@ export default function MarketKlineTerminal({
         )
       }
 
-      if (flowGridIdx >= 0) {
+      if (flowGridIdx >= 0 && flowBarYAxisIdx >= 0 && flowCumYAxisIdx >= 0) {
         series.push(
           {
             name: capitalFlow?.label || '资金净流',
             type: 'bar',
             xAxisIndex: flowGridIdx,
-            yAxisIndex: flowGridIdx,
+            yAxisIndex: flowBarYAxisIdx,
             data: flowData,
             barMaxWidth: 12,
+            barMinHeight: 3,
             markLine: {
               symbol: ['none', 'none'],
               silent: true,
@@ -1293,12 +1335,12 @@ export default function MarketKlineTerminal({
             name: `5${activeTfMeta.unit}累计`,
             type: 'line',
             xAxisIndex: flowGridIdx,
-            yAxisIndex: flowGridIdx,
+            yAxisIndex: flowCumYAxisIdx,
             data: flowCum5Data,
             showSymbol: false,
             smooth: false,
             connectNulls: false,
-            lineStyle: { width: 1.2, color: p.amber },
+            lineStyle: { width: 1.25, color: p.amber, opacity: 0.9 },
             emphasis: { disabled: true },
           },
         )
@@ -1349,7 +1391,7 @@ export default function MarketKlineTerminal({
             height: 26,
             bottom: 6,
             left: 78,
-            right: 66,
+            right: 74,
             borderColor: p.borderStrong,
             backgroundColor: p.bgCanvas,
             fillerColor: p.zoomFill,
@@ -2044,7 +2086,7 @@ export default function MarketKlineTerminal({
           {showSubPane && activeBar && bars.length > 0 && (
             <div
               className="mp-kterm-sub-overlay"
-              style={renderFlowPane ? { top: 'calc(59% - 17px)' } : undefined}
+              style={renderFlowPane ? { top: 'calc(57% - 17px)' } : undefined}
               aria-hidden="true"
             >
               <span className="mp-kterm-sub-title">{hasVolume ? 'VOL' : '振幅%'}</span>
@@ -2066,7 +2108,7 @@ export default function MarketKlineTerminal({
           {renderFlowPane && activeBar && bars.length > 0 && capitalFlow && (
             <div
               className="mp-kterm-flow-overlay"
-              style={{ top: showSubPane ? 'calc(77% - 17px)' : 'calc(76% - 17px)' }}
+              style={{ top: showSubPane ? 'calc(74% - 17px)' : 'calc(76% - 17px)' }}
               aria-hidden="true"
             >
               <span className="mp-kterm-sub-title">{capitalFlow.label}</span>
