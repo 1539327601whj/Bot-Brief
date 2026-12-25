@@ -266,12 +266,18 @@ export function formatSignedPct(v: number | null | undefined): string {
 export interface SinceBarStats {
   fromDate: string
   toDate: string
+  /** 本次计算实际使用的起点价格（可能是鼠标自由价位、锚定精确价位或该日收盘价） */
+  basePrice: number
+  /** 兼容旧字段别名，等同于 basePrice */
   fromClose: number
+  /** 起点来源说明（如「点位」「最低」「最高」「收盘」） */
+  baseLabel: string
   toPrice: number
   changeAmt: number
   pctChange: number
   barCount: number
   calendarDays: number | null
+  /** 严格从 fromIndex 之后（次根 K 线至最新，含最新价）的真实后续区间极值 */
   periodHigh: number
   periodLow: number
   periodHighPct: number
@@ -281,11 +287,22 @@ export interface SinceBarStats {
 export interface BetweenBarsStats {
   fromDate: string
   toDate: string
+  fromPrice: number
+  toPrice: number
+  /** 兼容旧字段别名 */
   fromClose: number
   toClose: number
   changeAmt: number
   pctChange: number
   barCount: number
+  calendarDays: number | null
+}
+
+export interface PriceDistanceStats {
+  basePrice: number
+  targetPrice: number
+  changeAmt: number
+  pctChange: number
 }
 
 function diffCalendarDays(fromIso: string, toIso: string): number | null {
@@ -300,14 +317,47 @@ function diffCalendarDays(fromIso: string, toIso: string): number | null {
   return Math.max(0, Math.round((b - a) / 86_400_000))
 }
 
+/** 计算任意起点价位到目标价位的精确涨跌额与涨跌幅百分比。 */
+export function computePriceDistance(
+  basePrice: number | null | undefined,
+  targetPrice: number | null | undefined,
+): PriceDistanceStats | null {
+  if (
+    basePrice === null ||
+    basePrice === undefined ||
+    targetPrice === null ||
+    targetPrice === undefined ||
+    !Number.isFinite(basePrice) ||
+    !Number.isFinite(targetPrice) ||
+    basePrice <= 0 ||
+    targetPrice <= 0
+  ) {
+    return null
+  }
+  const changeAmt = targetPrice - basePrice
+  const pctChange = (changeAmt / basePrice) * 100
+  return {
+    basePrice,
+    targetPrice,
+    changeAmt,
+    pctChange,
+  }
+}
+
 /**
- * 计算选中的历史某根 K 线收盘价到最新交易日（或盘中实时价）的累计涨跌额、涨跌幅、
- * 历经周期根数及期间最高/最低极值。
+ * 计算历史某根 K 线上指定价格点位（可为鼠标任意 Y 轴价位、锚定精确价位或该日收盘价）
+ * 到最新交易日价格的累计涨跌额、涨跌幅、历经周期根数，以及【次根 K 线至最新】的真实后续极值。
+ *
+ * <p>为什么后续极值从 {@code fromIndex + 1} 起算而不是包含 {@code fromIndex} 当日自身高低点：
+ * 若基准点是当日收盘价或尾盘价位，当日早盘已发生过的影线极值属于过去而非“此后的涨幅/回撤”，
+ * 混入会导致明明后续未再跌破却误显示负回撤。
  */
 export function computeSinceBarStats(
   bars: TerminalBar[],
   fromIndex: number,
   latestPriceOverride?: number | null,
+  basePriceOverride?: number | null,
+  baseLabel = '收盘',
 ): SinceBarStats | null {
   if (!bars || bars.length < 2) return null
   const lastIdx = bars.length - 1
@@ -315,9 +365,17 @@ export function computeSinceBarStats(
 
   const fromBar = bars[fromIndex]
   const lastBar = bars[lastIdx]
-  if (!fromBar || !lastBar || !Number.isFinite(fromBar.close) || fromBar.close <= 0) {
-    return null
-  }
+  if (!fromBar || !lastBar) return null
+
+  const basePrice =
+    basePriceOverride !== null &&
+    basePriceOverride !== undefined &&
+    Number.isFinite(basePriceOverride) &&
+    basePriceOverride > 0
+      ? basePriceOverride
+      : fromBar.close
+
+  if (!Number.isFinite(basePrice) || basePrice <= 0) return null
 
   const toPrice =
     latestPriceOverride !== null &&
@@ -329,23 +387,25 @@ export function computeSinceBarStats(
 
   if (!Number.isFinite(toPrice) || toPrice <= 0) return null
 
-  let periodHigh = Math.max(fromBar.high, toPrice)
-  let periodLow = Math.min(fromBar.low, toPrice)
+  let periodHigh = toPrice
+  let periodLow = toPrice
   for (let i = fromIndex + 1; i <= lastIdx; i++) {
     const b = bars[i]
-    if (b.high > periodHigh) periodHigh = b.high
-    if (b.low < periodLow) periodLow = b.low
+    if (Number.isFinite(b.high) && b.high > periodHigh) periodHigh = b.high
+    if (Number.isFinite(b.low) && b.low > 0 && b.low < periodLow) periodLow = b.low
   }
 
-  const changeAmt = toPrice - fromBar.close
-  const pctChange = (changeAmt / fromBar.close) * 100
-  const periodHighPct = ((periodHigh - fromBar.close) / fromBar.close) * 100
-  const periodLowPct = ((periodLow - fromBar.close) / fromBar.close) * 100
+  const changeAmt = toPrice - basePrice
+  const pctChange = (changeAmt / basePrice) * 100
+  const periodHighPct = ((periodHigh - basePrice) / basePrice) * 100
+  const periodLowPct = ((periodLow - basePrice) / basePrice) * 100
 
   return {
     fromDate: fromBar.tradeDate,
     toDate: lastBar.tradeDate,
-    fromClose: fromBar.close,
+    basePrice,
+    fromClose: basePrice,
+    baseLabel,
     toPrice,
     changeAmt,
     pctChange,
@@ -358,39 +418,77 @@ export function computeSinceBarStats(
   }
 }
 
-/** 计算任意两根 K 线之间按时间先后顺序的区间涨跌（供点击锚定某日后与另一日对比）。 */
+/**
+ * 计算任意两个【日期 + 精确价位】点之间的涨跌额与涨跌幅（按时间先后排序；支持同一天不同价位测距）。
+ */
 export function computeBetweenBarsStats(
   bars: TerminalBar[],
   anchorIndex: number,
   targetIndex: number,
+  anchorPriceOverride?: number | null,
+  targetPriceOverride?: number | null,
 ): BetweenBarsStats | null {
-  if (!bars || bars.length < 2) return null
+  if (!bars || bars.length === 0) return null
   if (
     anchorIndex < 0 ||
     targetIndex < 0 ||
     anchorIndex >= bars.length ||
-    targetIndex >= bars.length ||
-    anchorIndex === targetIndex
+    targetIndex >= bars.length
   ) {
     return null
   }
-  const startIdx = Math.min(anchorIndex, targetIndex)
-  const endIdx = Math.max(anchorIndex, targetIndex)
-  const startBar = bars[startIdx]
-  const endBar = bars[endIdx]
-  if (!startBar || !endBar || !Number.isFinite(startBar.close) || startBar.close <= 0) {
+  const anchorBar = bars[anchorIndex]
+  const targetBar = bars[targetIndex]
+  if (!anchorBar || !targetBar) return null
+
+  const resolvedAnchorPrice =
+    anchorPriceOverride !== null &&
+    anchorPriceOverride !== undefined &&
+    Number.isFinite(anchorPriceOverride) &&
+    anchorPriceOverride > 0
+      ? anchorPriceOverride
+      : anchorBar.close
+  const resolvedTargetPrice =
+    targetPriceOverride !== null &&
+    targetPriceOverride !== undefined &&
+    Number.isFinite(targetPriceOverride) &&
+    targetPriceOverride > 0
+      ? targetPriceOverride
+      : targetBar.close
+
+  if (
+    !Number.isFinite(resolvedAnchorPrice) ||
+    resolvedAnchorPrice <= 0 ||
+    !Number.isFinite(resolvedTargetPrice) ||
+    resolvedTargetPrice <= 0
+  ) {
     return null
   }
-  const changeAmt = endBar.close - startBar.close
-  const pctChange = (changeAmt / startBar.close) * 100
+
+  // 同一根 K 线且价位完全一致时无需重复展示测距条
+  if (anchorIndex === targetIndex && Math.abs(resolvedTargetPrice - resolvedAnchorPrice) < 1e-9) {
+    return null
+  }
+
+  const forward = anchorIndex <= targetIndex
+  const startBar = forward ? anchorBar : targetBar
+  const endBar = forward ? targetBar : anchorBar
+  const fromPrice = forward ? resolvedAnchorPrice : resolvedTargetPrice
+  const toPrice = forward ? resolvedTargetPrice : resolvedAnchorPrice
+
+  const changeAmt = toPrice - fromPrice
+  const pctChange = (changeAmt / fromPrice) * 100
   return {
     fromDate: startBar.tradeDate,
     toDate: endBar.tradeDate,
-    fromClose: startBar.close,
-    toClose: endBar.close,
+    fromPrice,
+    toPrice,
+    fromClose: fromPrice,
+    toClose: toPrice,
     changeAmt,
     pctChange,
-    barCount: endIdx - startIdx,
+    barCount: Math.abs(targetIndex - anchorIndex),
+    calendarDays: diffCalendarDays(startBar.tradeDate, endBar.tradeDate),
   }
 }
 

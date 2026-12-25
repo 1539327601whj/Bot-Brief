@@ -613,18 +613,47 @@
   color: var(--kterm-muted);
 }
 
-.mp-kterm-hud-item em {
+.mp-kterm-hud-item em,
+.mp-kterm-hud-ohlc-btn em {
   font-style: normal;
   font-weight: 680;
   color: var(--kterm-text);
 }
 
-.mp-kterm-hud-item em.is-up {
+.mp-kterm-hud-item em.is-up,
+.mp-kterm-hud-ohlc-btn em.is-up {
   color: var(--kterm-up);
 }
 
-.mp-kterm-hud-item em.is-down {
+.mp-kterm-hud-item em.is-down,
+.mp-kterm-hud-ohlc-btn em.is-down {
   color: var(--kterm-down);
+}
+
+.mp-kterm-hud-ohlc-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--kterm-muted);
+  font-size: inherit;
+  font-family: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.mp-kterm-hud-ohlc-btn:hover {
+  border-color: var(--kterm-border-strong);
+  background: var(--kterm-surface-2);
+}
+
+.mp-kterm-hud-ohlc-btn.is-pinned {
+  border-color: var(--kterm-amber-border);
+  background: var(--kterm-amber-bg);
 }
 
 .mp-kterm-hud-chg {
@@ -664,6 +693,15 @@
 .mp-kterm-hud-span {
   border-color: var(--kterm-amber-border);
   background: var(--kterm-amber-bg);
+  color: var(--kterm-text);
+}
+
+.mp-kterm-hud-span.is-up strong {
+  color: var(--kterm-up);
+}
+
+.mp-kterm-hud-span.is-down strong {
+  color: var(--kterm-down);
 }
 
 .mp-kterm-hud-since-lbl {
@@ -761,7 +799,7 @@
 .mp-kterm-sub-overlay,
 .mp-kterm-flow-overlay {
   position: absolute;
-  left: 74px;
+  left: 84px;
   right: 72px;
   top: calc(76% - 17px);
   display: flex;

@@ -28,6 +28,7 @@ import {
 import {
   buildTerminalBars,
   computeBetweenBarsStats,
+  computePriceDistance,
   computeSinceBarStats,
   computeWindowIndices,
   formatCompactFlowYuan,
@@ -308,16 +309,25 @@ export default function MarketKlineTerminal({
   const [error, setError] = useState('')
   const [data, setData] = useState<GlobalBenchmarkKlineView | null>(null)
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
-  const [pinnedIndex, setPinnedIndex] = useState<number | null>(null)
+  const [hoverPrice, setHoverPrice] = useState<number | null>(null)
+  const [pinnedAnchor, setPinnedAnchor] = useState<{
+    index: number
+    price: number
+    sourceLabel: string
+  } | null>(null)
 
   const cacheRef = useRef<Map<string, { data: GlobalBenchmarkKlineView; fetchedAt: number }>>(new Map())
   const flowRetrySetRef = useRef<Set<string>>(new Set())
   const shellRef = useRef<HTMLDivElement | null>(null)
   const chartHostRef = useRef<HTMLDivElement | null>(null)
   const chartInstRef = useRef<EChartsType | null>(null)
+  const barsRef = useRef<TerminalBar[]>([])
   const barsLengthRef = useRef<number>(0)
   const hoverIndexRef = useRef<number | null>(null)
-  const pinnedIndexRef = useRef<number | null>(null)
+  const hoverPriceRef = useRef<number | null>(null)
+  const pinnedAnchorRef = useRef<{ index: number; price: number; sourceLabel: string } | null>(null)
+  const latestPriceRef = useRef<number | null>(null)
+  const scaleRef = useRef<number>(2)
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
   const manualZoomRef = useRef<{ start: number; end: number } | null>(null)
 
@@ -326,8 +336,12 @@ export default function MarketKlineTerminal({
   }, [hoverIndex])
 
   useEffect(() => {
-    pinnedIndexRef.current = pinnedIndex
-  }, [pinnedIndex])
+    hoverPriceRef.current = hoverPrice
+  }, [hoverPrice])
+
+  useEffect(() => {
+    pinnedAnchorRef.current = pinnedAnchor
+  }, [pinnedAnchor])
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -453,10 +467,15 @@ export default function MarketKlineTerminal({
   }, [isVisible, activeCode, capitalFlow?.supported, capitalFlow?.hasData, capitalFlow?.latestDate, bars, loadCode])
 
   useEffect(() => {
+    barsRef.current = bars
+  }, [bars])
+
+  useEffect(() => {
     barsLengthRef.current = bars.length
     manualZoomRef.current = null
     setHoverIndex(null)
-    setPinnedIndex(null)
+    setHoverPrice(null)
+    setPinnedAnchor(null)
   }, [bars.length, activeCode, timeframe])
 
   const activeItem = useMemo(
@@ -466,10 +485,14 @@ export default function MarketKlineTerminal({
   const scale = guessPriceScale(activeItem, data)
   const costPrice = activeItem?.costPrice != null && activeItem.costPrice > 0 ? activeItem.costPrice : null
   const latestBar: TerminalBar | null = bars.length > 0 ? bars[bars.length - 1] : null
+  const pinnedIndex: number | null =
+    pinnedAnchor !== null && pinnedAnchor.index >= 0 && pinnedAnchor.index < bars.length
+      ? pinnedAnchor.index
+      : null
   const activeIndex: number =
     hoverIndex !== null && hoverIndex >= 0 && hoverIndex < bars.length
       ? hoverIndex
-      : pinnedIndex !== null && pinnedIndex >= 0 && pinnedIndex < bars.length
+      : pinnedIndex !== null
         ? pinnedIndex
         : bars.length - 1
   const activeBar: TerminalBar | null =
@@ -477,18 +500,83 @@ export default function MarketKlineTerminal({
   const isShowingLatest = activeBar !== null && latestBar !== null && activeIndex === bars.length - 1
   const activeTfMeta = TIMEFRAMES.find(t => t.key === timeframe) ?? TIMEFRAMES[0]
   const pinnedBar: TerminalBar | null =
-    pinnedIndex !== null && pinnedIndex >= 0 && pinnedIndex < bars.length ? bars[pinnedIndex] : null
-  const liveRefPrice = data?.latestPrice ?? activeItem?.price ?? null
+    pinnedIndex !== null ? bars[pinnedIndex] : null
+  // 与主图最右侧现价虚线标签 100% 统一使用最新一根 K 线收盘/实时价，杜绝测距分母与图上现价错位
+  const latestChartPrice: number | null =
+    latestBar && Number.isFinite(latestBar.close) && latestBar.close > 0
+      ? latestBar.close
+      : data?.latestPrice && Number.isFinite(data.latestPrice) && data.latestPrice > 0
+        ? data.latestPrice
+        : null
+
+  useEffect(() => {
+    latestPriceRef.current = latestChartPrice
+    scaleRef.current = scale
+  }, [latestChartPrice, scale])
+
+  const activeCompareBase = useMemo(() => {
+    if (hoverPrice !== null && Number.isFinite(hoverPrice) && hoverPrice > 0) {
+      return { price: hoverPrice, label: '点位' }
+    }
+    if (pinnedAnchor !== null && activeIndex === pinnedAnchor.index && pinnedAnchor.price > 0) {
+      return { price: pinnedAnchor.price, label: pinnedAnchor.sourceLabel }
+    }
+    if (activeBar && Number.isFinite(activeBar.close) && activeBar.close > 0) {
+      return { price: activeBar.close, label: '收盘' }
+    }
+    return null
+  }, [hoverPrice, pinnedAnchor, activeIndex, activeBar])
+
   const sinceLatestStats = useMemo(
-    () => computeSinceBarStats(bars, activeIndex, liveRefPrice),
-    [bars, activeIndex, liveRefPrice],
-  )
-  const betweenPinnedStats = useMemo(
     () =>
-      pinnedIndex !== null && hoverIndex !== null && hoverIndex !== pinnedIndex
-        ? computeBetweenBarsStats(bars, pinnedIndex, hoverIndex)
+      computeSinceBarStats(
+        bars,
+        activeIndex,
+        latestChartPrice,
+        activeCompareBase?.price ?? null,
+        activeCompareBase?.label ?? '收盘',
+      ),
+    [bars, activeIndex, latestChartPrice, activeCompareBase],
+  )
+  const latestCursorStats = useMemo(
+    () =>
+      isShowingLatest && hoverPrice !== null && latestChartPrice !== null
+        ? computePriceDistance(latestChartPrice, hoverPrice)
         : null,
-    [bars, pinnedIndex, hoverIndex],
+    [isShowingLatest, hoverPrice, latestChartPrice],
+  )
+  const betweenPinnedStats = useMemo(() => {
+    if (pinnedAnchor === null || hoverIndex === null) return null
+    if (hoverIndex < 0 || hoverIndex >= bars.length) return null
+    const targetPrice =
+      hoverPrice !== null && Number.isFinite(hoverPrice) && hoverPrice > 0
+        ? hoverPrice
+        : bars[hoverIndex].close
+    return computeBetweenBarsStats(
+      bars,
+      pinnedAnchor.index,
+      hoverIndex,
+      pinnedAnchor.price,
+      targetPrice,
+    )
+  }, [bars, pinnedAnchor, hoverIndex, hoverPrice])
+
+  const handlePinOhlcPrice = useCallback(
+    (price: number | null | undefined, sourceLabel: string) => {
+      if (price === null || price === undefined || !Number.isFinite(price) || price <= 0) return
+      if (activeIndex < 0 || activeIndex >= bars.length) return
+      const pow = Math.pow(10, scale)
+      const rounded = Math.round(price * pow) / pow
+      setPinnedAnchor(prev =>
+        prev &&
+        prev.index === activeIndex &&
+        Math.abs(prev.price - rounded) < 1 / (pow * 10) &&
+        prev.sourceLabel === sourceLabel
+          ? null
+          : { index: activeIndex, price: rounded, sourceLabel },
+      )
+    },
+    [activeIndex, bars.length, scale],
   )
 
   const applyZoomPreset = useCallback(
@@ -520,7 +608,8 @@ export default function MarketKlineTerminal({
       endValue: endIndex,
     })
     setHoverIndex(null)
-    setPinnedIndex(null)
+    setHoverPrice(null)
+    setPinnedAnchor(null)
   }, [bars.length, timeframe, windowPreset])
 
   const handleSyncGlobalAll = async () => {
@@ -639,9 +728,9 @@ export default function MarketKlineTerminal({
         return
       }
       if (e.key === 'Escape') {
-        if (pinnedIndexRef.current !== null) {
+        if (pinnedAnchorRef.current !== null) {
           e.preventDefault()
-          setPinnedIndex(null)
+          setPinnedAnchor(null)
         } else if (isFullscreen) {
           e.preventDefault()
           void toggleBrowserFullscreen()
@@ -669,8 +758,9 @@ export default function MarketKlineTerminal({
       if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && barsLengthRef.current > 0) {
         e.preventDefault()
         const maxIdx = barsLengthRef.current - 1
-        const cur = hoverIndexRef.current ?? pinnedIndexRef.current ?? maxIdx
+        const cur = hoverIndexRef.current ?? pinnedAnchorRef.current?.index ?? maxIdx
         const next = e.key === 'ArrowLeft' ? Math.max(0, cur - 1) : Math.min(maxIdx, cur + 1)
+        setHoverPrice(null)
         setHoverIndex(next)
         chartInstRef.current?.dispatchAction({
           type: 'showTip',
@@ -702,8 +792,11 @@ export default function MarketKlineTerminal({
     chartInstRef.current = inst
 
     inst.on('updateAxisPointer', (evt: unknown) => {
-      const e = evt as { axesInfo?: Array<{ value?: number }> }
-      const idx = e?.axesInfo?.[0]?.value
+      const e = evt as {
+        axesInfo?: Array<{ axisDim?: string; axisIndex?: number; value?: number }>
+      }
+      const xInfo = e?.axesInfo?.find(a => a.axisDim === 'x') ?? e?.axesInfo?.[0]
+      const idx = xInfo?.value
       if (typeof idx === 'number' && idx >= 0 && idx < barsLengthRef.current) {
         setHoverIndex(idx)
       }
@@ -718,12 +811,33 @@ export default function MarketKlineTerminal({
     })
 
     const zr = inst.getZr()
-    const onGlobalOut = () => setHoverIndex(null)
+    const readMainPanePrice = (offsetX: number, offsetY: number): number | null => {
+      if (barsLengthRef.current === 0) return null
+      try {
+        if (!inst.containPixel({ gridIndex: 0 }, [offsetX, offsetY])) return null
+        const rawY = inst.convertFromPixel({ yAxisIndex: 0 }, offsetY)
+        if (typeof rawY !== 'number' || !Number.isFinite(rawY) || rawY <= 0) return null
+        const pow = Math.pow(10, scaleRef.current)
+        return Math.round(rawY * pow) / pow
+      } catch {
+        return null
+      }
+    }
+    const onMouseMove = (evt: { offsetX: number; offsetY: number }) => {
+      const p = readMainPanePrice(evt.offsetX, evt.offsetY)
+      if (p !== hoverPriceRef.current) {
+        setHoverPrice(p)
+      }
+    }
+    const onGlobalOut = () => {
+      setHoverIndex(null)
+      setHoverPrice(null)
+    }
     const onMouseDown = (evt: { offsetX: number; offsetY: number }) => {
       dragStartRef.current = { x: evt.offsetX, y: evt.offsetY }
     }
     const onZrClick = (evt: { offsetX: number; offsetY: number }) => {
-      if (barsLengthRef.current < 2) return
+      if (barsLengthRef.current < 1) return
       const start = dragStartRef.current
       if (start && Math.hypot(evt.offsetX - start.x, evt.offsetY - start.y) > 5) return
       if (!inst.containPixel({ gridIndex: 0 }, [evt.offsetX, evt.offsetY])) return
@@ -740,16 +854,20 @@ export default function MarketKlineTerminal({
         idx = hoverIndexRef.current
       }
       if (idx === null || idx < 0 || idx >= barsLengthRef.current) return
-      if (idx === barsLengthRef.current - 1 || idx === pinnedIndexRef.current) {
-        setPinnedIndex(null)
+      const clickedPrice = readMainPanePrice(evt.offsetX, evt.offsetY) ?? barsRef.current[idx]?.close
+      if (clickedPrice === undefined || !Number.isFinite(clickedPrice) || clickedPrice <= 0) return
+      const prev = pinnedAnchorRef.current
+      const eps = Math.pow(10, -scaleRef.current) * 2
+      if (prev && prev.index === idx && Math.abs(prev.price - clickedPrice) <= eps) {
+        setPinnedAnchor(null)
       } else {
-        setPinnedIndex(idx)
+        setPinnedAnchor({ index: idx, price: clickedPrice, sourceLabel: '点位' })
       }
     }
     const onDblClick = () => {
       if (barsLengthRef.current <= 0) return
       manualZoomRef.current = null
-      setPinnedIndex(null)
+      setPinnedAnchor(null)
       setWindowPreset('all')
       inst.dispatchAction({
         type: 'dataZoom',
@@ -758,6 +876,7 @@ export default function MarketKlineTerminal({
         endValue: barsLengthRef.current - 1,
       })
     }
+    zr.on('mousemove', onMouseMove)
     zr.on('globalout', onGlobalOut)
     zr.on('mousedown', onMouseDown)
     zr.on('click', onZrClick)
@@ -769,6 +888,7 @@ export default function MarketKlineTerminal({
     ro.observe(host)
 
     return () => {
+      zr.off('mousemove', onMouseMove)
       zr.off('globalout', onGlobalOut)
       zr.off('mousedown', onMouseDown)
       zr.off('click', onZrClick)
@@ -841,16 +961,16 @@ export default function MarketKlineTerminal({
 
       const grids = hasThreePanes
         ? [
-            { left: 68, right: 66, top: 24, bottom: '45%' },
-            { left: 68, right: 66, top: '59%', bottom: '28%' },
-            { left: 68, right: 66, top: '77%', bottom: 52 },
+            { left: 78, right: 66, top: 24, bottom: '45%' },
+            { left: 78, right: 66, top: '59%', bottom: '28%' },
+            { left: 78, right: 66, top: '77%', bottom: 52 },
           ]
         : showSubPane || renderFlowPane
           ? [
-              { left: 68, right: 66, top: 26, bottom: '28%' },
-              { left: 68, right: 66, top: '76%', bottom: 52 },
+              { left: 78, right: 66, top: 26, bottom: '28%' },
+              { left: 78, right: 66, top: '76%', bottom: 52 },
             ]
-          : [{ left: 68, right: 66, top: 26, bottom: 52 }]
+          : [{ left: 78, right: 66, top: 26, bottom: 52 }]
 
       const makeXAxis = (gridIndex: number, isMain: boolean) => {
         const isBottom = gridIndex === bottomGridIdx
@@ -887,6 +1007,35 @@ export default function MarketKlineTerminal({
             color: p.muted,
             fontSize: 10.5,
             formatter: (v: number) => v.toFixed(scale >= 3 ? 3 : 2),
+          },
+          axisPointer: {
+            label: {
+              lineHeight: 14,
+              formatter: ({ value }: { value: unknown }) => {
+                if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return ''
+                const s = scaleRef.current
+                const pow = Math.pow(10, s)
+                const rounded = Math.round(value * pow) / pow
+                const priceTxt = rounded.toFixed(s)
+                const pin = pinnedAnchorRef.current
+                const latest = latestPriceRef.current
+                const hIdx = hoverIndexRef.current
+                const lastIdx = barsLengthRef.current - 1
+                if (pin && pin.price > 0) {
+                  const pct = ((rounded - pin.price) / pin.price) * 100
+                  return `${priceTxt}\n较起点${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`
+                }
+                if (latest && latest > 0) {
+                  if (hIdx !== null && lastIdx >= 0 && hIdx < lastIdx) {
+                    const pct = ((latest - rounded) / rounded) * 100
+                    return `${priceTxt}\n至今${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`
+                  }
+                  const pct = ((rounded - latest) / latest) * 100
+                  return `${priceTxt}\n较现价${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`
+                }
+                return priceTxt
+              },
+            },
           },
           splitLine: { show: true, lineStyle: { color: p.grid, type: 'dashed' as const } },
         },
@@ -978,22 +1127,39 @@ export default function MarketKlineTerminal({
         })
       }
 
-      if (pinnedBar) {
-        markLineData.push({
-          xAxis: pinnedBar.tradeDate,
-          lineStyle: { color: p.amber, type: 'dashed', width: 1.2, opacity: 0.85 },
-          label: {
-            show: true,
-            position: 'insideEndTop',
-            formatter: `锚定 ${pinnedBar.tradeDate}`,
-            backgroundColor: p.amber,
-            color: p.onVivid,
-            padding: [2, 6],
-            borderRadius: 3,
-            fontSize: 10,
-            fontWeight: 700,
+      if (pinnedBar && pinnedAnchor) {
+        markLineData.push(
+          {
+            xAxis: pinnedBar.tradeDate,
+            lineStyle: { color: p.amber, type: 'dashed', width: 1.2, opacity: 0.85 },
+            label: {
+              show: true,
+              position: 'insideEndTop',
+              formatter: `锚定 ${pinnedBar.tradeDate}`,
+              backgroundColor: p.amber,
+              color: p.onVivid,
+              padding: [2, 6],
+              borderRadius: 3,
+              fontSize: 10,
+              fontWeight: 700,
+            },
           },
-        })
+          {
+            yAxis: pinnedAnchor.price,
+            lineStyle: { color: p.amber, type: 'dashed', width: 1.1, opacity: 0.85 },
+            label: {
+              show: true,
+              position: 'insideStartTop',
+              formatter: `${pinnedAnchor.sourceLabel} ${formatPrice(pinnedAnchor.price, scale)}`,
+              backgroundColor: p.amber,
+              color: p.onVivid,
+              padding: [2, 6],
+              borderRadius: 3,
+              fontSize: 10,
+              fontWeight: 700,
+            },
+          },
+        )
       }
 
       const series: SeriesOption[] = [
@@ -1182,7 +1348,7 @@ export default function MarketKlineTerminal({
             ...zoomSpan,
             height: 26,
             bottom: 6,
-            left: 68,
+            left: 78,
             right: 66,
             borderColor: p.borderStrong,
             backgroundColor: p.bgCanvas,
@@ -1224,6 +1390,7 @@ export default function MarketKlineTerminal({
     activeTfMeta.unit,
     chartTheme,
     pinnedBar,
+    pinnedAnchor,
   ])
 
   if (!isVisible) return null
@@ -1700,30 +1867,66 @@ export default function MarketKlineTerminal({
                 {isShowingLatest && headTime && (
                   <span className="mp-kterm-hud-live">实时</span>
                 )}
-                <span className="mp-kterm-hud-item">
+                <button
+                  type="button"
+                  className={`mp-kterm-hud-ohlc-btn ${
+                    pinnedAnchor?.index === activeIndex && pinnedAnchor.sourceLabel === '开盘'
+                      ? 'is-pinned'
+                      : ''
+                  }`}
+                  onClick={() => handlePinOhlcPrice(activeBar.open, '开盘')}
+                  title={`点击精准锚定该日开盘价 ${formatPrice(activeBar.open, scale)} 作为测距起点`}
+                >
                   开{' '}
                   <em className={cmpPrevTone(activeBar.open, activeBar.prevClose)}>
                     {formatPrice(activeBar.open, scale)}
                   </em>
-                </span>
-                <span className="mp-kterm-hud-item">
+                </button>
+                <button
+                  type="button"
+                  className={`mp-kterm-hud-ohlc-btn ${
+                    pinnedAnchor?.index === activeIndex && pinnedAnchor.sourceLabel === '最高'
+                      ? 'is-pinned'
+                      : ''
+                  }`}
+                  onClick={() => handlePinOhlcPrice(activeBar.high, '最高')}
+                  title={`点击精准锚定该日最高价 ${formatPrice(activeBar.high, scale)} 作为测距起点`}
+                >
                   高{' '}
                   <em className={cmpPrevTone(activeBar.high, activeBar.prevClose)}>
                     {formatPrice(activeBar.high, scale)}
                   </em>
-                </span>
-                <span className="mp-kterm-hud-item">
+                </button>
+                <button
+                  type="button"
+                  className={`mp-kterm-hud-ohlc-btn ${
+                    pinnedAnchor?.index === activeIndex && pinnedAnchor.sourceLabel === '最低'
+                      ? 'is-pinned'
+                      : ''
+                  }`}
+                  onClick={() => handlePinOhlcPrice(activeBar.low, '最低')}
+                  title={`点击精准锚定该日最低价 ${formatPrice(activeBar.low, scale)} 作为测距起点`}
+                >
                   低{' '}
                   <em className={cmpPrevTone(activeBar.low, activeBar.prevClose)}>
                     {formatPrice(activeBar.low, scale)}
                   </em>
-                </span>
-                <span className="mp-kterm-hud-item">
+                </button>
+                <button
+                  type="button"
+                  className={`mp-kterm-hud-ohlc-btn ${
+                    pinnedAnchor?.index === activeIndex && pinnedAnchor.sourceLabel === '收盘'
+                      ? 'is-pinned'
+                      : ''
+                  }`}
+                  onClick={() => handlePinOhlcPrice(activeBar.close, '收盘')}
+                  title={`点击精准锚定该日收盘价 ${formatPrice(activeBar.close, scale)} 作为测距起点`}
+                >
                   收{' '}
                   <em className={cmpPrevTone(activeBar.close, activeBar.prevClose)}>
                     {formatPrice(activeBar.close, scale)}
                   </em>
-                </span>
+                </button>
                 <span className={`mp-kterm-hud-chg ${pctTone(activeBar.pctChange)}`}>
                   {formatSignedPrice(activeBar.changeAmt, scale)} /{' '}
                   {formatSignedPct(activeBar.pctChange)}
@@ -1739,9 +1942,11 @@ export default function MarketKlineTerminal({
                 {sinceLatestStats && (
                   <span
                     className={`mp-kterm-hud-since ${pctTone(sinceLatestStats.pctChange)}`}
-                    title={`自 ${sinceLatestStats.fromDate} 收盘 ${formatPrice(sinceLatestStats.fromClose, scale)} 至 ${sinceLatestStats.toDate} 最新 ${formatPrice(sinceLatestStats.toPrice, scale)}（历经 ${sinceLatestStats.barCount} 根${activeTfMeta.shortTag}${sinceLatestStats.calendarDays !== null ? ` / ${sinceLatestStats.calendarDays} 天` : ''}）；期间最高 ${formatPrice(sinceLatestStats.periodHigh, scale)}（${formatSignedPct(sinceLatestStats.periodHighPct)}），最低 ${formatPrice(sinceLatestStats.periodLow, scale)}（${formatSignedPct(sinceLatestStats.periodLowPct)}）。点击 K 线可锚定该日。`}
+                    title={`以 ${sinceLatestStats.fromDate} ${sinceLatestStats.baseLabel} ${formatPrice(sinceLatestStats.basePrice, scale)} 为起点 → 最新 ${sinceLatestStats.toDate} 现价 ${formatPrice(sinceLatestStats.toPrice, scale)}（历经 ${sinceLatestStats.barCount} 根${activeTfMeta.shortTag}${sinceLatestStats.calendarDays !== null ? ` / ${sinceLatestStats.calendarDays} 天` : ''}）。上下移动鼠标可自由切换任意价位测距，点击画布或点击开/高/低/收可精确锚定起点。`}
                   >
-                    <span className="mp-kterm-hud-since-lbl">至今</span>
+                    <span className="mp-kterm-hud-since-lbl">
+                      {sinceLatestStats.baseLabel} {formatPrice(sinceLatestStats.basePrice, scale)}→现价
+                    </span>
                     <strong>
                       {formatSignedPrice(sinceLatestStats.changeAmt, scale)} /{' '}
                       {formatSignedPct(sinceLatestStats.pctChange)}
@@ -1751,31 +1956,45 @@ export default function MarketKlineTerminal({
                     </span>
                   </span>
                 )}
+                {!sinceLatestStats && latestCursorStats && (
+                  <span
+                    className={`mp-kterm-hud-since ${pctTone(latestCursorStats.pctChange)}`}
+                    title={`当前现价 ${formatPrice(latestCursorStats.basePrice, scale)} 到光标点位 ${formatPrice(latestCursorStats.targetPrice, scale)} 的涨跌幅度`}
+                  >
+                    <span className="mp-kterm-hud-since-lbl">
+                      现价→点位 {formatPrice(latestCursorStats.targetPrice, scale)}
+                    </span>
+                    <strong>
+                      {formatSignedPrice(latestCursorStats.changeAmt, scale)} /{' '}
+                      {formatSignedPct(latestCursorStats.pctChange)}
+                    </strong>
+                  </span>
+                )}
                 {betweenPinnedStats && (
                   <span
                     className={`mp-kterm-hud-span ${pctTone(betweenPinnedStats.pctChange)}`}
-                    title={`${betweenPinnedStats.fromDate} 收盘 ${formatPrice(betweenPinnedStats.fromClose, scale)} → ${betweenPinnedStats.toDate} 收盘 ${formatPrice(betweenPinnedStats.toClose, scale)}`}
+                    title={`${betweenPinnedStats.fromDate} (${formatPrice(betweenPinnedStats.fromPrice, scale)}) → ${betweenPinnedStats.toDate} (${formatPrice(betweenPinnedStats.toPrice, scale)})${betweenPinnedStats.calendarDays !== null && betweenPinnedStats.barCount > 0 ? `，历经 ${betweenPinnedStats.barCount} 根${activeTfMeta.shortTag} / ${betweenPinnedStats.calendarDays} 天` : ''}`}
                   >
                     <span className="mp-kterm-hud-since-lbl">
-                      区间 {betweenPinnedStats.fromDate.slice(5)}→{betweenPinnedStats.toDate.slice(5)}
+                      测距 {formatPrice(betweenPinnedStats.fromPrice, scale)}→{formatPrice(betweenPinnedStats.toPrice, scale)}
                     </span>
                     <strong>
                       {formatSignedPrice(betweenPinnedStats.changeAmt, scale)} /{' '}
                       {formatSignedPct(betweenPinnedStats.pctChange)}
                     </strong>
                     <span className="mp-kterm-hud-since-span">
-                      ({betweenPinnedStats.barCount}{activeTfMeta.unit})
+                      ({betweenPinnedStats.barCount === 0 ? '同日' : `${betweenPinnedStats.barCount}${activeTfMeta.unit}`})
                     </span>
                   </span>
                 )}
-                {pinnedBar && (
+                {pinnedBar && pinnedAnchor && (
                   <span className="mp-kterm-hud-pin">
-                    锚定 {pinnedBar.tradeDate}
+                    锚定 {pinnedBar.tradeDate.slice(5)} {pinnedAnchor.sourceLabel} {formatPrice(pinnedAnchor.price, scale)}
                     <button
                       type="button"
                       className="mp-kterm-hud-pin-clear"
-                      onClick={() => setPinnedIndex(null)}
-                      title="取消锚定该日（或按 Esc）"
+                      onClick={() => setPinnedAnchor(null)}
+                      title="取消锚定该点位（或按 Esc）"
                     >
                       ×
                     </button>
@@ -1790,8 +2009,11 @@ export default function MarketKlineTerminal({
                 <span className="is-ma40">MA40 {formatPrice(activeBar.ma40, scale)}</span>
                 <span className="is-ma60">MA60 {formatPrice(activeBar.ma60, scale)}</span>
                 {sinceLatestStats && (
-                  <span className="mp-kterm-hud-extrema">
-                    至最新区间 最高{' '}
+                  <span
+                    className="mp-kterm-hud-extrema"
+                    title={`次日起至最新（不含 ${sinceLatestStats.fromDate} 当日收盘前自身影线）相对于起点 ${formatPrice(sinceLatestStats.basePrice, scale)} 的后续最高与最低点`}
+                  >
+                    后续区间 最高{' '}
                     <em className={pctTone(sinceLatestStats.periodHighPct)}>
                       {formatPrice(sinceLatestStats.periodHigh, scale)} ({formatSignedPct(sinceLatestStats.periodHighPct)})
                     </em>
@@ -2054,7 +2276,7 @@ export default function MarketKlineTerminal({
             {data?.source ? ` · 数据源：${data.source}` : ''}
           </span>
           <span className="mp-kterm-hints">
-            滚轮缩放 · 拖拽平移 · 点击K线锚定对比 · ←/→ 逐根 · ↑/↓ 换标的 · F 真全屏 · 双击画布恢复全部
+            滚轮缩放 · 拖拽平移 · 十字线自由测距 · 点击画布或开高低收锚定任意价位 · ←/→ 逐根 · ↑/↓ 换标的 · F 全屏 · 双击复位
           </span>
         </footer>
       </div>
