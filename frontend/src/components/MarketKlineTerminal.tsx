@@ -28,6 +28,7 @@ import {
 import {
   buildTerminalBars,
   computeBetweenBarsStats,
+  computeHorizonRangeStats,
   computePriceDistance,
   computeSinceBarStats,
   computeTightFlowAxisBounds,
@@ -542,6 +543,10 @@ export default function MarketKlineTerminal({
         activeCompareBase?.label ?? '收盘',
       ),
     [bars, activeIndex, latestChartPrice, activeCompareBase],
+  )
+  const horizonRange = useMemo(
+    () => computeHorizonRangeStats(data?.bars ?? [], windowPreset, latestChartPrice),
+    [data?.bars, windowPreset, latestChartPrice],
   )
   const latestCursorStats = useMemo(
     () =>
@@ -2307,21 +2312,44 @@ export default function MarketKlineTerminal({
               {diag?.trendLabel || '--'}
             </strong>
           </div>
-          <div className="mp-kterm-statcell">
-            <span className="mp-kterm-statlabel">近 1 年价格区间（低 ~ 高）</span>
+          <div
+            className="mp-kterm-statcell"
+            title={
+              horizonRange
+                ? `${horizonRange.windowLabel}区间（${horizonRange.fromDate} ~ ${horizonRange.toDate}${horizonRange.truncatedToAll ? '，按实际可用全部交易日' : ''}）：最低 ${formatPrice(horizonRange.low, scale)}（${horizonRange.lowDate}），最高 ${formatPrice(horizonRange.high, scale)}（${horizonRange.highDate}）${horizonRange.lockedFromShortPreset ? '。当前为 120 根短窗，底栏锚点锁定近 1 年以过滤短期杂波' : ''}`
+                : undefined
+            }
+          >
+            <span className="mp-kterm-statlabel">
+              {horizonRange ? `${horizonRange.windowLabel}价格区间（低 ~ 高）` : '近 1 年价格区间（低 ~ 高）'}
+            </span>
             <strong className="mp-kterm-statval">
-              {formatPrice(diag?.low1Y, scale)} ~ {formatPrice(diag?.high1Y, scale)}
+              {formatPrice(horizonRange?.low ?? diag?.low1Y, scale)} ~{' '}
+              {formatPrice(horizonRange?.high ?? diag?.high1Y, scale)}
             </strong>
           </div>
-          <div className="mp-kterm-statcell">
-            <span className="mp-kterm-statlabel">距高回撤 / 距低反弹</span>
+          <div
+            className="mp-kterm-statcell"
+            title={
+              horizonRange
+                ? `${horizonRange.windowLabel}独立极值口径：最高 ${formatPrice(horizonRange.high, scale)}（${horizonRange.highDate}），距高回撤 ${formatSignedPct(horizonRange.drawdownFromHighPct)}；最低 ${formatPrice(horizonRange.low, scale)}（${horizonRange.lowDate}），${horizonRange.lowAfterHigh ? '距低反弹' : '高于低点'} ${formatSignedPct(horizonRange.aboveLowPct)}（${horizonRange.lowAfterHigh ? '低点在高点之后' : '低点早于高点，反映相对起涨底部的偏离'}）${horizonRange.lockedFromShortPreset ? '。当前为 120 根短窗，底栏锁定近 1 年锚点' : ''}`
+                : undefined
+            }
+          >
+            <span className="mp-kterm-statlabel">
+              {horizonRange
+                ? `距高回撤 / ${horizonRange.lowAfterHigh ? '距低反弹' : '高于低点'}`
+                : diag?.reboundFromPostHigh
+                  ? '距高回撤 / 距低反弹'
+                  : '距高回撤 / 高于低点'}
+            </span>
             <strong className="mp-kterm-statval">
-              <span className={pctTone(diag?.drawdownFrom1YHighPct)}>
-                {formatSignedPct(diag?.drawdownFrom1YHighPct)}
+              <span className={pctTone(horizonRange?.drawdownFromHighPct ?? diag?.drawdownFrom1YHighPct)}>
+                {formatSignedPct(horizonRange?.drawdownFromHighPct ?? diag?.drawdownFrom1YHighPct)}
               </span>
               {' / '}
-              <span className={pctTone(diag?.reboundFrom1YLowPct)}>
-                {formatSignedPct(diag?.reboundFrom1YLowPct)}
+              <span className={pctTone(horizonRange?.aboveLowPct ?? diag?.reboundFrom1YLowPct)}>
+                {formatSignedPct(horizonRange?.aboveLowPct ?? diag?.reboundFrom1YLowPct)}
               </span>
             </strong>
           </div>

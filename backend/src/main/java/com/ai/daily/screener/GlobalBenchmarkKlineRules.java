@@ -319,10 +319,12 @@ public final class GlobalBenchmarkKlineRules {
                     diag.positionKey(), diag.positionLabel(), diag.trendKey(), diag.trendLabel(),
                     diag.percentile1Y(), diag.percentile3Y(), diag.percentile5Y(), diag.percentileAll(),
                     diag.high1Y(), diag.low1Y(), diag.drawdownFrom1YHighPct(), diag.reboundFrom1YLowPct(),
-                    diag.ma5(), diag.ma20(), diag.ma60(), diag.change5dPct(), diag.change20dPct(), diag.change60dPct(),
+                    diag.change5dPct(), diag.change20dPct(), diag.change60dPct(),
+                    diag.ma5(), diag.ma20(), diag.ma60(),
                     diag.inverseChinaRisk(), diag.directionNote(),
                     diag.summary() + "（提示：当前历史日 K 仅同步至 " + latest.tradeDate()
-                            + "，与 " + skippedLiveDate + " 实时报价存在较长断档，已跳过拼接当日 K 线以防失真。）");
+                            + "，与 " + skippedLiveDate + " 实时报价存在较长断档，已跳过拼接当日 K 线以防失真。）",
+                    diag.reboundBasePrice(), diag.reboundBaseDate(), diag.reboundFromPostHigh());
         }
 
         return new GlobalBenchmarkKlineView(
@@ -365,18 +367,34 @@ public final class GlobalBenchmarkKlineRules {
 
         int w1YStart = Math.max(0, n - TRADING_DAYS_1Y);
         BigDecimal high1Y = null;
+        int high1YIdx = w1YStart;
         BigDecimal low1Y = null;
+        int low1YIdx = w1YStart;
+        LocalDate low1YDate = null;
         for (int i = w1YStart; i < n; i++) {
-            BigDecimal h = asc.get(i).highPrice();
-            BigDecimal l = asc.get(i).lowPrice();
-            if (high1Y == null || h.compareTo(high1Y) > 0) high1Y = h;
-            if (low1Y == null || l.compareTo(low1Y) < 0) low1Y = l;
+            DailyBarRow bar = asc.get(i);
+            BigDecimal h = bar.highPrice();
+            BigDecimal l = bar.lowPrice();
+            if (high1Y == null || h.compareTo(high1Y) >= 0) {
+                high1Y = h;
+                high1YIdx = i;
+            }
+            if (low1Y == null || l.compareTo(low1Y) <= 0) {
+                low1Y = l;
+                low1YIdx = i;
+                low1YDate = bar.tradeDate();
+            }
         }
         BigDecimal ddFromHigh = (high1Y != null && high1Y.signum() > 0)
                 ? latest.subtract(high1Y).multiply(HUNDRED).divide(high1Y, 2, RoundingMode.HALF_UP)
                 : null;
-        BigDecimal reboundFromLow = (low1Y != null && low1Y.signum() > 0)
-                ? latest.subtract(low1Y).multiply(HUNDRED).divide(low1Y, 2, RoundingMode.HALF_UP)
+        // 固定近 1 年（252 交易日）窗口内各自独立取最高/最低点作为中长期锚点，不被近期小波段噪声牵引；
+        // reboundFromPostHigh 标记低点是否晚于高点（先顶后底 = 距低反弹；先底后顶 = 高于低点），供前端精准区分文案。
+        BigDecimal reboundBase = low1Y;
+        LocalDate reboundBaseDate = low1YDate;
+        boolean reboundFromPostHigh = low1YIdx > high1YIdx;
+        BigDecimal reboundFromLow = (reboundBase != null && reboundBase.signum() > 0)
+                ? latest.subtract(reboundBase).multiply(HUNDRED).divide(reboundBase, 2, RoundingMode.HALF_UP)
                 : null;
 
         BigDecimal chg5 = periodChangePct(asc, 5);
@@ -443,7 +461,10 @@ public final class GlobalBenchmarkKlineRules {
                 ma60,
                 inverse,
                 dirNote,
-                summary);
+                summary,
+                reboundBase == null ? null : reboundBase.setScale(scale, RoundingMode.HALF_UP),
+                reboundBaseDate == null ? null : reboundBaseDate.toString(),
+                reboundFromPostHigh);
     }
 
     private static String buildSummary(

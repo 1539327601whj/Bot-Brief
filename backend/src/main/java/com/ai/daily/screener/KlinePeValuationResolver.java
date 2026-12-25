@@ -15,9 +15,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -25,7 +28,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 全站通用 K 线终端的同口径 PE(TTM) 多周期（1/3/5/10 年）估值解析服务。
@@ -47,6 +54,9 @@ public class KlinePeValuationResolver {
     private static final long LIVE_CACHE_FAIL_MINUTES = 3;
     private static final long NAME_CACHE_HOURS = 24;
     private static final long CATALOG_CACHE_HOURS = 6;
+    private static final long STOCK_BACKFILL_MISS_MINUTES = 30;
+    private static final long STOCK_BACKFILL_INC_MINUTES = 360;
+    private static final long NIKKEI_LATEST_CHECK_MINUTES = 30;
     private static final int LIVE_CACHE_MAX = 256;
     private static final int FULL_10Y_BUFFER_DAYS = 45;
 
@@ -107,6 +117,12 @@ public class KlinePeValuationResolver {
     private final FundProfileClient fundProfileClient;
     @Nullable
     private final EtfObservationStore etfObservationStore;
+    @Nullable
+    private final StockValuationClient stockValuationClient;
+    @Nullable
+    private final CnindexValuationClient cnindexValuationClient;
+    @Nullable
+    private final NikkeiValuationClient nikkeiValuationClient;
 
     @Autowired
     public KlinePeValuationResolver(
@@ -116,7 +132,10 @@ public class KlinePeValuationResolver {
             OffPoolIndexClient offPoolIndexClient,
             ScreenerCache screenerCache,
             @Nullable FundProfileClient fundProfileClient,
-            @Nullable EtfObservationStore etfObservationStore) {
+            @Nullable EtfObservationStore etfObservationStore,
+            @Nullable StockValuationClient stockValuationClient,
+            @Nullable CnindexValuationClient cnindexValuationClient,
+            @Nullable NikkeiValuationClient nikkeiValuationClient) {
         this.indexFundPool = indexFundPool;
         this.valuationHistoryService = valuationHistoryService;
         this.warehouseRepository = warehouseRepository;
@@ -124,6 +143,23 @@ public class KlinePeValuationResolver {
         this.screenerCache = screenerCache;
         this.fundProfileClient = fundProfileClient;
         this.etfObservationStore = etfObservationStore;
+        this.stockValuationClient = stockValuationClient;
+        this.cnindexValuationClient = cnindexValuationClient;
+        this.nikkeiValuationClient = nikkeiValuationClient;
+    }
+
+    /** 兼容既有 7 参构造器（历史单测零修改）。 */
+    public KlinePeValuationResolver(
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            WarehouseRepository warehouseRepository,
+            OffPoolIndexClient offPoolIndexClient,
+            ScreenerCache screenerCache,
+            @Nullable FundProfileClient fundProfileClient,
+            @Nullable EtfObservationStore etfObservationStore) {
+        this(indexFundPool, valuationHistoryService, warehouseRepository,
+                offPoolIndexClient, screenerCache, fundProfileClient, etfObservationStore,
+                null, null, null);
     }
 
     /** 兼容既有 5 参构造器（历史单测零修改）。 */
@@ -134,7 +170,7 @@ public class KlinePeValuationResolver {
             OffPoolIndexClient offPoolIndexClient,
             ScreenerCache screenerCache) {
         this(indexFundPool, valuationHistoryService, warehouseRepository,
-                offPoolIndexClient, screenerCache, null, null);
+                offPoolIndexClient, screenerCache, null, null, null, null, null);
     }
 
     private record CachedLiveSeries(
@@ -152,10 +188,17 @@ public class KlinePeValuationResolver {
 
     private record CachedDanjuanCatalog(List<DanjuanCatalogEntry> entries, LocalDateTime at) {}
 
+    private record CachedCnindexCatalog(Map<String, CnindexValuationClient.IndexValuation> byCode, LocalDateTime at) {}
+
     private final Map<String, CachedLiveSeries> liveSeriesCache = new ConcurrentHashMap<>();
     private final Map<String, CachedTargetInfo> etfTargetCache = new ConcurrentHashMap<>();
     private final Map<String, CachedCsindexLookup> csindexNameCache = new ConcurrentHashMap<>();
+    private final Map<String, LocalDateTime> stockAttemptAt = new ConcurrentHashMap<>();
+    private final Map<String, LocalDate> cnindexPersistedDate = new ConcurrentHashMap<>();
     private volatile CachedDanjuanCatalog danjuanCatalogCache;
+    private volatile CachedCnindexCatalog cnindexCatalogCache;
+    private volatile LocalDateTime nikkeiLatestCheckAt;
+    private final AtomicBoolean nikkeiBackfillRunning = new AtomicBoolean(false);
 
     /** 供持仓总览等高频零外呼场景复用的轻量 ETF PE 结果。 */
     public record LocalEtfPe(
@@ -196,6 +239,39 @@ public class KlinePeValuationResolver {
                             hit.points(), entry.peIndexCode(), entry.peIndexName(),
                             hit.source(), hit.sourceLabel(), hit.frequency(), null);
                     return toLocalEtfPe(sum, entry.peIndexCode(), entry.peIndexName());
+                }
+            }
+            if (MarketQuotesEtfCatalog.PE_NIKKEI.equals(entry.peSource())) {
+                List<RollingPercentile.Point> pts = loadWarehousePePoints(
+                        NikkeiValuationClient.WAREHOUSE_KEY_N225,
+                        NikkeiValuationClient.WAREHOUSE_SOURCE_NIKKEI,
+                        refToday.minusYears(11));
+                if (pts.size() >= 20) {
+                    PeValuationSummary sum = GlobalBenchmarkKlineRules.buildPeValuation(
+                            pts, NikkeiValuationClient.INDEX_CODE_N225, entry.peIndexName(),
+                            NikkeiValuationClient.SOURCE_NIKKEI, "日经官网（指数权重口径）", "daily", null);
+                    return toLocalEtfPe(sum, NikkeiValuationClient.INDEX_CODE_N225, entry.peIndexName());
+                }
+            }
+            if (MarketQuotesEtfCatalog.PE_CNINDEX.equals(entry.peSource()) && entry.peIndexCode() != null) {
+                CachedCnindexCatalog cniHit = cnindexCatalogCache;
+                if (cniHit != null && cniHit.byCode() != null) {
+                    CnindexValuationClient.IndexValuation v =
+                            cniHit.byCode().get(entry.peIndexCode().toUpperCase(Locale.ROOT));
+                    if (v != null && v.peDynamic() != null && v.peDynamic().signum() > 0) {
+                        List<RollingPercentile.Point> pts = loadWarehousePePoints(
+                                "INDEX:CNI" + v.indexCode(),
+                                CnindexValuationClient.WAREHOUSE_SOURCE_CNINDEX,
+                                refToday.minusYears(11));
+                        if (pts.size() >= 20) {
+                            PeValuationSummary sum = GlobalBenchmarkKlineRules.buildPeValuation(
+                                    pts, v.indexCode(), entry.peIndexName(),
+                                    CnindexValuationClient.SOURCE_CNINDEX, "国证官网（PE滚动）", "daily", null);
+                            Optional<LocalEtfPe> withPct = toLocalEtfPe(sum, v.indexCode(), entry.peIndexName());
+                            if (withPct.isPresent()) return withPct;
+                        }
+                        return Optional.of(new LocalEtfPe(v.peDynamic(), null, v.indexCode(), entry.peIndexName()));
+                    }
                 }
             }
         }
@@ -339,6 +415,12 @@ public class KlinePeValuationResolver {
                         live.source(), live.sourceLabel(), live.frequency(), null);
             }
         }
+        if ("znb_NKY".equals(sym)) {
+            PeValuationSummary nk = resolveNikkeiPe("东京日经225", LocalDate.now(SHANGHAI));
+            if (nk != null && nk.available()) {
+                return nk;
+            }
+        }
         if ("usIXIC".equals(sym)) {
             return GlobalBenchmarkKlineRules.peUnavailable(
                     "纳斯达克综合指数暂未接入同口径 10 年历史 PE；如需看纳指估值分位，可查看右侧关联标的「纳指ETF国泰」（跟踪纳指100）。");
@@ -357,27 +439,62 @@ public class KlinePeValuationResolver {
     }
 
     // ------------------------------------------------------------------
-    // 个股（100% 本地数仓，零东财外呼）
+    // 个股（本地数仓优先 → 缺失或滞后时按需调用东财估值分析并持久化落库 → 冷却兜底腾讯实时 PE）
     // ------------------------------------------------------------------
 
     private PeValuationSummary resolveStock(
             InstrumentCode instrument,
             @Nullable MarketDataClient.EtfQuote liveQuote,
             LocalDate today) {
-        List<WarehouseRows.ValuationPoint> rows = List.of();
+        List<WarehouseRows.ValuationPoint> rows = new ArrayList<>();
         try {
-            rows = warehouseRepository.valuationSeries(
+            List<WarehouseRows.ValuationPoint> dbRows = warehouseRepository.valuationSeries(
                     instrument.key(), CodeLookupService.SOURCE_VALUEANALYSIS, today.minusYears(11));
+            if (dbRows != null && !dbRows.isEmpty()) {
+                rows.addAll(dbRows);
+            }
         } catch (Exception e) {
             log.debug("读取本地个股估值历史跳过 key={}: {}", instrument.key(), e.getMessage());
         }
 
+        // 本地数仓缺失或滞后 >7 天时，温和按需拉取东财估值分析（datacenter-web 单次请求取 8~10 年）并持久化落库
+        rows = backfillStockValuationIfNeeded(instrument, rows, today);
+
         List<RollingPercentile.Point> points = new ArrayList<>(rows.size());
+        WarehouseRows.ValuationPoint latestRow = null;
         for (WarehouseRows.ValuationPoint r : rows) {
-            if (r != null && r.tradeDate() != null && r.peTtm() != null && r.peTtm().signum() > 0) {
+            if (r == null || r.tradeDate() == null) continue;
+            if (latestRow == null || r.tradeDate().isAfter(latestRow.tradeDate())) {
+                latestRow = r;
+            }
+            if (r.peTtm() != null && r.peTtm().signum() > 0) {
                 points.add(new RollingPercentile.Point(r.tradeDate(), r.peTtm()));
             }
         }
+
+        // 若最新披露财报已处于亏损（最新交易日无正值 PE 且距离最近一次正值 PE 超过 30 天），不拿陈旧盈利期 PE 误导当前状态
+        boolean latestLossMaking = latestRow != null
+                && (latestRow.peTtm() == null || latestRow.peTtm().signum() <= 0)
+                && (points.isEmpty()
+                || ChronoUnit.DAYS.between(points.get(points.size() - 1).date(), latestRow.tradeDate()) > 30);
+        if (latestLossMaking) {
+            if (liveQuote != null && liveQuote.peTtm() != null && liveQuote.peTtm().signum() > 0) {
+                String asOf = liveQuote.quoteTime() != null
+                        ? liveQuote.quoteTime().toLocalDate().toString()
+                        : today.toString();
+                return GlobalBenchmarkKlineRules.peSnapshotOnly(
+                        liveQuote.peTtm(),
+                        asOf,
+                        null,
+                        null,
+                        AltQuoteSource.PROVIDER_TENCENT,
+                        "腾讯实时行情",
+                        "该个股近期存在亏损或业绩切换期，历史 PE 序列不连续，当前展示实时 PE(TTM) 参考。");
+            }
+            return GlobalBenchmarkKlineRules.peUnavailable(
+                    "该个股最新财报处于亏损状态（无正值 PE(TTM)），暂无法计算历史 PE 分位，下方已保留多周期价格分位参考。");
+        }
+
         if (points.size() >= 2) {
             return GlobalBenchmarkKlineRules.buildPeValuation(
                     points,
@@ -388,11 +505,25 @@ public class KlinePeValuationResolver {
                     detectFrequency(points),
                     null);
         }
+        if (points.size() == 1) {
+            RollingPercentile.Point only = points.get(0);
+            return GlobalBenchmarkKlineRules.peSnapshotOnly(
+                    only.value(),
+                    only.date().toString(),
+                    null,
+                    null,
+                    CodeLookupService.SOURCE_VALUEANALYSIS,
+                    "东财估值分析",
+                    "该个股有效盈利 PE 观测历史较短，暂不足计算历史 PE 分位，下方已保留多周期价格分位参考。");
+        }
 
         if (liveQuote != null && liveQuote.peTtm() != null && liveQuote.peTtm().signum() > 0) {
             String asOf = liveQuote.quoteTime() != null
                     ? liveQuote.quoteTime().toLocalDate().toString()
                     : today.toString();
+            String msg = (screenerCache != null && screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY))
+                    ? "东财估值分析源当前处于限流冷却，暂展示腾讯实时 PE(TTM)，冷却结束后自动补齐 1/3/5/10 年 PE 分位。"
+                    : "本地数仓暂无该股历史 PE 序列，当前展示腾讯实时 PE(TTM) 参考。";
             return GlobalBenchmarkKlineRules.peSnapshotOnly(
                     liveQuote.peTtm(),
                     asOf,
@@ -400,10 +531,99 @@ public class KlinePeValuationResolver {
                     null,
                     AltQuoteSource.PROVIDER_TENCENT,
                     "腾讯实时行情",
-                    "本地数仓暂无该股历史 PE 序列，可点右侧「位置简报 → 代码查询」同步后查看近 1/3/5/10 年 PE 分位。");
+                    msg);
         }
         return GlobalBenchmarkKlineRules.peUnavailable(
-                "该个股当前无正值 PE(TTM)（可能亏损）或本地数仓暂无历史估值，下方已保留多周期价格分位参考。");
+                "该个股当前无正值 PE(TTM)（可能亏损）或暂无可用历史估值，下方已保留多周期价格分位参考。");
+    }
+
+    private List<WarehouseRows.ValuationPoint> backfillStockValuationIfNeeded(
+            InstrumentCode instrument,
+            List<WarehouseRows.ValuationPoint> existingRows,
+            LocalDate today) {
+        if (stockValuationClient == null || instrument == null || instrument.rawCode() == null) {
+            return existingRows;
+        }
+        String code = instrument.rawCode().trim();
+        if (!code.matches("\\d{6}")) {
+            return existingRows;
+        }
+        boolean coldMiss = existingRows.size() < 2;
+        LocalDate latestDate = existingRows.isEmpty()
+                ? null
+                : existingRows.get(existingRows.size() - 1).tradeDate();
+        boolean stale = !coldMiss && latestDate != null && latestDate.isBefore(today.minusDays(7));
+        if (!coldMiss && !stale) {
+            return existingRows;
+        }
+        if (screenerCache != null && screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)) {
+            return existingRows;
+        }
+
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        LocalDateTime lastAttempt = stockAttemptAt.get(code);
+        long ttlMinutes = coldMiss ? STOCK_BACKFILL_MISS_MINUTES : STOCK_BACKFILL_INC_MINUTES;
+        if (lastAttempt != null && Duration.between(lastAttempt, now).toMinutes() < ttlMinutes) {
+            return existingRows;
+        }
+        if (stockAttemptAt.size() >= LIVE_CACHE_MAX * 2) {
+            stockAttemptAt.clear();
+        }
+        stockAttemptAt.put(code, now);
+
+        try {
+            StockValuationClient.History history = coldMiss
+                    ? stockValuationClient.fetchHistory(code)
+                    : stockValuationClient.fetchRecentHistory(code, 30);
+            if (history == null || !history.ok() || history.points() == null || history.points().isEmpty()) {
+                return existingRows;
+            }
+            List<WarehouseRows.ValuationPoint> fetched = new ArrayList<>(history.points().size());
+            for (StockValuationClient.Point p : history.points()) {
+                if (p == null || p.tradeDate() == null) continue;
+                if (p.peTtm() == null && p.pbMrq() == null && p.closePrice() == null) continue;
+                fetched.add(new WarehouseRows.ValuationPoint(
+                        instrument.key(),
+                        p.tradeDate(),
+                        p.peTtm(),
+                        p.pbMrq(),
+                        null,
+                        null,
+                        p.closePrice(),
+                        StockValuationClient.METHOD_STOCK_VALUATION_ROLLING_10Y,
+                        CodeLookupService.SOURCE_VALUEANALYSIS,
+                        now));
+            }
+            if (fetched.isEmpty()) {
+                return existingRows;
+            }
+            try {
+                warehouseRepository.upsertValuations(fetched);
+                log.info("K 线终端按需补齐个股历史 PE 并落库 code={} mode={} rows={}",
+                        code, coldMiss ? "FULL" : "INC", fetched.size());
+            } catch (Exception e) {
+                log.debug("个股估值历史落库跳过 code={}: {}", code, e.getMessage());
+            }
+
+            // 按交易日合并去重，确保本次请求立即生效且单源纯洁
+            TreeMap<LocalDate, WarehouseRows.ValuationPoint> merged = new TreeMap<>();
+            for (WarehouseRows.ValuationPoint r : existingRows) {
+                if (r != null && r.tradeDate() != null) merged.put(r.tradeDate(), r);
+            }
+            for (WarehouseRows.ValuationPoint r : fetched) {
+                merged.put(r.tradeDate(), r);
+            }
+            return new ArrayList<>(merged.values());
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            if (screenerCache != null) {
+                screenerCache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY);
+            }
+            log.warn("K 线终端按需拉取个股 PE 触发限流，已进入冷却 code={}", code);
+            return existingRows;
+        } catch (Exception e) {
+            log.debug("K 线终端按需拉取个股 PE 跳过 code={}: {}", code, e.getMessage());
+            return existingRows;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -491,6 +711,23 @@ public class KlinePeValuationResolver {
                 }
             }
 
+            // 3d) 日经 225 官方日频 PER（覆盖所有跟踪东京日经 225 的 QDII ETF）
+            if (trackingTarget.contains("日经225") || trackingTarget.contains("日经 225")
+                    || trackingTarget.toUpperCase(Locale.ROOT).contains("NIKKEI 225")) {
+                PeValuationSummary nk = resolveNikkeiPe(trackingTarget, today);
+                if (nk != null && nk.available()) {
+                    return nk;
+                }
+            }
+
+            // 3e) 国证指数官网 1,400+ 全量目录精确匹配（覆盖国证机器人、国证芯片、创业板50、国证生物医药等）
+            Map<String, CnindexValuationClient.IndexValuation> cniCatalog = fetchCnindexCatalogCached();
+            CnindexValuationClient.IndexValuation cniMatch =
+                    CnindexValuationClient.matchByName(cniCatalog.values(), trackingTarget);
+            if (cniMatch != null) {
+                return resolveCnindexPe(cniMatch.indexCode(), trackingTarget, today);
+            }
+
             return GlobalBenchmarkKlineRules.peUnavailable(
                     "跟踪「" + trackingTarget + "」，该指数暂未接入免费公开历史 PE 数据源，下方已保留多周期价格分位参考。");
         }
@@ -532,6 +769,12 @@ public class KlinePeValuationResolver {
             }
             return GlobalBenchmarkKlineRules.peUnavailable(
                     "暂未获取到跟踪指数「" + entry.peIndexName() + "」的历史 PE 数据，下方已保留多周期价格分位参考。");
+        }
+        if (MarketQuotesEtfCatalog.PE_CNINDEX.equals(src) && entry.peIndexCode() != null) {
+            return resolveCnindexPe(entry.peIndexCode(), entry.peIndexName(), today);
+        }
+        if (MarketQuotesEtfCatalog.PE_NIKKEI.equals(src)) {
+            return resolveNikkeiPe(entry.peIndexName(), today);
         }
         if (src == null && entry.peIndexName() != null && !entry.peIndexName().isBlank()) {
             return GlobalBenchmarkKlineRules.peUnavailable(
@@ -575,9 +818,300 @@ public class KlinePeValuationResolver {
                         live.points(), code, indexName,
                         live.source(), live.sourceLabel(), live.frequency(), null);
             }
+            PeValuationSummary cni = resolveCnindexPe(code.substring(2), indexName == null ? code : indexName, today);
+            if (cni != null && cni.available()) {
+                return cni;
+            }
         }
         return GlobalBenchmarkKlineRules.peUnavailable(
                 "该指数暂未接入免费 10 年历史 PE 数据源，下方已保留多周期历史价格分位参考。");
+    }
+
+    // ------------------------------------------------------------------
+    // 国证指数官网（当日滚动 PE + 按日持久化累计，绝不跨源拼接）
+    // ------------------------------------------------------------------
+
+    private PeValuationSummary resolveCnindexPe(String rawIndexCode, String displayIndexName, LocalDate today) {
+        String indexCode = rawIndexCode == null ? "" : rawIndexCode.trim().toUpperCase(Locale.ROOT);
+        String labelName = (displayIndexName == null || displayIndexName.isBlank()) ? indexCode : displayIndexName;
+        String warehouseKey = "INDEX:CNI" + indexCode;
+
+        Map<String, CnindexValuationClient.IndexValuation> catalog = fetchCnindexCatalogCached();
+        CnindexValuationClient.IndexValuation val = catalog.get(indexCode);
+
+        // 若官网拿到有效当日滚动 PE，按日幂等落库 md_valuation_daily，长期累计后自动解锁多周期分位
+        if (val != null && val.peDynamic() != null && val.peDynamic().signum() > 0) {
+            LocalDate obsDate = val.tradeDate() != null ? val.tradeDate() : today;
+            persistCnindexSnapshotOncePerDay(warehouseKey, val, obsDate);
+        }
+
+        TreeMap<LocalDate, BigDecimal> merged = new TreeMap<>();
+        for (RollingPercentile.Point p : loadWarehousePePoints(
+                warehouseKey, CnindexValuationClient.WAREHOUSE_SOURCE_CNINDEX, today.minusYears(11))) {
+            merged.put(p.date(), p.value());
+        }
+        if (val != null && val.peDynamic() != null && val.peDynamic().signum() > 0) {
+            LocalDate obsDate = val.tradeDate() != null ? val.tradeDate() : today;
+            merged.put(obsDate, val.peDynamic());
+        }
+
+        if (merged.size() >= 20) {
+            List<RollingPercentile.Point> asc = toSortedPoints(merged);
+            long spanDays = ChronoUnit.DAYS.between(asc.get(0).date(), asc.get(asc.size() - 1).date());
+            if (spanDays >= 180) {
+                return GlobalBenchmarkKlineRules.buildPeValuation(
+                        asc, indexCode, labelName,
+                        CnindexValuationClient.SOURCE_CNINDEX, "国证官网（PE滚动）", "daily", null);
+            }
+        }
+
+        if (val != null && val.peDynamic() != null && val.peDynamic().signum() > 0) {
+            LocalDate obsDate = val.tradeDate() != null ? val.tradeDate() : today;
+            String pbNote = (val.pb() != null && val.pb().signum() > 0)
+                    ? "，PB " + val.pb().setScale(2, RoundingMode.HALF_UP) : "";
+            String note = String.format(
+                    "跟踪「%s」（国证官网 PE滚动，截至 %s%s）。国证官网暂未公开多年历史 PE 下载，系统已自动按日落库累计（当前 %d 日）；下方已保留多周期价格分位参考。",
+                    labelName, obsDate, pbNote, merged.size());
+            return GlobalBenchmarkKlineRules.peSnapshotOnly(
+                    val.peDynamic(), obsDate.toString(), indexCode, labelName,
+                    CnindexValuationClient.SOURCE_CNINDEX, "国证官网（PE滚动）", note);
+        }
+
+        if (!merged.isEmpty()) {
+            Map.Entry<LocalDate, BigDecimal> last = merged.lastEntry();
+            String note = String.format(
+                    "跟踪「%s」（国证官网 PE滚动，截至 %s）。国证官网历史序列尚在累计中（当前 %d 日），下方已保留多周期价格分位参考。",
+                    labelName, last.getKey(), merged.size());
+            return GlobalBenchmarkKlineRules.peSnapshotOnly(
+                    last.getValue(), last.getKey().toString(), indexCode, labelName,
+                    CnindexValuationClient.SOURCE_CNINDEX, "国证官网（PE滚动）", note);
+        }
+
+        return GlobalBenchmarkKlineRules.peUnavailable(
+                "跟踪「" + labelName + "」，暂未获取到国证官网滚动 PE 数据，下方已保留多周期价格分位参考。");
+    }
+
+    private void persistCnindexSnapshotOncePerDay(
+            String warehouseKey, CnindexValuationClient.IndexValuation val, LocalDate obsDate) {
+        if (warehouseRepository == null) return;
+        LocalDate prev = cnindexPersistedDate.get(warehouseKey);
+        if (obsDate.equals(prev)) return;
+        try {
+            warehouseRepository.upsertValuations(List.of(new WarehouseRows.ValuationPoint(
+                    warehouseKey,
+                    obsDate,
+                    val.peDynamic(),
+                    val.pb(),
+                    null,
+                    null,
+                    val.closePoint(),
+                    "CNINDEX_PE_DYNAMIC_DAILY",
+                    CnindexValuationClient.WAREHOUSE_SOURCE_CNINDEX,
+                    LocalDateTime.now(SHANGHAI))));
+            cnindexPersistedDate.put(warehouseKey, obsDate);
+        } catch (Exception e) {
+            log.debug("国证指数当日 PE 落库跳过 key={}: {}", warehouseKey, e.getMessage());
+        }
+    }
+
+    private Map<String, CnindexValuationClient.IndexValuation> fetchCnindexCatalogCached() {
+        if (cnindexValuationClient == null) return Map.of();
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        CachedCnindexCatalog hit = cnindexCatalogCache;
+        if (hit != null && Duration.between(hit.at(), now).toHours() < CATALOG_CACHE_HOURS) {
+            return hit.byCode();
+        }
+        if (screenerCache != null && screenerCache.inCooldown(CnindexValuationClient.SOURCE_CNINDEX)) {
+            return hit == null ? Map.of() : hit.byCode();
+        }
+        try {
+            Map<String, CnindexValuationClient.IndexValuation> map = cnindexValuationClient.fetchCatalog();
+            if (map != null && !map.isEmpty()) {
+                cnindexCatalogCache = new CachedCnindexCatalog(map, now);
+                return map;
+            }
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            if (screenerCache != null) {
+                screenerCache.enterCooldown(CnindexValuationClient.SOURCE_CNINDEX);
+            }
+            log.warn("拉取国证指数官网全量目录触发冷却");
+        } catch (Exception e) {
+            log.debug("拉取国证指数官网全量目录跳过: {}", e.getMessage());
+        }
+        return hit == null ? Map.of() : hit.byCode();
+    }
+
+    // ------------------------------------------------------------------
+    // 日经 225 官方日频 PER（当月即时同步 + 后台温和补齐近 10 年并持久化落库）
+    // ------------------------------------------------------------------
+
+    private PeValuationSummary resolveNikkeiPe(String displayIndexName, LocalDate today) {
+        String labelName = (displayIndexName == null || displayIndexName.isBlank()) ? "东京日经225" : displayIndexName;
+        TreeMap<LocalDate, BigDecimal> merged = new TreeMap<>();
+        for (RollingPercentile.Point p : loadWarehousePePoints(
+                NikkeiValuationClient.WAREHOUSE_KEY_N225,
+                NikkeiValuationClient.WAREHOUSE_SOURCE_NIKKEI,
+                today.minusYears(11))) {
+            merged.put(p.date(), p.value());
+        }
+
+        // 若本地最新点缺失或滞后 >4 天，同步拉取当月（必要时补上月，仅 1~2 次请求）实现即时出数
+        LocalDate lastDbDate = merged.isEmpty() ? null : merged.lastKey();
+        boolean needLatest = lastDbDate == null || lastDbDate.isBefore(today.minusDays(4));
+        if (needLatest && nikkeiValuationClient != null
+                && (screenerCache == null || !screenerCache.inCooldown(NikkeiValuationClient.SOURCE_NIKKEI))) {
+            LocalDateTime now = LocalDateTime.now(SHANGHAI);
+            LocalDateTime lastCheck = nikkeiLatestCheckAt;
+            if (lastCheck == null || Duration.between(lastCheck, now).toMinutes() >= NIKKEI_LATEST_CHECK_MINUTES) {
+                nikkeiLatestCheckAt = now;
+                fetchAndPersistNikkeiMonth(YearMonth.from(today), merged);
+                if (merged.isEmpty() || merged.lastKey().isBefore(today.minusDays(10))) {
+                    fetchAndPersistNikkeiMonth(YearMonth.from(today).minusMonths(1), merged);
+                }
+            }
+        }
+
+        List<RollingPercentile.Point> asc = toSortedPoints(merged);
+        boolean full10Y = !asc.isEmpty()
+                && asc.size() >= 180
+                && !asc.get(0).date().isAfter(today.minusYears(10).plusDays(90));
+        if (!full10Y && nikkeiValuationClient != null
+                && (screenerCache == null || !screenerCache.inCooldown(NikkeiValuationClient.SOURCE_NIKKEI))) {
+            triggerNikkeiHistoryBackfillAsync(today, merged.keySet());
+        }
+
+        if (asc.size() >= 20) {
+            long spanDays = ChronoUnit.DAYS.between(asc.get(0).date(), asc.get(asc.size() - 1).date());
+            if (spanDays >= 180) {
+                String note = (!full10Y && nikkeiBackfillRunning.get())
+                        ? "日经官网 10 年历史 PER 正在后台持续补齐中，稍后刷新可查看更长周期分位。"
+                        : null;
+                return GlobalBenchmarkKlineRules.buildPeValuation(
+                        asc, NikkeiValuationClient.INDEX_CODE_N225, labelName,
+                        NikkeiValuationClient.SOURCE_NIKKEI, "日经官网（指数权重口径）", "daily", note);
+            }
+        }
+
+        if (!asc.isEmpty()) {
+            RollingPercentile.Point latest = asc.get(asc.size() - 1);
+            String note = nikkeiBackfillRunning.get()
+                    ? "已接入日经官网官方日频 PER（指数权重口径，截至 " + latest.date()
+                            + "），后台正在自动补齐近 10 年历史数据，稍后刷新即可查看近 1/3/5/10 年 PE 分位。"
+                    : "已接入日经官网官方日频 PER（指数权重口径，截至 " + latest.date()
+                            + "），当前历史样本不足半年，下方已保留多周期价格分位参考。";
+            return GlobalBenchmarkKlineRules.peSnapshotOnly(
+                    latest.value(), latest.date().toString(),
+                    NikkeiValuationClient.INDEX_CODE_N225, labelName,
+                    NikkeiValuationClient.SOURCE_NIKKEI, "日经官网（指数权重口径）", note);
+        }
+
+        return GlobalBenchmarkKlineRules.peUnavailable(
+                "跟踪「" + labelName + "」，暂未获取到日经官网官方 PER 数据，下方已保留多周期价格分位参考。");
+    }
+
+    private void fetchAndPersistNikkeiMonth(YearMonth ym, Map<LocalDate, BigDecimal> target) {
+        try {
+            List<NikkeiValuationClient.DailyPer> rows = nikkeiValuationClient.fetchMonth(ym.getYear(), ym.getMonthValue());
+            if (rows == null || rows.isEmpty()) return;
+            LocalDateTime now = LocalDateTime.now(SHANGHAI);
+            List<WarehouseRows.ValuationPoint> toSave = new ArrayList<>(rows.size());
+            for (NikkeiValuationClient.DailyPer r : rows) {
+                if (r == null || r.tradeDate() == null || r.indexWeightPer() == null || r.indexWeightPer().signum() <= 0) {
+                    continue;
+                }
+                if (target != null) {
+                    target.put(r.tradeDate(), r.indexWeightPer());
+                }
+                toSave.add(new WarehouseRows.ValuationPoint(
+                        NikkeiValuationClient.WAREHOUSE_KEY_N225,
+                        r.tradeDate(),
+                        r.indexWeightPer(),
+                        null,
+                        null,
+                        null,
+                        null,
+                        "NIKKEI_INDEX_WEIGHT_ROLLING_10Y",
+                        NikkeiValuationClient.WAREHOUSE_SOURCE_NIKKEI,
+                        now));
+            }
+            if (!toSave.isEmpty() && warehouseRepository != null) {
+                try {
+                    warehouseRepository.upsertValuations(toSave);
+                } catch (Exception e) {
+                    log.debug("日经 PER 落库跳过 ym={}: {}", ym, e.getMessage());
+                }
+            }
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            if (screenerCache != null) {
+                screenerCache.enterCooldown(NikkeiValuationClient.SOURCE_NIKKEI);
+            }
+            log.warn("拉取日经 225 官方 PER 触发冷却 ym={}", ym);
+        } catch (Exception e) {
+            log.debug("拉取日经 225 官方 PER 跳过 ym={}: {}", ym, e.getMessage());
+        }
+    }
+
+    private void triggerNikkeiHistoryBackfillAsync(LocalDate today, Set<LocalDate> existingDates) {
+        if (!nikkeiBackfillRunning.compareAndSet(false, true)) {
+            return;
+        }
+        Map<YearMonth, Integer> monthCounts = new ConcurrentHashMap<>();
+        for (LocalDate d : existingDates) {
+            monthCounts.merge(YearMonth.from(d), 1, Integer::sum);
+        }
+        CompletableFuture.runAsync(() -> {
+            try {
+                YearMonth cur = YearMonth.from(today).minusMonths(1);
+                YearMonth earliest = YearMonth.from(today.minusYears(10).minusMonths(3));
+                int syncedMonths = 0;
+                while (!cur.isBefore(earliest)) {
+                    if (screenerCache != null && screenerCache.inCooldown(NikkeiValuationClient.SOURCE_NIKKEI)) {
+                        break;
+                    }
+                    if (monthCounts.getOrDefault(cur, 0) < 10) {
+                        fetchAndPersistNikkeiMonth(cur, null);
+                        syncedMonths++;
+                        Thread.sleep(150L);
+                    }
+                    cur = cur.minusMonths(1);
+                }
+                if (syncedMonths > 0) {
+                    log.info("日经 225 官方 10 年历史 PER 后台补齐完成，本次拉取 {} 个月", syncedMonths);
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } catch (Exception e) {
+                log.debug("日经 225 官方历史 PER 后台补齐提前结束: {}", e.getMessage());
+            } finally {
+                nikkeiBackfillRunning.set(false);
+            }
+        });
+    }
+
+    private List<RollingPercentile.Point> loadWarehousePePoints(String instrumentKey, String source, LocalDate from) {
+        if (warehouseRepository == null) return List.of();
+        try {
+            List<WarehouseRows.ValuationPoint> rows = warehouseRepository.valuationSeries(instrumentKey, source, from);
+            if (rows == null || rows.isEmpty()) return List.of();
+            List<RollingPercentile.Point> out = new ArrayList<>(rows.size());
+            for (WarehouseRows.ValuationPoint r : rows) {
+                if (r != null && r.tradeDate() != null && r.peTtm() != null && r.peTtm().signum() > 0) {
+                    out.add(new RollingPercentile.Point(r.tradeDate(), r.peTtm()));
+                }
+            }
+            return out;
+        } catch (Exception e) {
+            log.debug("读取本地 md_valuation_daily 失败 key={} source={}: {}", instrumentKey, source, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static List<RollingPercentile.Point> toSortedPoints(TreeMap<LocalDate, BigDecimal> map) {
+        List<RollingPercentile.Point> out = new ArrayList<>(map.size());
+        for (Map.Entry<LocalDate, BigDecimal> e : map.entrySet()) {
+            out.add(new RollingPercentile.Point(e.getKey(), e.getValue()));
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------

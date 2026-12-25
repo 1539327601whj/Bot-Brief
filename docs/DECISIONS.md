@@ -531,3 +531,19 @@
   3. **自定义监控词全链路入库豁免与 AI 精标提权（零推送）**：`NewsKeywordWatchRepository.listAllDistinctKeywords()` 接入 `NewsRadarService.crawlNow()`，命中用户监控词的新闻豁免 `shouldKeepOnIngest` 丢弃、自动打标 `监控词:<kw>`、重要度 +14（最低 64）并在 `NewsRadarRepository.findUnrefinedHighPriority()` 优先进入 DeepSeek 精标配额（仍严守每日 40 条硬上限，绝不触发推送）。
   4. **盘前「7 日赛道多日催化共振」+「昨日 ETF 逆势资金吸筹」与 09:05 静默回补（零 DDL、零推送）**：`PreMarketEtfDTO.OvernightSnapshot` 向后兼容新增 `sectorResonances` 与 `contrarianFlows`（历史 JSON 缺省自动回落空集合）；`PreMarketEtfService` 零外呼补读近 7 日 L1/L2/监控词资讯，`PreMarketEtfEngine` 聚合跨日政策+产业商业化+资金净申购共振与昨日跌幅 ≤-1.0% 却净申购 ≥+0.8 亿的逆势吸筹异动，参与单只 ETF 催化评估并喂入 DeepSeek/规则版盘前策略；`MarketFlowScheduler` 在 `09:05` 官方 ETF 份额终值同步后调用 `PreMarketEtfService.refreshTodayFlowSilentlyIfArchived()` 静默更新资金流快照（保留既有 AI 策略且绝不推送）；前端 `PreMarketBriefingPanel` 与 `NewsRadarPage` 同步展示。
 - 回退：全部为向后兼容增量升级，零 DDL 迁移、零推送规则改动；新科技产业 RSS 源使用独立 `tech-rss` 冷却桶，单源不可达时自动降级不影响其余 5 源与行情主链。
+
+## ADR-043 K 线中长期区间高低点联动与全市场个股 / 国证 / 日经 PE 估值补全
+
+- 日期：2026-12-25
+- 状态：已采纳
+- 背景：用户看盘复核发现两类核心体验缺口：（1）底栏固定按近 1 年（252 交易日）独立找高低点虽适合看中长期位置，但此前所有情况一律写为「距低反弹」，在先底后顶的标的上（如 `588710` 近 1 年低点 `0.480` 早于高点 `1.517`）会产生语义歧义，且顶栏切换 `2年 / 3年 / 5年 / 全部` 时底栏区间与回撤/涨幅未同步联动；（2）`KlinePeValuationResolver.resolveStock()` 仅读本地 `md_valuation_daily` 而从未按需调用已有的 `StockValuationClient`（`datacenter-web.eastmoney.com` `RPT_VALUEANALYSIS_DET`），导致绝大多数 A 股个股缺少 PE(TTM) 与 1/3/5/10 年分位；同时 134 只旗舰 ETF 目录中 8 只国证/创业板系 ETF（如 `159530` 国证机器人、`159995` 国证芯片、`159949` 创业板50）与日经 225 ETF（`513000`/`513520`）均处于 `noPeIndex` 空白状态。
+- 决策：
+  1. **保留中长期固定周期独立高低点 + 顶栏 1/2/3/5 年/全部联动 + 智能语义文案**：
+     - 后端 `GlobalBenchmarkKlineRules.diagnose()` 保持近 1 年（252 交易日）独立极值作为权威中长期基准，在 `PositionTrendDiagnosis` 向后兼容新增 `reboundBasePrice`、`reboundBaseDate` 与 `reboundFromPostHigh`（标记低点是否晚于高点：先顶后底 = `true` / 先底后顶 = `false`），同时修复 `liveGapSkipped` 分支中 `ma5/20/60` 与 `change5d/20d/60d` 参数错位缺陷；
+     - 前端新增纯函数 `computeHorizonRangeStats`（带单测 `kline-measure.test.mjs`），在 `MarketKlineTerminal.tsx` 中将底栏第 4、5 栏与顶栏中长期窗口（`1年 / 2年 / 3年 / 5年 / 全部`）同步联动；切换 `120根` 短窗时刻意锁定为 `近 1 年`（屏蔽近期小波动噪声）；并根据高低点先后顺序智能切换文案——先顶后底显示 `距高回撤 / 距低反弹`，先底后顶显示 `距高回撤 / 高于低点`，悬停标明精确极值日期与价位。
+  2. **先探针再接入：补全个股、国证官网与日经官网三大免费同源 PE 链路（严禁跨源拼接）**：新增只读探针 `automation/scripts/verify_pe_sources.py` 实测确认三路免签源后落地：
+     - **A 股个股按需估值回补 + 持久化落库**：`KlinePeValuationResolver.resolveStock()` 注入 `StockValuationClient`，本地数仓冷缺（`< 2` 点）或滞后 `> 7` 天时单次按需拉取全量/近 30 日 `PE_TTM` 并落入 `md_valuation_daily`（后续 0ms 本地直读），内置单票冷却与东财共享限流冷却（触发限流即降级腾讯实时 PE，绝不重试），并精准识别最新财报亏损个股，避免用过期盈利 PE 误导当前状态；
+     - **国证指数官网官方滚动 PE（独立 `cnindex` 冷却桶）**：新增 `CnindexValuationClient` 缓存拉取 `www.cnindex.com.cn/index/indexList`（1,483 只国证/深证/创业板指数的 `peDynamic` / `pb`）与 `queryDay`（UTC 转上海交易日），按日幂等落库 `md_valuation_daily`（`source = "cnindex-official"`），立即为 `159530`、`159995`、`159949`、`159732`、`159206`、`159755`、`159859`、`159201` 及数百只池外国证/深证 ETF 提供官方当前滚动 PE 与 PB，并随日积累自动解锁多周期分位；
+     - **日经 225 官方 10 年日频 PER（独立 `nikkei` 冷却桶）**：新增 `NikkeiValuationClient` 解析 `indexes.nikkei.co.jp` 官方月度 PER 表（固定单一口径 `Index Weight Basis`），首次打开即时同步当月 PE 并触发单飞后台温和补齐近 10 年历史落库 `md_valuation_daily`（`INDEX:N225` / `nikkei-official`），全面覆盖 `513000`、`513520` 与全球指标 `znb_NKY`；
+     - **旗舰 ETF 目录扩至 138 只**：补录 `588710`（科创半导体设备）、`563530`（卫星）、`512810`（军工华宝）、`513000`（日经225易方达），并在 `MarketQuotesService` 与 `PortfolioService` 的预热/补齐入口同步纳入 `PE_CNINDEX` 与 `PE_NIKKEI`；其余 7 只客观无免费公开历史 PE 接口的恒生细分/纳指科技/标普红利子指数保持诚实降级，不编造不混拼。
+- 回退：零 DDL 变更、零推送改动；新增客户端均走 `@Nullable` 注入与独立 `MarketProviders` 冷却桶，单源故障自动降级不影响 K 线主链。

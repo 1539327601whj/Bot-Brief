@@ -296,11 +296,16 @@ class KlinePeValuationResolverTest {
         assertThat(hkBio.available()).isTrue();
         assertThat(hkBio.targetIndexCode()).isEqualTo("931787");
 
-        // 3) 159530（机器人ETF，跟踪国证机器人产业指数）绝不误查中证，诚实说明跟踪标的
+        // 3) 159530（机器人ETF，跟踪国证机器人产业）绝不误查中证；未注入国证客户端时诚实降级
         PeValuationSummary robot = resolver.resolveForInstrument(InstrumentCode.etf("159530", "SZ"), null, null);
         assertThat(robot.available()).isFalse();
-        assertThat(robot.note()).contains("国证机器人产业指数");
-        verify(offPool, never()).searchCsindexByName("国证机器人产业指数");
+        assertThat(robot.note()).contains("国证机器人产业");
+        verify(offPool, never()).searchCsindexByName(any());
+
+        // 3a) 513330（恒生互联网ETF华夏）客观无免费公开历史 PE 源时诚实说明跟踪标的
+        PeValuationSummary hsiii = resolver.resolveForInstrument(InstrumentCode.etf("513330", "SH"), null, null);
+        assertThat(hsiii.available()).isFalse();
+        assertThat(hsiii.note()).contains("恒生互联网科技业指数");
 
         // 3b) 池外任意未入精选目录的 ETF 仍通过基金档案 + 港币清洗走动态中证检索
         when(obsStore.findTargetName("519999")).thenReturn(Optional.of("中证香港创新药港币指数"));
@@ -373,9 +378,154 @@ class KlinePeValuationResolverTest {
             } else if (MarketQuotesEtfCatalog.PE_DANJUAN.equals(e.peSource())) {
                 assertThat(e.peIndexCode()).isNotBlank();
                 withPe++;
+            } else if (MarketQuotesEtfCatalog.PE_CNINDEX.equals(e.peSource())) {
+                assertThat(e.peIndexCode()).matches("[0-9A-Za-z]{6}");
+                withPe++;
+            } else if (MarketQuotesEtfCatalog.PE_NIKKEI.equals(e.peSource())) {
+                assertThat(e.peIndexCode()).isEqualTo(NikkeiValuationClient.INDEX_CODE_N225);
+                withPe++;
             }
         }
-        assertThat(withPe).isGreaterThanOrEqualTo(108L);
+        assertThat(withPe).isGreaterThanOrEqualTo(120L);
+    }
+
+    @Test
+    void backfillsStockValuationOnDemandPersistsAndHandlesLossMakingOrCooldown() {
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        MarketValuationHistoryService valSvc = mock(MarketValuationHistoryService.class);
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        OffPoolIndexClient offPool = mock(OffPoolIndexClient.class);
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        StockValuationClient stockClient = mock(StockValuationClient.class);
+
+        KlinePeValuationResolver resolver = new KlinePeValuationResolver(
+                pool, valSvc, repo, offPool, cache, null, null, stockClient, null, null);
+        LocalDate today = LocalDate.now();
+
+        // 1) 本地数仓为空 -> 按需拉取东财估值分析并落库，立即输出 1/3/5/10 年 PE 分位
+        when(repo.valuationSeries(eq("STOCK:002475"), eq(CodeLookupService.SOURCE_VALUEANALYSIS), any()))
+                .thenReturn(List.of());
+        List<StockValuationClient.Point> fetchedPts = new ArrayList<>();
+        for (LocalDate d = today.minusYears(8); !d.isAfter(today); d = d.plusDays(4)) {
+            fetchedPts.add(new StockValuationClient.Point(d, new BigDecimal("20.50"), new BigDecimal("3.10"), new BigDecimal("47.00")));
+        }
+        when(stockClient.fetchHistory("002475"))
+                .thenReturn(StockValuationClient.History.ok("002475", "立讯精密", fetchedPts, fetchedPts.size()));
+
+        PeValuationSummary lux = resolver.resolveForInstrument(InstrumentCode.stock("002475", "SZ"), null, null);
+        assertThat(lux.available()).isTrue();
+        assertThat(lux.hasHistory()).isTrue();
+        assertThat(lux.currentPe()).isEqualByComparingTo("20.50");
+        assertThat(lux.windows().get(0).covered()).isTrue();
+        assertThat(lux.windows().get(2).covered()).isTrue();
+        verify(stockClient, times(1)).fetchHistory("002475");
+        verify(repo, times(1)).upsertValuations(any());
+
+        // 2) 最新财报持续亏损（最近 60 天 PE 全为 null）-> 不应把半年前的盈利 PE 当作当前 PE 误导展示
+        List<WarehouseRows.ValuationPoint> lossRows = List.of(
+                new WarehouseRows.ValuationPoint("STOCK:688001", today.minusDays(180), new BigDecimal("50.00"),
+                        new BigDecimal("4.0"), null, null, null, null, CodeLookupService.SOURCE_VALUEANALYSIS, LocalDateTime.now()),
+                new WarehouseRows.ValuationPoint("STOCK:688001", today.minusDays(170), new BigDecimal("48.00"),
+                        new BigDecimal("3.9"), null, null, null, null, CodeLookupService.SOURCE_VALUEANALYSIS, LocalDateTime.now()),
+                new WarehouseRows.ValuationPoint("STOCK:688001", today.minusDays(1), null,
+                        new BigDecimal("3.5"), null, null, null, null, CodeLookupService.SOURCE_VALUEANALYSIS, LocalDateTime.now())
+        );
+        when(repo.valuationSeries(eq("STOCK:688001"), eq(CodeLookupService.SOURCE_VALUEANALYSIS), any()))
+                .thenReturn(lossRows);
+        PeValuationSummary loss = resolver.resolveForInstrument(InstrumentCode.stock("688001", "SH"), null, null);
+        assertThat(loss.available()).isFalse();
+        assertThat(loss.note()).contains("亏损");
+
+        // 3) 触发东财限流 -> 进入冷却且优雅回退腾讯实时 PE 快照
+        when(repo.valuationSeries(eq("STOCK:300308"), eq(CodeLookupService.SOURCE_VALUEANALYSIS), any()))
+                .thenReturn(List.of());
+        when(stockClient.fetchHistory("300308"))
+                .thenThrow(new MarketDataException.MarketDataRateLimitedException("429", null));
+        MarketDataClient.EtfQuote tcQuote = new MarketDataClient.EtfQuote(
+                "300308", "中际旭创", new BigDecimal("140.00"), BigDecimal.ONE,
+                null, null, new BigDecimal("17.10"), new BigDecimal("6.2"), null,
+                null, null, AltQuoteSource.PROVIDER_TENCENT, LocalDateTime.now());
+        PeValuationSummary cpo = resolver.resolveForInstrument(InstrumentCode.stock("300308", "SZ"), null, tcQuote);
+        assertThat(cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)).isTrue();
+        assertThat(cpo.available()).isTrue();
+        assertThat(cpo.hasHistory()).isFalse();
+        assertThat(cpo.currentPe()).isEqualByComparingTo("17.10");
+        assertThat(cpo.note()).contains("冷却");
+    }
+
+    @Test
+    void parsesAndResolvesCnindexGuozhengAndNikkeiOfficialPer() {
+        // 1) 国证官网 UTC queryDay 转上海交易日 & 目录解析
+        LocalDate cniDate = CnindexValuationClient.parseQueryDay(Map.of("data", "2026-12-23T16:00:00.000+00:00"));
+        assertThat(cniDate).isEqualTo(LocalDate.of(2026, 12, 24));
+        Map<String, Object> cniJson = Map.of("data", Map.of("rows", List.of(
+                Map.of("indexcode", "980022", "indexname", "机器人产业", "indexfullcname", "国证机器人产业指数",
+                        "peDynamic", 47.969, "peStatic", 51.6932, "pb", 4.37, "closeingPoint", 2370.2357),
+                Map.of("indexcode", "980017", "indexname", "国证芯片", "indexfullcname", "国证半导体芯片指数",
+                        "peDynamic", 45.4836, "peStatic", 105.3236, "pb", 6.71, "closeingPoint", 12032.7199)
+        )));
+        Map<String, CnindexValuationClient.IndexValuation> cniCatalog = CnindexValuationClient.parseCatalog(cniJson, cniDate);
+        assertThat(cniCatalog).containsKeys("980022", "980017");
+        assertThat(cniCatalog.get("980022").peDynamic()).isEqualByComparingTo("47.969");
+        assertThat(CnindexValuationClient.matchByName(cniCatalog.values(), "国证机器人产业指数"))
+                .isNotNull()
+                .extracting(CnindexValuationClient.IndexValuation::indexCode)
+                .isEqualTo("980022");
+
+        // 2) 日经官网月度 HTML 表格解析
+        String nkHtml = "<table><tr><th>Date</th><th>Market Cap Basis</th><th>Index Weight Basis</th></tr>"
+                + "<tr><td>Dec/23/2026</td><td>15.40</td><td>18.54</td></tr>"
+                + "<tr><td>Dec/24/2026</td><td>15.49</td><td>18.67</td></tr></table>";
+        List<NikkeiValuationClient.DailyPer> nkRows = NikkeiValuationClient.parseMonthlyPerHtml(nkHtml);
+        assertThat(nkRows).hasSize(2);
+        assertThat(nkRows.get(1).tradeDate()).isEqualTo(LocalDate.of(2026, 12, 24));
+        assertThat(nkRows.get(1).indexWeightPer()).isEqualByComparingTo("18.67");
+
+        // 3) 端到端路由：159530 国证机器人返回 47.97 并按日落库；513000 & znb_NKY 返回日经 10 年官方分位
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        MarketValuationHistoryService valSvc = mock(MarketValuationHistoryService.class);
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        OffPoolIndexClient offPool = mock(OffPoolIndexClient.class);
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        CnindexValuationClient cniClient = mock(CnindexValuationClient.class);
+        NikkeiValuationClient nkClient = mock(NikkeiValuationClient.class);
+
+        when(cniClient.fetchCatalog()).thenReturn(cniCatalog);
+        when(repo.valuationSeries(eq("INDEX:CNI980022"), eq(CnindexValuationClient.WAREHOUSE_SOURCE_CNINDEX), any()))
+                .thenReturn(List.of());
+
+        LocalDate today = LocalDate.now();
+        List<WarehouseRows.ValuationPoint> nk10y = new ArrayList<>();
+        for (LocalDate d = today.minusYears(10).minusMonths(2); !d.isAfter(today); d = d.plusDays(4)) {
+            nk10y.add(new WarehouseRows.ValuationPoint(
+                    NikkeiValuationClient.WAREHOUSE_KEY_N225, d, new BigDecimal("18.67"),
+                    null, null, null, null, "NIKKEI_INDEX_WEIGHT_ROLLING_10Y",
+                    NikkeiValuationClient.WAREHOUSE_SOURCE_NIKKEI, LocalDateTime.now()));
+        }
+        when(repo.valuationSeries(eq(NikkeiValuationClient.WAREHOUSE_KEY_N225), eq(NikkeiValuationClient.WAREHOUSE_SOURCE_NIKKEI), any()))
+                .thenReturn(nk10y);
+
+        KlinePeValuationResolver resolver = new KlinePeValuationResolver(
+                pool, valSvc, repo, offPool, cache, null, null, null, cniClient, nkClient);
+
+        PeValuationSummary robot = resolver.resolveForInstrument(InstrumentCode.etf("159530", "SZ"), null, null);
+        assertThat(robot.available()).isTrue();
+        assertThat(robot.currentPe()).isEqualByComparingTo("47.97");
+        assertThat(robot.asOfDate()).isEqualTo("2026-12-24");
+        assertThat(robot.targetIndexCode()).isEqualTo("980022");
+        assertThat(robot.note()).contains("PB 4.37");
+        verify(repo, times(1)).upsertValuations(any());
+
+        PeValuationSummary n225Etf = resolver.resolveForInstrument(InstrumentCode.etf("513000", "SH"), null, null);
+        assertThat(n225Etf.available()).isTrue();
+        assertThat(n225Etf.hasHistory()).isTrue();
+        assertThat(n225Etf.currentPe()).isEqualByComparingTo("18.67");
+        assertThat(n225Etf.windows()).allMatch(PeHorizonWindow::covered);
+
+        PeValuationSummary n225Global = resolver.resolveForGlobalSymbol("znb_NKY");
+        assertThat(n225Global.available()).isTrue();
+        assertThat(n225Global.hasHistory()).isTrue();
+        assertThat(n225Global.targetIndexCode()).isEqualTo("N225");
     }
 
     @Test

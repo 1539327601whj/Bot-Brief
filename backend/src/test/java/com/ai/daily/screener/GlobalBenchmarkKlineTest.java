@@ -123,6 +123,95 @@ class GlobalBenchmarkKlineTest {
         assertThat(viewAll.bars()).hasSize(1400);
         assertThat(viewAll.bars().get(0).ma5()).isNull();
         assertThat(viewAll.bars().get(59).ma60()).isNotNull();
+        // 持续抬升创新高、尚未进入回落波段时，距低反弹沿用近 1 年低点
+        assertThat(view1y.diagnosis().reboundFromPostHigh()).isFalse();
+        assertThat(view1y.diagnosis().reboundBasePrice()).isEqualByComparingTo(view1y.diagnosis().low1Y());
+    }
+
+    @Test
+    void computesIndependent1YHighLowWithAccurateOrderFlagForBothRallyAndDrawdownShapes() {
+        // 1) 先底后顶（如 588710）：近 1 年内起涨前低点 0.480 早于高点 1.517 -> reboundFromPostHigh=false（高于低点）
+        List<DailyBarRow> lowFirstRows = new ArrayList<>();
+        LocalDate start = LocalDate.of(2025, 12, 12);
+        for (int i = 0; i < 252; i++) {
+            LocalDate d = start.plusDays(i);
+            BigDecimal close;
+            BigDecimal high;
+            BigDecimal low;
+            if (i == 0) {
+                close = new BigDecimal("0.500");
+                high = new BigDecimal("0.510");
+                low = new BigDecimal("0.480");
+            } else if (i == 130) {
+                close = new BigDecimal("1.480");
+                high = new BigDecimal("1.517");
+                low = new BigDecimal("1.420");
+            } else if (i == 215) {
+                close = new BigDecimal("0.599");
+                high = new BigDecimal("0.631");
+                low = new BigDecimal("0.592");
+            } else if (i == 251) {
+                close = new BigDecimal("0.730");
+                high = new BigDecimal("0.750");
+                low = new BigDecimal("0.720");
+            } else {
+                close = new BigDecimal("0.850");
+                high = new BigDecimal("0.870");
+                low = new BigDecimal("0.820");
+            }
+            lowFirstRows.add(new DailyBarRow("588710", d, close, high, low, close,
+                    BigDecimal.valueOf(100000), BigDecimal.ZERO, "tencent-qfq-kline", NOW));
+        }
+
+        GlobalBenchmarkKlineView viewLowFirst = GlobalBenchmarkKlineRules.buildInstrumentView(
+                "588710", "科创半导体设备ETF华泰柏瑞", "ETF · 科技与AI", "1y", 3,
+                lowFirstRows, null, false, false, null, List.of(), null);
+
+        var diagA = viewLowFirst.diagnosis();
+        assertThat(diagA.low1Y()).isEqualByComparingTo("0.480");
+        assertThat(diagA.high1Y()).isEqualByComparingTo("1.517");
+        assertThat(diagA.drawdownFrom1YHighPct()).isEqualByComparingTo("-51.88");
+        assertThat(diagA.reboundFrom1YLowPct()).isEqualByComparingTo("52.08");
+        assertThat(diagA.reboundFromPostHigh()).isFalse();
+        assertThat(diagA.reboundBasePrice()).isEqualByComparingTo("0.480");
+        assertThat(diagA.reboundBaseDate()).isEqualTo(start.toString());
+
+        // 2) 先顶后底（如 159915）：先见高点 4.395 后见低点 2.170 -> reboundFromPostHigh=true（距低反弹）
+        List<DailyBarRow> highFirstRows = new ArrayList<>();
+        for (int i = 0; i < 252; i++) {
+            LocalDate d = start.plusDays(i);
+            BigDecimal close = new BigDecimal("3.000");
+            BigDecimal high = new BigDecimal("3.050");
+            BigDecimal low = new BigDecimal("2.950");
+            if (i == 120) {
+                close = new BigDecimal("4.300");
+                high = new BigDecimal("4.395");
+                low = new BigDecimal("4.200");
+            } else if (i == 230) {
+                close = new BigDecimal("2.200");
+                high = new BigDecimal("2.250");
+                low = new BigDecimal("2.170");
+            } else if (i == 251) {
+                close = new BigDecimal("2.210");
+                high = new BigDecimal("2.230");
+                low = new BigDecimal("2.190");
+            }
+            highFirstRows.add(new DailyBarRow("159915", d, close, high, low, close,
+                    BigDecimal.valueOf(100000), BigDecimal.ZERO, "tencent-qfq-kline", NOW));
+        }
+
+        GlobalBenchmarkKlineView viewHighFirst = GlobalBenchmarkKlineRules.buildInstrumentView(
+                "159915", "创业板ETF易方达", "ETF · 核心宽基", "1y", 3,
+                highFirstRows, null, false, false, null, List.of(), null);
+
+        var diagB = viewHighFirst.diagnosis();
+        assertThat(diagB.low1Y()).isEqualByComparingTo("2.170");
+        assertThat(diagB.high1Y()).isEqualByComparingTo("4.395");
+        assertThat(diagB.drawdownFrom1YHighPct()).isEqualByComparingTo("-49.72");
+        assertThat(diagB.reboundFrom1YLowPct()).isEqualByComparingTo("1.84");
+        assertThat(diagB.reboundFromPostHigh()).isTrue();
+        assertThat(diagB.reboundBasePrice()).isEqualByComparingTo("2.170");
+        assertThat(diagB.reboundBaseDate()).isEqualTo(start.plusDays(230).toString());
     }
 
     @Test

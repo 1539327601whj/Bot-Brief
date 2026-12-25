@@ -818,7 +818,9 @@ public class MarketQuotesService {
                         String bareCode = ps.substring(2);
                         MarketQuotesEtfCatalog.Entry cat = MarketQuotesEtfCatalog.byCode(bareCode);
                         if (cat != null && (MarketQuotesEtfCatalog.PE_CSINDEX.equals(cat.peSource())
-                                || MarketQuotesEtfCatalog.PE_DANJUAN.equals(cat.peSource()))) {
+                                || MarketQuotesEtfCatalog.PE_DANJUAN.equals(cat.peSource())
+                                || MarketQuotesEtfCatalog.PE_CNINDEX.equals(cat.peSource())
+                                || MarketQuotesEtfCatalog.PE_NIKKEI.equals(cat.peSource()))) {
                             if (peValuationResolver.resolveEtfFastLocal(bareCode, expectedClosed).isEmpty()
                                     && peValuationResolver.warmUpEtfPe(bareCode)) {
                                 peWarmed++;

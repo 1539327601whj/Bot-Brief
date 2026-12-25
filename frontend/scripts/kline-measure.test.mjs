@@ -11,6 +11,7 @@ const {
   computePriceDistance,
   computeSinceBarStats,
   computeBetweenBarsStats,
+  computeHorizonRangeStats,
   signedSqrtTransform,
   invertSignedSqrt,
   computeTightFlowAxisBounds,
@@ -119,4 +120,72 @@ test('computeTightFlowAxisBounds 按不同规模 ETF 自动收紧纵轴区间不
   const oneSide = computeTightFlowAxisBounds(0, 5e8, 'compress')
   assert.ok(oneSide.max > 5e8 && oneSide.max < 6e8)
   assert.ok(oneSide.min < 0 && Math.abs(oneSide.min) < 1e8)
+})
+
+test('computeHorizonRangeStats 按 1/2/3/5年/全部联动独立极值，120根短窗锁定近1年并区分高低点先后顺序', () => {
+  // 构造 600 根日 K：i=50 为 2年外更早低点 0.210；i=150 为 2年窗低点 0.326；后 252 根（近1年，i>=348）先底 0.480 后顶 1.517，最新 0.720
+  const bars = []
+  for (let i = 0; i < 600; i++) {
+    const dt = `2025-01-${String((i % 28) + 1).padStart(2, '0')}`
+    let high = 0.9
+    let low = 0.75
+    let close = 0.8
+    if (i === 50) {
+      low = 0.21
+    } else if (i === 150) {
+      low = 0.326
+    } else if (i === 348) {
+      // 近 1 年第一根：起涨前低点 0.480
+      low = 0.48
+    } else if (i === 480) {
+      // 近 1 年高点 1.517
+      high = 1.517
+    } else if (i === 599) {
+      high = 0.75
+      low = 0.71
+      close = 0.72
+    }
+    bars.push({ tradeDate: dt, high, low, close })
+  }
+
+  // 1) 1y 与 120 均按近 1 年（252 根）计算：低 0.480 早于高 1.517 -> lowAfterHigh=false（高于低点）
+  const r1y = computeHorizonRangeStats(bars, '1y', 0.72)
+  const r120 = computeHorizonRangeStats(bars, '120', 0.72)
+  assert.ok(r1y && r120)
+  assert.equal(r1y.windowLabel, '近 1 年')
+  assert.equal(r1y.low, 0.48)
+  assert.equal(r1y.high, 1.517)
+  assert.equal(r1y.lowAfterHigh, false)
+  assert.ok(Math.abs(r1y.aboveLowPct - 50) < 1e-6)
+  assert.equal(r120.lockedFromShortPreset, true)
+  assert.equal(r120.windowLabel, '近 1 年')
+  assert.equal(r120.low, 0.48)
+  assert.equal(r120.high, 1.517)
+
+  // 2) 切换 2y（504 根，i>=96）后联动涵盖 0.326，但不越界到 2 年外的 0.210
+  const r2y = computeHorizonRangeStats(bars, '2y', 0.72)
+  assert.ok(r2y)
+  assert.equal(r2y.windowLabel, '近 2 年')
+  assert.equal(r2y.low, 0.326)
+  assert.equal(r2y.high, 1.517)
+  assert.equal(r2y.truncatedToAll, false)
+
+  // 3) 切换 3y（600 < 756）时退回可用全部交易日并涵盖 0.210，标记 truncatedToAll=true
+  const r3y = computeHorizonRangeStats(bars, '3y', 0.72)
+  assert.ok(r3y)
+  assert.equal(r3y.windowLabel, '近 3 年')
+  assert.equal(r3y.low, 0.21)
+  assert.equal(r3y.truncatedToAll, true)
+
+  // 4) 先顶后底场景（如 159915）-> lowAfterHigh=true（距低反弹）
+  const highFirst = [
+    { tradeDate: '2026-06-25', high: 4.395, low: 4.1, close: 4.3 },
+    { tradeDate: '2026-11-26', high: 2.3, low: 2.17, close: 2.2 },
+    { tradeDate: '2026-12-25', high: 2.25, low: 2.19, close: 2.21 },
+  ]
+  const hf = computeHorizonRangeStats(highFirst, '1y', 2.21)
+  assert.ok(hf)
+  assert.equal(hf.lowAfterHigh, true)
+  assert.equal(hf.low, 2.17)
+  assert.equal(hf.high, 4.395)
 })

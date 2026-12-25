@@ -573,3 +573,110 @@ export function computeTightFlowAxisBounds(
   const bottom = neg > 0 ? ceilFineNice(neg * 1.08) : ceilFineNice(peak * 0.12)
   return { min: -bottom, max: top }
 }
+
+export interface HorizonRangeStats {
+  /** 区间展示前缀：近 1 年 / 近 2 年 / 近 3 年 / 近 5 年 / 全部历史 */
+  windowLabel: string
+  /** 当切换至 120 根短窗口时锁定按近 1 年计算，屏蔽短期噪音 */
+  lockedFromShortPreset: boolean
+  /** 标的上市交易日不足目标年限时为 true（已退回可用全部历史） */
+  truncatedToAll: boolean
+  fromDate: string
+  toDate: string
+  high: number
+  highDate: string
+  low: number
+  lowDate: string
+  drawdownFromHighPct: number
+  aboveLowPct: number
+  /** true = 先顶后底（低点在高点之后 -> 距低反弹）；false = 先底后顶（低点早于高点 -> 高于低点） */
+  lowAfterHigh: boolean
+}
+
+const HORIZON_TRADING_DAYS_1Y = 252
+
+/**
+ * 基于全历史日 K 按选定中长期窗口（1年 / 2年 / 3年 / 5年 / 全部历史）独立统计高低点区间与距高回撤 / 高于低点幅度。
+ * 当用户切换至 120 根短窗时刻意锁定为「近 1 年（252 交易日）」，防止近期小波段噪声替换长周期参考锚。
+ */
+export function computeHorizonRangeStats(
+  dailyBars: Pick<GlobalDailyBar, 'tradeDate' | 'high' | 'low' | 'close'>[],
+  preset: KlineWindowPreset,
+  latestPriceOverride?: number | null,
+): HorizonRangeStats | null {
+  if (!dailyBars || dailyBars.length === 0) return null
+
+  const lockedFromShortPreset = preset === '120'
+  let targetBars: number
+  let windowLabel: string
+  switch (preset) {
+    case 'all':
+      targetBars = dailyBars.length
+      windowLabel = '全部历史'
+      break
+    case '5y':
+      targetBars = HORIZON_TRADING_DAYS_1Y * 5
+      windowLabel = '近 5 年'
+      break
+    case '3y':
+      targetBars = HORIZON_TRADING_DAYS_1Y * 3
+      windowLabel = '近 3 年'
+      break
+    case '2y':
+      targetBars = HORIZON_TRADING_DAYS_1Y * 2
+      windowLabel = '近 2 年'
+      break
+    case '1y':
+    case '120':
+    default:
+      targetBars = HORIZON_TRADING_DAYS_1Y
+      windowLabel = '近 1 年'
+      break
+  }
+
+  const startIdx = Math.max(0, dailyBars.length - targetBars)
+  const truncatedToAll = preset !== 'all' && dailyBars.length < targetBars
+  const lastBar = dailyBars[dailyBars.length - 1]
+  const latest =
+    latestPriceOverride !== null &&
+    latestPriceOverride !== undefined &&
+    Number.isFinite(latestPriceOverride) &&
+    latestPriceOverride > 0
+      ? latestPriceOverride
+      : lastBar.close
+  if (!Number.isFinite(latest) || latest <= 0) return null
+
+  let high = -Infinity
+  let highIdx = startIdx
+  let low = Infinity
+  let lowIdx = startIdx
+  for (let i = startIdx; i < dailyBars.length; i++) {
+    const b = dailyBars[i]
+    if (Number.isFinite(b.high) && b.high >= high) {
+      high = b.high
+      highIdx = i
+    }
+    if (Number.isFinite(b.low) && b.low > 0 && b.low <= low) {
+      low = b.low
+      lowIdx = i
+    }
+  }
+  if (!Number.isFinite(high) || high <= 0 || !Number.isFinite(low) || low <= 0) {
+    return null
+  }
+
+  return {
+    windowLabel,
+    lockedFromShortPreset,
+    truncatedToAll,
+    fromDate: dailyBars[startIdx].tradeDate,
+    toDate: lastBar.tradeDate,
+    high,
+    highDate: dailyBars[highIdx].tradeDate,
+    low,
+    lowDate: dailyBars[lowIdx].tradeDate,
+    drawdownFromHighPct: ((latest - high) / high) * 100,
+    aboveLowPct: ((latest - low) / low) * 100,
+    lowAfterHigh: lowIdx > highIdx,
+  }
+}

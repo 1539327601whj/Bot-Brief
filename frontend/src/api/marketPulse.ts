@@ -274,6 +274,9 @@ export interface GlobalPositionTrendDiagnosis {
   low1Y: number | null
   drawdownFrom1YHighPct: number | null
   reboundFrom1YLowPct: number | null
+  reboundBasePrice?: number | null
+  reboundBaseDate?: string | null
+  reboundFromPostHigh?: boolean
   change5dPct: number | null
   change20dPct: number | null
   change60dPct: number | null

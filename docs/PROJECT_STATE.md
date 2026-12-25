@@ -1,15 +1,21 @@
 # 项目状态
 
-> 最后更新：2026-12-24
+> 最后更新：2026-12-25
 
 ## 当前阶段
 
-2026-12-24 · 完成「产业商业化催化全链路捕捉、独立机器人 ETF 赛道与盘前 7 日多日共振 / ETF 逆势吸筹（ADR-042，零新增推送）」全栈落地：
-- 先通过只读探针 `automation/scripts/verify_news_radar_sources.py`（`trust_env=False`）实测确认免费无签信源；在 `NewsRadarRuleEngine`、`MarketPulseRuleEngine`、`PortfolioBriefingEngine`、`PreMarketEtfEngine` 与 `ChatMarketFactsRetriever` 独立接入 `562500 机器人ETF` 并补齐部委产业政策（L1 / 7天有效）与产业商业化里程碑（L2 产业商业化，直通置顶与 AI 精标）规则；扩充华尔街见闻（美股/港股/前沿科技）、东财 7×24（102 全球）、新浪（公司/数据）并新增第 6 路「科技产业 RSS」（量子位 + IT之家硬科技白名单，独立 `tech-rss` 冷却桶）；打通自定义主题监控词入库豁免与 AI 精标提权；盘前简报升级「近 7 日赛道多日催化共振」与「昨日 ETF 逆势资金吸筹」检测并在 `09:05` 官方份额终值同步后静默补刷（全程不改动/不新增任何推送行为）。
+2026-12-25 · 完成「K 线中长期区间高低点联动与全市场个股 / 国证 / 日经 PE 估值补全（ADR-043）」：
+- 升级 K 线底栏中长期区间与回撤/涨幅统计：保留中长期固定周期独立高低点口径（默认 `近 1 年 / 252 交易日`），新增 `computeHorizonRangeStats` 使底栏第 4、5 栏随顶栏 `1年 / 2年 / 3年 / 5年 / 全部` 自动同步联动，切 `120根` 短窗时刻意锁定 `近 1 年` 屏蔽短期杂波；依据高低点先后顺序智能切换「距高回撤 / 距低反弹」（先顶后底）与「距高回撤 / 高于低点」（先底后顶），同步修复 `liveGapSkipped` 分支均线/涨跌幅字段错位缺陷。
+- 探针实测验证 `automation/scripts/verify_pe_sources.py` 后，补全三路免费同源 PE 数据链路（严守单源锁不跨源拼接）：A 股个股 `KlinePeValuationResolver.resolveStock()` 接入 `StockValuationClient` 按需单次拉取 8–10 年历史 PE 并持久化至 `md_valuation_daily`（含亏损股识别与限流回退腾讯实时 PE）；新增 `CnindexValuationClient` 接入国证官网 1,483 只指数官方 `PE(滚动)` 并按日落库累计（升级 `159530` 机器人、`159995` 芯片、`159949` 创业板50 等 8 只旗舰 ETF 与池外国证/深证 ETF）；新增 `NikkeiValuationClient` 接入日经官网官方日频 PER 并后台温和补齐 10 年历史落库（覆盖 `513000`、`513520` 与全球 `znb_NKY`）；旗舰 ETF 目录扩充至 138 只（补齐 `588710`/`563530`/`512810`/`513000`）。
 
 ## 已完成
 
-- 2026-12-24：完成「产业商业化催化全链路捕捉、独立机器人赛道与盘前多日共振/逆势吸筹（ADR-042，零新增推送）」：
+- 2026-12-25：完成「K 线中长期区间高低点联动与全市场个股 / 国证 / 日经 PE 估值补全（ADR-043）」：
+  - **中长期区间高低点联动与智能语义文案**：`GlobalBenchmarkKlineDTO.PositionTrendDiagnosis` 向后兼容新增 `reboundBasePrice`、`reboundBaseDate`、`reboundFromPostHigh`（标记先顶后底 vs 先底后顶）；前端 `globalKlineTransform.ts` 新增纯函数 `computeHorizonRangeStats` 与 `kline-measure.test.mjs` 单测，`MarketKlineTerminal.tsx` 实现底栏随 `1年 / 2年 / 3年 / 5年 / 全部` 同步联动（`120根` 锁近 1 年）并区分「距低反弹」与「高于低点」文案及悬停日期说明。
+  - **个股与 ETF 全链路 PE 估值补全**：新增只读探针 `automation/scripts/verify_pe_sources.py`、国证官方客户端 `CnindexValuationClient`（`cnindex` 独立冷却桶）与日经官方客户端 `NikkeiValuationClient`（`nikkei` 独立冷却桶），更新 `MarketProviders`、`MarketQuotesEtfCatalog`（134 → 138 只、PE 覆盖 ≥121 只）、`KlinePeValuationResolver`（个股按需补全落库 + 亏损识别 + 国证日度累计 + 日经 10 年后台回补）、`MarketQuotesService` 与 `PortfolioService`。
+  - **验证**：扩展 `GlobalBenchmarkKlineTest`、`KlinePeValuationResolverTest` 与 `MarketProvidersTest`，99/99 后端定向单测通过；前端 `npm run test`（9/9）、`npm run build`、`check-chunk-cycles`（48 chunks / 0 cycles）、探针脚本 `verify_pe_sources.py` 与合规禁止词扫描全绿。
+
+- 2026-12-24：完成「产业商业化催化全链路捕捉、独立机器人 ETF 赛道与盘前多日共振/逆势吸筹（ADR-042，零新增推送）」：
   - **探针先行验证**：新增 `automation/scripts/verify_news_radar_sources.py`（禁用系统代理 `trust_env=False`、只读不重试），实测验证华尔街见闻 `us-stock-channel` / `hk-stock-channel` / `tech-channel`、东财 `102` 全球栏、新浪 `3` 公司/`4` 数据、量子位 RSS 与 IT之家 RSS 均返回 200（同时确认财联社公开 API 需签名故不绕过）。
   - **独立机器人 ETF 与产业商业化分级/极性升级**：`NewsRadarRuleEngine.TARGET_CATALOG`、`PreMarketEtfEngine.LONG_TERM_ELIGIBLE_CODES`、`MarketPulseRuleEngine.DEFAULT_ETFS`（追加末尾保持既有下标稳定）、`PortfolioBriefingEngine` 与 `ChatMarketFactsRetriever` 独立新增 `562500 机器人ETF`（兼容 `159530`/`159770`/`562360`，并排除扫地/客服机器人消费杂讯）；国家部委标准体系/建设指南/产业规划升格 `L1 产业政策`（168h / 7 天有效）；新增 `INDUSTRY_MILESTONE_WORDS` 识别进厂部署、量产交付、真机集中训练等里程碑升格 `L2 产业商业化`（重要度直达 64–78 分，进入置顶区与 DeepSeek AI 精标）并补齐产业偏暖动词与海外硬科技龙头跨市场映射。
   - **六源扩充 + 科技产业 RSS + 监控词入库豁免与提权**：`NewsRadarCrawlerClient` 扩充至 6 源并提升晚间防漏抓单页容量，新增纯 JDK 防 XXE 的 `fetchTechIndustryRss`（量子位 + IT之家硬科技白名单并严格拦截消费电子国补价/配件促销），在 `MarketProviders` 为 `em-7x24` / `stcn-7x24` / `tech-rss` 建立独立冷却桶；`NewsKeywordWatchRepository.listAllDistinctKeywords()` 打通 `NewsRadarService.crawlNow()` 与 `NewsRadarRepository.findUnrefinedHighPriority()`，命中监控词即豁免入库剪枝、打标 `监控词:` 并优先进入 AI 精标（不新增推送）；同步补齐 `automation/scripts/daily_report.py` 机器人/具身智能词库。

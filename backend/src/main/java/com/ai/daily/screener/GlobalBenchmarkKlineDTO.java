@@ -89,8 +89,42 @@ public final class GlobalBenchmarkKlineDTO {
             BigDecimal ma60,
             boolean inverseChinaRisk,
             String directionNote,
-            String summary
-    ) {}
+            String summary,
+            BigDecimal reboundBasePrice,
+            String reboundBaseDate,
+            boolean reboundFromPostHigh
+    ) {
+        /** 兼容既有 21 参构造器。 */
+        public PositionTrendDiagnosis(
+                String positionKey,
+                String positionLabel,
+                String trendKey,
+                String trendLabel,
+                BigDecimal percentile1Y,
+                BigDecimal percentile3Y,
+                BigDecimal percentile5Y,
+                BigDecimal percentileAll,
+                BigDecimal high1Y,
+                BigDecimal low1Y,
+                BigDecimal drawdownFrom1YHighPct,
+                BigDecimal reboundFrom1YLowPct,
+                BigDecimal change5dPct,
+                BigDecimal change20dPct,
+                BigDecimal change60dPct,
+                BigDecimal ma5,
+                BigDecimal ma20,
+                BigDecimal ma60,
+                boolean inverseChinaRisk,
+                String directionNote,
+                String summary) {
+            this(positionKey, positionLabel, trendKey, trendLabel,
+                    percentile1Y, percentile3Y, percentile5Y, percentileAll,
+                    high1Y, low1Y, drawdownFrom1YHighPct, reboundFrom1YLowPct,
+                    change5dPct, change20dPct, change60dPct, ma5, ma20, ma60,
+                    inverseChinaRisk, directionNote, summary,
+                    null, null, false);
+        }
+    }
 
     public record PeHorizonWindow(
             int years,                      // 1 / 3 / 5 / 10

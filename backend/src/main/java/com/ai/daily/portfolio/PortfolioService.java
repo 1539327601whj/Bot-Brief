@@ -660,7 +660,9 @@ public class PortfolioService {
             } else if (InstrumentCode.ETF.equals(h.assetType()) && klinePeValuationResolver != null) {
                 MarketQuotesEtfCatalog.Entry cat = MarketQuotesEtfCatalog.byCode(h.rawCode());
                 if (cat != null && (MarketQuotesEtfCatalog.PE_CSINDEX.equals(cat.peSource())
-                        || MarketQuotesEtfCatalog.PE_DANJUAN.equals(cat.peSource()))) {
+                        || MarketQuotesEtfCatalog.PE_DANJUAN.equals(cat.peSource())
+                        || MarketQuotesEtfCatalog.PE_CNINDEX.equals(cat.peSource())
+                        || MarketQuotesEtfCatalog.PE_NIKKEI.equals(cat.peSource()))) {
                     needEtfPeWarmup = klinePeValuationResolver.resolveEtfFastLocal(h.rawCode(), today).isEmpty();
                 }
             }

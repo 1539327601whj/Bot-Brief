@@ -52,6 +52,12 @@ class MarketProvidersTest {
                 .isEqualTo(IndexFundPool.SOURCE_CSINDEX);
         assertThat(MarketProviders.of(URI.create("https://danjuanfunds.com/djapi/index_eva/dj")))
                 .isEqualTo(IndexFundPool.SOURCE_DANJUAN);
+        assertThat(MarketProviders.of(URI.create("https://www.cnindex.com.cn/index/indexList?channelCode=-1")))
+                .isEqualTo(CnindexValuationClient.SOURCE_CNINDEX)
+                .isNotEqualTo(MarketDataClient.PROVIDER_EASTMONEY);
+        assertThat(MarketProviders.of(URI.create("https://indexes.nikkei.co.jp/en/nkave/statistics/dataload?list=per")))
+                .isEqualTo(NikkeiValuationClient.SOURCE_NIKKEI)
+                .isNotEqualTo(MarketDataClient.PROVIDER_EASTMONEY);
     }
 
     @Test

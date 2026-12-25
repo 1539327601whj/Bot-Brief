@@ -64,6 +64,8 @@ final class MarketProviders {
             case "www.szse.cn" -> "szse-official";
             case "www.csindex.com.cn", "csindex.com.cn" -> IndexFundPool.SOURCE_CSINDEX;
             case "danjuanfunds.com", "www.danjuanfunds.com" -> IndexFundPool.SOURCE_DANJUAN;
+            case "www.cnindex.com.cn", "hq.cnindex.com.cn" -> CnindexValuationClient.SOURCE_CNINDEX;
+            case "indexes.nikkei.co.jp" -> NikkeiValuationClient.SOURCE_NIKKEI;
             default -> host;
         };
     }

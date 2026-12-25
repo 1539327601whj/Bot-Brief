@@ -25,6 +25,8 @@ public final class MarketQuotesEtfCatalog {
     public static final String PE_POOL = "pool";
     public static final String PE_CSINDEX = IndexFundPool.SOURCE_CSINDEX;
     public static final String PE_DANJUAN = IndexFundPool.SOURCE_DANJUAN;
+    public static final String PE_CNINDEX = CnindexValuationClient.SOURCE_CNINDEX;
+    public static final String PE_NIKKEI = NikkeiValuationClient.SOURCE_NIKKEI;
     public static final String PE_NON_EQUITY = "non-equity";
 
     public static final List<String> SECTOR_ORDER = List.of(
@@ -64,6 +66,14 @@ public final class MarketQuotesEtfCatalog {
         return new Entry(code, name, sector, mkt(code), PE_DANJUAN, danjuanCode, indexName);
     }
 
+    private static Entry cni(String code, String name, String sector, String cnindexCode, String indexName) {
+        return new Entry(code, name, sector, mkt(code), PE_CNINDEX, cnindexCode, indexName);
+    }
+
+    private static Entry nikkei(String code, String name, String sector, String indexName) {
+        return new Entry(code, name, sector, mkt(code), PE_NIKKEI, NikkeiValuationClient.INDEX_CODE_N225, indexName);
+    }
+
     private static Entry noPeIndex(String code, String name, String sector, String indexName) {
         return new Entry(code, name, sector, mkt(code), null, null, indexName);
     }
@@ -93,7 +103,7 @@ public final class MarketQuotesEtfCatalog {
             csi("510180", "上证180ETF华安", SEC_BROAD, "000010", "上证180"),
             csi("510210", "上证指数ETF富国", SEC_BROAD, "000001", "上证指数"),
             pool("159915", "创业板ETF易方达", SEC_BROAD, "SZ399006", "创业板指"),
-            noPeIndex("159949", "创业板50ETF华安", SEC_BROAD, "创业板50指数"),
+            cni("159949", "创业板50ETF华安", SEC_BROAD, "399673", "创业板50"),
             pool("588000", "科创50ETF华夏", SEC_BROAD, "SH000688", "科创50"),
             pool("588080", "科创50ETF易方达", SEC_BROAD, "SH000688", "科创50"),
             pool("588220", "科创100ETF鹏华", SEC_BROAD, "SH000698", "科创100"),
@@ -102,17 +112,18 @@ public final class MarketQuotesEtfCatalog {
             pool("515800", "中证800ETF汇添富", SEC_BROAD, "SH000906", "中证800"),
             dj("159901", "深证100ETF易方达", SEC_BROAD, "SZ399330", "深证100"),
 
-            // ==================== 2. 科技与AI（24 只） ====================
+            // ==================== 2. 科技与AI（25 只） ====================
             csi("588170", "科创半导体ETF华夏", SEC_TECH, "950125", "科创半导体材料设备"),
+            csi("588710", "科创半导体设备ETF华泰柏瑞", SEC_TECH, "950125", "科创半导体材料设备"),
             csi("588200", "科创芯片ETF嘉实", SEC_TECH, "000685", "科创芯片"),
             csi("159516", "半导体设备ETF国泰", SEC_TECH, "931743", "半导体材料设备"),
             csi("560780", "半导体设备ETF广发", SEC_TECH, "931743", "半导体材料设备"),
-            noPeIndex("159995", "芯片ETF华夏", SEC_TECH, "国证半导体芯片指数"),
+            cni("159995", "芯片ETF华夏", SEC_TECH, "980017", "国证半导体芯片"),
             pool("512480", "半导体ETF国联安", SEC_TECH, "CSIH30184", "中证半导体"),
             csi("515880", "通信ETF国泰", SEC_TECH, "931160", "中证全指通信设备"),
             pool("515050", "通信ETF华夏", SEC_TECH, "CSI931079", "5G通信"),
             pool("159994", "通信ETF银华", SEC_TECH, "CSI931079", "5G通信"),
-            noPeIndex("159530", "机器人ETF易方达", SEC_TECH, "国证机器人产业指数"),
+            cni("159530", "机器人ETF易方达", SEC_TECH, "980022", "国证机器人产业"),
             csi("562500", "机器人ETF华夏", SEC_TECH, "H30590", "中证机器人"),
             csi("159770", "机器人ETF天弘", SEC_TECH, "H30590", "中证机器人"),
             pool("159819", "人工智能ETF易方达", SEC_TECH, "CSI930713", "中证人工智能"),
@@ -124,21 +135,23 @@ public final class MarketQuotesEtfCatalog {
             pool("512980", "传媒ETF广发", SEC_TECH, "SZ399971", "中证传媒"),
             csi("159851", "金融科技ETF华宝", SEC_TECH, "930986", "中证金融科技"),
             csi("516510", "云计算ETF易方达", SEC_TECH, "930851", "中证云计算"),
-            noPeIndex("159732", "消费电子ETF华夏", SEC_TECH, "国证消费电子主题指数"),
+            cni("159732", "消费电子ETF华夏", SEC_TECH, "980030", "国证消费电子"),
             pool("515000", "科技ETF华宝", SEC_TECH, "CSI931087", "中证科技龙头"),
             csi("515400", "大数据ETF富国", SEC_TECH, "930902", "中证大数据"),
 
-            // ==================== 3. 新能源与制造（17 只） ====================
+            // ==================== 3. 新能源与制造（19 只） ====================
             csi("159326", "电网设备ETF华夏", SEC_NEW_ENERGY, "931994", "中证电网设备"),
-            noPeIndex("159206", "卫星ETF永赢", SEC_NEW_ENERGY, "国证商用卫星通信产业指数"),
+            cni("159206", "卫星ETF永赢", SEC_NEW_ENERGY, "980018", "国证商用卫星通信"),
             csi("512630", "卫星ETF广发", SEC_NEW_ENERGY, "931594", "中证卫星产业"),
+            csi("563530", "卫星ETF易方达", SEC_NEW_ENERGY, "931594", "中证卫星产业"),
             csi("159611", "电力ETF广发", SEC_NEW_ENERGY, "H30199", "中证全指电力"),
             csi("561560", "电力ETF华泰柏瑞", SEC_NEW_ENERGY, "H30199", "中证全指电力"),
             csi("512710", "军工龙头ETF富国", SEC_NEW_ENERGY, "931066", "中证军工龙头"),
             pool("512660", "军工ETF国泰", SEC_NEW_ENERGY, "SZ399967", "中证军工"),
             pool("512680", "军工ETF广发", SEC_NEW_ENERGY, "SZ399967", "中证军工"),
+            pool("512810", "军工ETF华宝", SEC_NEW_ENERGY, "SZ399967", "中证军工"),
             csi("512670", "国防ETF鹏华", SEC_NEW_ENERGY, "399973", "中证国防"),
-            noPeIndex("159755", "电池ETF广发", SEC_NEW_ENERGY, "国证新能源车电池指数"),
+            cni("159755", "电池ETF广发", SEC_NEW_ENERGY, "980032", "国证新能源车电池"),
             csi("159796", "电池ETF汇添富", SEC_NEW_ENERGY, "931719", "中证电池主题"),
             csi("561910", "电池ETF招商", SEC_NEW_ENERGY, "931719", "中证电池主题"),
             csi("515790", "光伏ETF华泰柏瑞", SEC_NEW_ENERGY, "931151", "中证光伏产业"),
@@ -155,7 +168,7 @@ public final class MarketQuotesEtfCatalog {
             csi("159992", "创新药ETF银华", SEC_HEALTHCARE, "931152", "中证创新药产业"),
             noPeIndex("513060", "恒生医疗ETF博时", SEC_HEALTHCARE, "恒生医疗保健指数"),
             csi("159883", "医疗器械ETF永赢", SEC_HEALTHCARE, "H30217", "中证全指医疗器械"),
-            noPeIndex("159859", "生物医药ETF天弘", SEC_HEALTHCARE, "国证生物医药指数"),
+            cni("159859", "生物医药ETF天弘", SEC_HEALTHCARE, "399441", "国证生物医药"),
             csi("512290", "生物医药ETF国泰", SEC_HEALTHCARE, "930726", "中证生物医药"),
             csi("560080", "中药ETF汇添富", SEC_HEALTHCARE, "930641", "中证中药"),
 
@@ -193,7 +206,7 @@ public final class MarketQuotesEtfCatalog {
             pool("515180", "红利ETF易方达", SEC_FINANCE_DIV, "SH000922", "中证红利"),
             pool("515080", "中证红利ETF招商", SEC_FINANCE_DIV, "SH000922", "中证红利"),
             csi("512070", "证券保险ETF易方达", SEC_FINANCE_DIV, "H30035", "沪深300非银行金融"),
-            noPeIndex("159201", "自由现金流ETF华夏", SEC_FINANCE_DIV, "国证自由现金流指数"),
+            cni("159201", "自由现金流ETF华夏", SEC_FINANCE_DIV, "980092", "国证自由现金流"),
             pool("512800", "银行ETF华宝", SEC_FINANCE_DIV, "SZ399986", "中证银行"),
             noPeIndex("513630", "港股低波红利ETF摩根", SEC_FINANCE_DIV, "标普港股通低波红利指数"),
             csi("513530", "港股通红利ETF华泰柏瑞", SEC_FINANCE_DIV, "930914", "中证港股通高股息"),
@@ -223,7 +236,8 @@ public final class MarketQuotesEtfCatalog {
             dj("159920", "恒生ETF华夏", SEC_OVERSEAS_BOND, "HKHSI", "恒生指数"),
             pool("510900", "恒生中国企业ETF易方达", SEC_OVERSEAS_BOND, "HKHSCEI", "国企指数"),
             nonEquity("159985", "豆粕ETF华夏", SEC_OVERSEAS_BOND, "商品期货 ETF"),
-            noPeIndex("513520", "日经ETF华夏", SEC_OVERSEAS_BOND, "东京日经225指数"),
+            nikkei("513520", "日经ETF华夏", SEC_OVERSEAS_BOND, "东京日经225"),
+            nikkei("513000", "日经225ETF易方达", SEC_OVERSEAS_BOND, "东京日经225"),
             noPeIndex("513290", "纳指生物科技ETF汇添富", SEC_OVERSEAS_BOND, "纳斯达克生物科技指数"),
             pool("513030", "德国ETF华安", SEC_OVERSEAS_BOND, "GDAXI", "德国DAX")
     );
