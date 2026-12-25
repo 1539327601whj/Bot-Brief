@@ -280,10 +280,11 @@ public class PreMarketEtfService {
         LocalDate tradeDate = targetDate != null ? targetDate : now.toLocalDate();
         OvernightWindow window = PreMarketEtfEngine.computeOvernightWindow(tradeDate, now);
 
-        // 1. 拉取隔夜窗口内五源持久化降噪/精标资讯 [上一交易日 15:00, 今日开盘前]
+        // 1. 拉取隔夜窗口内五源/六源持久化降噪/精标资讯 [上一交易日 15:00, 今日开盘前]，并补读近 7 日高价值资讯用于多日赛道共振
         LocalDateTime winStart = LocalDateTime.parse(window.windowStart(), DT_FMT);
         LocalDateTime winEnd = LocalDateTime.parse(window.windowEnd(), DT_FMT);
         List<OvernightEventItem> events = loadOvernightEvents(winStart, winEnd, now, tradeDate);
+        List<OvernightEventItem> recent7dEvents = loadRecent7dEvents(tradeDate.minusDays(7).atStartOfDay(), winEnd);
 
         // 2. 拉取全球隔夜外盘风向（美股/港股/A50期指/黄金/离岸人民币）
         Map<String, GlobalBenchmarkCard> globalMap = Map.of();
@@ -305,12 +306,12 @@ public class PreMarketEtfService {
         // 4. 注入未来 24 小时重磅宏观财经日程（事前预警）
         List<CalendarAlertItem> todayCalendars = loadTodayMacroCalendars();
 
-        // 5. 构建全市场 30 只主流 ETF 事实底座（1 次腾讯批量报价 + 本地估值/3年日线/资金流，零东财风险）
+        // 5. 构建全市场主流 ETF 事实底座（1 次腾讯批量报价 + 本地估值/3年日线/资金流，零东财风险）
         List<EtfFactsInput> inputs = buildEtfFactsInputs(tradeDate, etfFlowMap);
 
-        // 6. 执行纯函数盘前决策引擎
+        // 6. 执行纯函数盘前决策引擎（叠加近 7 日多日赛道共振 + 昨日 ETF 逆势资金吸筹）
         ComputedPreMarket computed = PreMarketEtfEngine.compute(
-                tradeDate, window, events, globals, yesterdayFlow, todayCalendars, inputs);
+                tradeDate, window, events, recent7dEvents, globals, yesterdayFlow, todayCalendars, inputs);
 
         // 7. 调用 DeepSeek 生成盘前总策略（合规拦截 + 规则兜底）
         boolean aiGenerated = false;
@@ -522,6 +523,38 @@ public class PreMarketEtfService {
         return pushedUsers;
     }
 
+    /**
+     * 09:05 交易所官方 ETF 份额终值同步完成后静默刷新今日盘前归档中的资金流与逆势吸筹数据（绝不触发任何推送，零 DeepSeek 费用）。
+     */
+    public boolean refreshTodayFlowSilentlyIfArchived() {
+        LocalDate today = LocalDate.now(clock);
+        Optional<BriefingRow> existingOpt = repository.findByDate(today);
+        if (existingOpt.isEmpty()) {
+            return false;
+        }
+        BriefingRow existing = existingOpt.get();
+        try {
+            generate(null, today, false);
+            // 若原归档已生成 AI 策略且原归档已推送，保留原有 AI 文案与推送标记避免覆盖回规则版
+            if (existing.aiGenerated() && existing.summaryMarkdown() != null && !existing.summaryMarkdown().isBlank()) {
+                repository.findByDate(today).ifPresent(fresh -> {
+                    BriefingRow merged = new BriefingRow(
+                            fresh.tradeDate(), fresh.windowStart(), fresh.windowEnd(),
+                            fresh.marketSummary(), fresh.overnightSnapshotJson(),
+                            fresh.headlineEventsJson(), fresh.etfDecisionsJson(),
+                            existing.summaryMarkdown(), true,
+                            existing.auctionChecked(), existing.auctionCheckedAt(),
+                            existing.pushed(), fresh.generatedAt());
+                    repository.upsertBriefing(merged);
+                });
+            }
+            return true;
+        } catch (Exception e) {
+            log.debug("09:05 静默回补盘前官方 ETF 资金流跳过: {}", e.getMessage());
+            return false;
+        }
+    }
+
     // =========================================================================
     // 5. P2-3：每日 15:35 零外呼盘后结算 T+0 / T+3 / T+5 事后验证账本
     // =========================================================================
@@ -600,6 +633,43 @@ public class PreMarketEtfService {
             return out;
         } catch (Exception e) {
             log.warn("读取隔夜五源资讯失败: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<OvernightEventItem> loadRecent7dEvents(LocalDateTime from, LocalDateTime to) {
+        if (newsRadarRepository == null) return List.of();
+        try {
+            List<StoredNewsRow> rows = newsRadarRepository.queryPublishedBetween(from, to, 350);
+            if (rows == null || rows.isEmpty()) return List.of();
+            List<OvernightEventItem> out = new ArrayList<>();
+            for (StoredNewsRow r : rows) {
+                AnalyzedNews n = r.news();
+                if (n == null || NewsRadarRuleEngine.isHardNoise(n.title(), n.content())) continue;
+                boolean highVal = NewsRadarDTO.TIER_L1.equals(n.tier())
+                        || NewsRadarDTO.TIER_L2.equals(n.tier())
+                        || n.importanceScore() >= 58
+                        || NewsRadarRuleEngine.hasWatchKeywordTag(n.rawTags());
+                if (!highVal) continue;
+                out.add(new OvernightEventItem(
+                        n.fingerprint(),
+                        n.title(),
+                        n.source(),
+                        n.corroboratedSources() == null ? List.of() : n.corroboratedSources(),
+                        n.publishedAt() == null ? "" : n.publishedAt().format(DT_FMT),
+                        n.tier(),
+                        n.tierLabel(),
+                        n.importanceScore(),
+                        n.polarity(),
+                        n.polarityLabel(),
+                        n.aiRefined(),
+                        n.aiNote(),
+                        n.url(),
+                        n.impacts() == null ? List.of() : n.impacts()));
+            }
+            return out;
+        } catch (Exception e) {
+            log.debug("读取近 7 日多日赛道共振资讯跳过: {}", e.getMessage());
             return List.of();
         }
     }
@@ -991,7 +1061,7 @@ public class PreMarketEtfService {
 
     private List<PreMarketHistorySlot> listHistorySlots() {
         try {
-            return repository.listRecent(14).stream().map(r -> {
+            return repository.listRecent(365).stream().map(r -> {
                 List<PreMarketEtfDecision> ds = readJson(r.etfDecisionsJson(), new TypeReference<>() {}, List.of());
                 int res = 0, s = 0, l = 0, av = 0;
                 for (PreMarketEtfDecision d : ds) {

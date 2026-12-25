@@ -9,6 +9,7 @@ import {
   type OccurredCalendarResponse,
 } from '../../api/newsRadar'
 import { safeHttpUrl } from '../../utils/safeUrl'
+import HistoryDatePicker from '../../components/HistoryDatePicker'
 
 interface OccurredCalendarModalProps {
   open: boolean
@@ -320,24 +321,20 @@ export default function OccurredCalendarModal({
               ))}
             </div>
             <div className="nr-date-picker-wrap">
-              <span className="nr-sub-label">或指定某天：</span>
-              <input
-                type="date"
-                className="nr-date-input"
+              <HistoryDatePicker
+                label="或指定某天："
+                size="sm"
+                align="left"
                 value={exactDate}
-                onChange={(e) => setExactDate(e.target.value)}
-                aria-label="指定某一天已发生事件"
+                onChange={setExactDate}
+                availableDates={(data?.availableDates ?? []).map(d => ({
+                  date: d,
+                  summary: '有已发生重磅事件',
+                }))}
+                emptyLabel="全部日期"
+                liveOptionLabel="清除指定日"
+                ariaLabel="指定某一天已发生事件"
               />
-              {exactDate && (
-                <button
-                  type="button"
-                  className="nr-chip-clear"
-                  onClick={() => setExactDate('')}
-                  title="清除指定日期"
-                >
-                  ×
-                </button>
-              )}
             </div>
             {data && data.availableDates && data.availableDates.length > 0 && (
               <div className="nr-quick-dates">

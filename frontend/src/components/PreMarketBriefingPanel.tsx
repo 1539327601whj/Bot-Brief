@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import MarketMarkdown from './MarketMarkdown'
 import TaskStatusBanner from './TaskStatusBanner'
+import HistoryDatePicker from './HistoryDatePicker'
 import {
   fetchPreMarketBriefing,
   generatePreMarketBriefing,
@@ -39,6 +40,15 @@ function isPreOpenHoursNow(): boolean {
   const bj = new Date(bjMs)
   const mins = bj.getHours() * 60 + bj.getMinutes()
   return mins >= 6 * 60 + 30 && mins <= 9 * 60 + 45
+}
+
+function todayBeijingDate(): string {
+  const now = new Date()
+  const bj = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60_000)
+  const y = bj.getFullYear()
+  const m = String(bj.getMonth() + 1).padStart(2, '0')
+  const d = String(bj.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
 }
 
 function signedPct(v: number | null | undefined, digits = 2) {
@@ -148,7 +158,8 @@ export default function PreMarketBriefingPanel({
         route: '/market-watch',
         detail: '正在拉取上一交易日收盘至今的五源要闻、隔夜外盘、昨日资金流并生成短/长线 ETF 决策',
         executor: async () => {
-          const res = await generatePreMarketBriefing(selectedDate || undefined)
+          // 「刷新/生成今日盘前」始终不传历史 selectedDate，由后端按北京时间当天生成今日简报，绝不误覆盖历史归档
+          const res = await generatePreMarketBriefing(undefined)
           if (res.code === 200 && res.data) return res.data
           throw new Error(res.message || '生成盘前 ETF 简报失败')
         },
@@ -235,6 +246,8 @@ export default function PreMarketBriefingPanel({
     return showAllEvents ? list : list.slice(0, 6)
   }, [briefing, showAllEvents])
 
+  const isViewingToday = Boolean(briefing?.available && briefing.tradeDate === todayBeijingDate())
+
   return (
     <section className="pm-panel" aria-label="交易日盘前 ETF 作战简报">
       <header className="pm-header">
@@ -265,23 +278,19 @@ export default function PreMarketBriefingPanel({
 
         <div className="pm-actions">
           {briefing && briefing.recentHistory.length > 0 && (
-            <select
-              className="pm-select"
-              aria-label="切换历史盘前简报日期"
+            <HistoryDatePicker
+              label="历史回看"
               value={selectedDate || briefing.tradeDate}
-              onChange={e => {
-                const d = e.target.value
+              onChange={d => {
                 setSelectedDate(d)
                 void loadBriefing(d)
               }}
-            >
-              {briefing.recentHistory.map(h => (
-                <option key={h.tradeDate} value={h.tradeDate}>
-                  {h.tradeDate} · 共振{h.resonanceCount}/短{h.shortCount}/长{h.longCount}
-                  {h.auctionChecked ? ' · 已竞价' : ''}
-                </option>
-              ))}
-            </select>
+              availableDates={briefing.recentHistory.map(h => ({
+                date: h.tradeDate,
+                summary: `共振 ${h.resonanceCount} / 短 ${h.shortCount} / 长 ${h.longCount}${h.auctionChecked ? ' · 已竞价' : ''}`,
+              }))}
+              ariaLabel="切换历史盘前简报日期"
+            />
           )}
 
           {isAdmin && (
@@ -291,8 +300,9 @@ export default function PreMarketBriefingPanel({
                 className="pm-btn pm-btn-primary"
                 disabled={generating}
                 onClick={handleGenerate}
+                title="始终按北京时间今日生成或刷新盘前简报，不会覆盖历史归档"
               >
-                {generating ? '生成盘前简报中…' : briefing?.available ? '🔄 刷新今日盘前' : '🌅 立即生成盘前简报'}
+                {generating ? '生成盘前简报中…' : isViewingToday ? '🔄 刷新今日盘前' : '🌅 生成今日盘前'}
               </button>
               {briefing?.available && (
                 <>
@@ -376,6 +386,79 @@ export default function PreMarketBriefingPanel({
                 )}
               </div>
             </div>
+
+            {/* 1.5 近 7 日赛道多日催化共振 & 昨日 ETF 逆势资金吸筹（ADR-042） */}
+            {((briefing.overnight?.sectorResonances?.length ?? 0) > 0
+              || (briefing.overnight?.contrarianFlows?.length ?? 0) > 0) && (
+              <div className="pm-radar-grid">
+                {(briefing.overnight?.sectorResonances?.length ?? 0) > 0 && (
+                  <div className="pm-radar-box is-resonance">
+                    <div className="pm-radar-head">
+                      <strong>🔥 近 7 日赛道多日催化共振</strong>
+                      <span>跨日政策 / 海外龙头 / 产业落地连续升温</span>
+                    </div>
+                    <div className="pm-radar-list">
+                      {briefing.overnight!.sectorResonances!.slice(0, 4).map(r => (
+                        <div key={r.code} className="pm-radar-item">
+                          <div className="pm-radar-item-top">
+                            <Link to={`/code-lookup?code=${r.code}`} className="pm-radar-name">
+                              {r.name}
+                            </Link>
+                            <span className="pm-radar-code">{r.code}</span>
+                            <span className="pm-radar-tag is-hot">
+                              跨{r.distinctDays}天 · {r.eventCount}条催化
+                            </span>
+                            {r.netFlow1dYi != null && r.netFlow1dYi >= 0.8 && (
+                              <span className="pm-radar-tag is-flow">
+                                昨净申购 {signedYi(r.netFlow1dYi)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="pm-radar-desc">{r.summary}</div>
+                          {r.recentTitles?.length > 0 && (
+                            <div className="pm-radar-titles">
+                              {r.recentTitles.slice(0, 3).map((t, i) => (
+                                <span key={i} className="pm-radar-title-line">• {t}</span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(briefing.overnight?.contrarianFlows?.length ?? 0) > 0 && (
+                  <div className="pm-radar-box is-flow">
+                    <div className="pm-radar-head">
+                      <strong>💰 昨日 ETF 逆势吸筹 / 持续净申购</strong>
+                      <span>官方份额变动 × 涨跌背离（资金左侧抢跑线索）</span>
+                    </div>
+                    <div className="pm-radar-list">
+                      {briefing.overnight!.contrarianFlows!.slice(0, 4).map(cf => (
+                        <div key={cf.code} className="pm-radar-item">
+                          <div className="pm-radar-item-top">
+                            <Link to={`/code-lookup?code=${cf.code}`} className="pm-radar-name">
+                              {cf.name}
+                            </Link>
+                            <span className="pm-radar-code">{cf.code}</span>
+                            <span className={`pm-radar-tag ${cf.flowTag === '逆势吸筹' ? 'is-contrarian' : 'is-flow'}`}>
+                              {cf.flowTag}
+                            </span>
+                            {cf.prevPctChange != null && (
+                              <span className={`pm-radar-pct ${trendCls(cf.prevPctChange)}`}>
+                                昨 {signedPct(cf.prevPctChange)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="pm-radar-desc">{cf.note}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* 2. 昨日收盘至今 Top 重要消息面 */}
             <div className="pm-section">

@@ -56,6 +56,9 @@ final class MarketProviders {
             case "zhibo.sina.com.cn" -> MarketPulseClient.PROVIDER_SINA_7X24;
             case "news.10jqka.com.cn" -> "ths-7x24";
             case "api-one-wscn.awtmt.com" -> "wscn-7x24";
+            case "np-weblist.eastmoney.com" -> "em-7x24";
+            case "www.stcn.com" -> "stcn-7x24";
+            case "www.qbitai.com", "www.ithome.com" -> "tech-rss";
             case "q.stock.sohu.com" -> MarketPulseClient.PROVIDER_SOHU_INDEX;
             case "query.sse.com.cn" -> "sse-official";
             case "www.szse.cn" -> "szse-official";

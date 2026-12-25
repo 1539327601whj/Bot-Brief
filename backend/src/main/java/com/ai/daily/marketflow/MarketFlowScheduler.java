@@ -1,8 +1,10 @@
 package com.ai.daily.marketflow;
 
+import com.ai.daily.premarket.PreMarketEtfService;
 import com.ai.daily.screener.ChinaTradingCalendar;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -32,6 +34,7 @@ public class MarketFlowScheduler implements ApplicationRunner {
     private static final ZoneId CN = ZoneId.of("Asia/Shanghai");
 
     private final MarketFlowService marketFlowService;
+    private final ObjectProvider<PreMarketEtfService> preMarketEtfServiceProvider;
 
     @Value("${market-flow.scheduler.enabled:true}")
     private boolean enabled;
@@ -92,6 +95,12 @@ public class MarketFlowScheduler implements ApplicationRunner {
             log.info("早间官方资金流终值同步完成：两融={}天，上交所ETF={}行，深交所ETF={}行，重算净申赎={}行",
                     report.marginDaysWritten(), report.sseEtfRowsWritten(),
                     report.szseEtfRowsWritten(), report.etfFlowRecomputed());
+            if (report.etfFlowRecomputed() > 0) {
+                PreMarketEtfService pm = preMarketEtfServiceProvider.getIfAvailable();
+                if (pm != null && pm.refreshTodayFlowSilentlyIfArchived()) {
+                    log.info("已静默刷新今日盘前简报的官方 ETF 净申赎与逆势吸筹数据（不触发推送）");
+                }
+            }
         } catch (Exception e) {
             log.warn("早间官方资金流同步未完成：{}", e.getMessage());
         }

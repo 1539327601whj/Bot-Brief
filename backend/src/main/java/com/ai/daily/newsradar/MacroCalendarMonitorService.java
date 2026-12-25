@@ -289,7 +289,7 @@ public class MacroCalendarMonitorService {
 
         List<String> availableDates = List.of();
         try {
-            availableDates = calendarRepository.listOccurredDates(now, 30);
+            availableDates = calendarRepository.listOccurredDates(now, 365);
         } catch (Exception e) {
             log.debug("读取已发生事件可选日期列表跳过：{}", e.getMessage());
         }

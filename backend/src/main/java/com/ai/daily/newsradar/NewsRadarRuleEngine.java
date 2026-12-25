@@ -59,6 +59,18 @@ public final class NewsRadarRuleEngine {
             "518880", "159981", "159944", "512480", "513100", "513500"
     );
 
+    /** 海外前沿硬科技突破时允许跨市场映射的 A 股高景气科技赛道（如 Figure→机器人、OpenAI→AI、SpaceX→卫星）。 */
+    private static final Set<String> GLOBAL_TECH_MAPPED_CODES = Set.of(
+            "562500", "515070", "512480", "159206", "515030"
+    );
+
+    /** 全球前沿硬科技标杆主体/主题锚点（用于识别海外产业催化映射，区别于纯海外本土零售/餐饮/社会杂讯）。 */
+    private static final List<String> GLOBAL_TECH_LEADER_ANCHORS = List.of(
+            "Figure", "Optimus", "波士顿动力", "Unitree", "宇树", "人形机器人", "具身智能",
+            "OpenAI", "Anthropic", "DeepSeek", "英伟达", "NVIDIA", "台积电", "ASML", "光刻机",
+            "特斯拉", "SpaceX", "星链", "低轨卫星", "固态电池", "自动驾驶", "Robotaxi", "量子计算", "脑机接口"
+    );
+
     /** 强金融/政策豁免词：命中任一词时绝不被硬噪音规则误杀。 */
     private static final List<String> HARD_FINANCE_SAFEGUARD_WORDS = List.of(
             "中国央行", "人民银行", "央行公开市场", "央行开展", "央行购金", "MLF", "逆回购",
@@ -222,13 +234,22 @@ public final class NewsRadarRuleEngine {
 
             // —— 科技成长 ——
             new TargetSpec("512480", "半导体ETF", "tech", "科技成长",
-                    List.of("半导体", "芯片", "512480", "588170", "科创半导体", "光刻机", "晶圆", "存储芯片",
-                            "HBM", "GPU", "算力芯片", "封测", "大基金", "国产替代", "中芯国际", "寒武纪", "英伟达", "台积电"),
+                    List.of("半导体", "芯片", "512480", "588170", "588200", "159516", "科创半导体", "半导体设备",
+                            "光刻机", "晶圆", "存储芯片", "HBM", "GPU", "算力芯片", "国产算力", "封测",
+                            "大基金", "国产替代", "中芯国际", "寒武纪", "华为海思", "昇腾", "摩尔线程", "英伟达", "台积电"),
                     List.of(),
-                    List.of("588170", "159995", "512760")),
+                    List.of("588170", "588200", "159516", "159995", "512760")),
+            new TargetSpec("562500", "机器人ETF", "tech", "科技成长",
+                    List.of("机器人", "人形机器人", "具身智能", "宇树", "宇树科技", "Unitree", "Figure",
+                            "Optimus", "智元机器人", "优必选", "波士顿动力", "灵巧手", "减速器", "谐波减速器",
+                            "行星滚柱丝杠", "丝杠", "空心杯电机", "六维力传感器", "工业机器人", "机器狗",
+                            "协作机器人", "562500", "159530", "159770"),
+                    List.of(),
+                    List.of("159530", "159770", "562360", "H30590")),
             new TargetSpec("515070", "人工智能ETF", "tech", "科技成长",
-                    List.of("人工智能", "AI", "大模型", "515070", "算力", "智算", "数据中心", "光模块", "CPO",
-                            "智能体", "人形机器人", "具身智能", "OpenAI", "DeepSeek", "AI应用", "算力租赁"),
+                    List.of("人工智能", "AI", "大模型", "515070", "算力", "国产算力", "智算", "数据中心",
+                            "光模块", "CPO", "智能体", "Agent", "多模态", "OpenAI", "Anthropic", "DeepSeek",
+                            "通义千问", "豆包", "智谱", "Kimi", "AI应用", "算力租赁", "具身智能"),
                     List.of(),
                     List.of("159819", "515880", "515230")),
             new TargetSpec("159994", "5G通信ETF", "tech", "科技成长",
@@ -363,7 +384,41 @@ public final class NewsRadarRuleEngine {
     private static final List<String> POLICY_LONG_WORDS = List.of(
             "政治局", "国务院", "国常会", "经济工作会议", "央行", "降准", "降息", "特别国债",
             "专项债", "平准", "类平准", "汇金", "印花税", "互换便利", "大基金", "行动方案",
-            "指导意见", "五年规划", "加征关税", "关税", "美联储利率决议", "联邦基金利率", "出口管制", "制裁"
+            "指导意见", "五年规划", "标准体系", "建设指南", "产业发展规划", "专项规划", "实施方案",
+            "发展纲要", "若干政策", "若干措施", "九部门", "八部门", "七部门", "六部门", "五部门",
+            "加征关税", "关税", "美联储利率决议", "联邦基金利率", "出口管制", "制裁"
+    );
+
+    /** 国家部委/权威产业政策制定主体（叠加政策文件关键词时升级为 L1 产业政策，7 天有效）。 */
+    private static final List<String> MINISTRY_POLICY_ACTORS = List.of(
+            "工信部", "工业和信息化部", "发改委", "国家发改委", "国家发展改革委", "科技部", "商务部",
+            "财政部", "国家能源局", "国家医保局", "药监局", "证监会", "金融监管总局", "国资委",
+            "网信办", "多部门", "联合印发", "联合发布"
+    );
+
+    private static final List<String> MINISTRY_POLICY_DOCS = List.of(
+            "指南", "标准体系", "国家标准", "行动方案", "实施方案", "指导意见", "发展规划",
+            "专项规划", "工作方案", "发展纲要", "若干措施", "若干政策", "管理办法", "试点通知"
+    );
+
+    /** 产业商业化里程碑关键词（捕捉未上市/海内外龙头进厂部署、量产交付、集中实训等实质落地事件）。 */
+    private static final List<String> INDUSTRY_MILESTONE_WORDS = List.of(
+            "进入工厂", "部署到", "落地工厂", "汽车零部件工厂", "产线", "生产线", "上下料",
+            "批量交付", "规模量产", "正式量产", "量产下线", "开启量产", "量产交付",
+            "商业化落地", "商业化运营", "开启商业化", "真实环境训练", "集中训练", "公开路测",
+            "Robotaxi", "正式投产", "试生产", "获定点", "定点通知", "装车量产", "成功发射",
+            "首飞成功", "组网发射", "临床试验", "获批上市", "流片成功", "点亮成功", "突破性进展",
+            "正式发布新一代", "重磅发布", "开源发布"
+    );
+
+    /** 产业商业化主体/赛道锚点（防止非科技泛新闻误升格为 L2 产业商业化）。 */
+    private static final List<String> INDUSTRY_TECH_ANCHORS = List.of(
+            "机器人", "人形机器人", "具身智能", "宇树", "Unitree", "Figure", "Optimus", "智元", "优必选",
+            "半导体", "芯片", "光刻机", "算力", "GPU", "HBM", "人工智能", "大模型", "AI", "智能体",
+            "OpenAI", "Anthropic", "DeepSeek", "英伟达", "华为", "昇腾", "中芯国际", "寒武纪",
+            "固态电池", "动力电池", "新能源车", "新能源汽车", "自动驾驶", "智能驾驶", "特斯拉", "比亚迪",
+            "宁德时代", "小鹏", "商业航天", "卫星", "火箭", "低空经济", "eVTOL", "无人机",
+            "创新药", "生物医药", "脑机接口", "量子计算", "可控核聚变", "光伏", "储能"
     );
 
     private static final List<String> DATA_EVENT_WORDS = List.of(
@@ -383,7 +438,9 @@ public final class NewsRadarRuleEngine {
             "平准", "类平准", "增持", "回购", "获批", "中标", "大单", "超预期", "大增", "新高",
             "突破", "回暖", "复苏", "提振", "走强", "大涨", "领涨", "净流入", "扩内需", "促消费",
             "稳增长", "稳股市", "坚定维护", "上调", "企稳", "反弹", "加速", "国产替代", "自主可控",
-            "产能去化", "降价结束", "放宽", "优化", "印发", "落地"
+            "产能去化", "降价结束", "放宽", "优化", "印发", "落地",
+            "部署", "进厂", "量产", "投产", "交付", "商用", "商业化", "上岗", "定点", "装车",
+            "试产", "试生产", "首飞", "组网", "流片", "规模化", "集中训练", "正式开启", "突破性"
     );
 
     private static final List<String> NEGATIVE_WORDS = List.of(
@@ -395,8 +452,8 @@ public final class NewsRadarRuleEngine {
     );
 
     private static final List<String> NEGATION_PREFIXES = List.of(
-            "未", "不", "无", "否认", "并非", "难以", "暂不", "没有", "消除",
-            "推迟", "延后", "放缓", "取消", "暂停", "拒绝", "不急于", "美元"
+            "未", "未能", "不", "无", "尚无", "否认", "并非", "难以", "暂不", "没有", "消除",
+            "推迟", "延迟", "延后", "放缓", "取消", "暂停", "受阻", "拒绝", "不急于", "美元"
     );
 
     // —— 跨资产专项判定词 ——
@@ -459,7 +516,8 @@ public final class NewsRadarRuleEngine {
         if (containsAny(n, "创业板", "双创")) return "159915";
         if (containsAny(n, "科创半导", "半导", "芯片")) return "512480";
         if (containsAny(n, "科创")) return "588000";
-        if (containsAny(n, "人工智能", "AI", "算力", "机器人")) return "515070";
+        if (containsAny(n, "机器人", "人形机器人", "具身智能")) return "562500";
+        if (containsAny(n, "人工智能", "AI", "算力")) return "515070";
         if (containsAny(n, "5G", "通信")) return "159994";
         if (containsAny(n, "新能源车", "电池", "锂电")) return "515030";
         if (containsAny(n, "卫星", "商业航天")) return "159206";
@@ -517,8 +575,17 @@ public final class NewsRadarRuleEngine {
 
     /** 批量清洗、噪音过滤与跨源合并（额外返回被过滤掉的低价值/非投资噪音条数）。 */
     public static BatchAnalyzeResult analyzeBatchWithStats(List<RawCrawledNews> rawList, LocalDateTime now) {
+        return analyzeBatchWithStats(rawList, now, Set.of());
+    }
+
+    /**
+     * 批量清洗、噪音过滤与跨源合并（支持用户自定义监控词全链路豁免与重要度提权，不触发推送）。
+     */
+    public static BatchAnalyzeResult analyzeBatchWithStats(
+            List<RawCrawledNews> rawList, LocalDateTime now, Set<String> watchedKeywords) {
         if (rawList == null || rawList.isEmpty()) return new BatchAnalyzeResult(List.of(), 0);
         LocalDateTime refNow = now == null ? LocalDateTime.now() : now;
+        List<String> cleanWatchKws = sanitizeWatchKeywords(watchedKeywords);
 
         List<RawCrawledNews> ordered = new ArrayList<>();
         for (RawCrawledNews r : rawList) {
@@ -609,8 +676,14 @@ public final class NewsRadarRuleEngine {
                     fingerprint, tb.title(), tb.content(), source, raw.url(),
                     pubAt, raw.tags(), raw.sourceImportant(), raw.stockCodeHints());
 
-            // 第二层门禁：非 L1/L2、非官方标红、无任何 ETF 映射且无个股代码关联的纯水快讯不入库
-            if (!shouldKeepOnIngest(analyzed)) {
+            // 命中用户自定义主题监控词时：无条件豁免三无 L3 丢弃，打标「监控词:xxx」并提升重要度分直通高价值与 AI 精标
+            List<String> watchHits = matchWatchedKeywords(tb.title(), tb.content(), cleanWatchKws);
+            if (!watchHits.isEmpty()) {
+                analyzed = boostForWatchedKeywords(analyzed, watchHits);
+            }
+
+            // 第二层门禁：非 L1/L2、非官方标红、非用户监控词、无任何 ETF 映射且无个股代码关联的纯水快讯不入库
+            if (watchHits.isEmpty() && !shouldKeepOnIngest(analyzed)) {
                 filteredNoiseCount++;
                 continue;
             }
@@ -641,10 +714,11 @@ public final class NewsRadarRuleEngine {
         return false;
     }
 
-    /** 判断分析后的快讯是否具备入库价值（拦截三无纯水 L3 快讯）。 */
+    /** 判断分析后的快讯是否具备入库价值（拦截三无纯水 L3 快讯；命中用户监控词则放行）。 */
     public static boolean shouldKeepOnIngest(AnalyzedNews news) {
         if (news == null) return false;
         if (isHardNoise(news.title(), news.content())) return false;
+        if (hasWatchKeywordTag(news.rawTags())) return true;
         if (NewsRadarDTO.TIER_L1.equals(news.tier()) || NewsRadarDTO.TIER_L2.equals(news.tier())) return true;
         if (news.sourceImportant()) return true;
         if (news.impacts() != null && !news.impacts().isEmpty()) return true;
@@ -655,6 +729,7 @@ public final class NewsRadarRuleEngine {
     public static boolean isHighValue(NewsItemView item) {
         if (item == null) return false;
         if (isHardNoise(item.title(), item.content())) return false;
+        if (hasWatchKeywordTag(item.rawTags())) return true;
         if (NewsRadarDTO.TIER_L1.equals(item.tier()) || NewsRadarDTO.TIER_L2.equals(item.tier())) return true;
         if (item.sourceImportant() || item.aiRefined() || item.hitsUserHolding()) return true;
         if (item.impacts() != null && !item.impacts().isEmpty()) {
@@ -663,6 +738,14 @@ public final class NewsRadarRuleEngine {
             if (hasDirectional || hasStrongTarget) return true;
         }
         return item.stockCodes() != null && !item.stockCodes().isEmpty();
+    }
+
+    public static boolean hasWatchKeywordTag(List<String> rawTags) {
+        if (rawTags == null || rawTags.isEmpty()) return false;
+        for (String tag : rawTags) {
+            if (tag != null && tag.startsWith("监控词:")) return true;
+        }
+        return false;
     }
 
     /** 单条新闻核心规则解析：重要度分级 + 有效时长 + 逐标的方向性利好/利空映射。 */
@@ -696,8 +779,10 @@ public final class NewsRadarRuleEngine {
         ValidityInfo validity = resolveValidity(combined, tier.tier(), sourceImportant, !impacts.isEmpty());
         LocalDateTime validUntil = publishedAt.plusHours(validity.hours());
 
-        // 6. 综合重要度分 0..100
-        int score = computeImportanceScore(tier.tier(), sourceImportant, overall.polarity(), impacts, validity.hours());
+        // 6. 综合重要度分 0..100（产业商业化里程碑额外提权，使其能够直通置顶区与 DeepSeek AI 精标）
+        boolean industryMilestone = "L2 产业商业化".equals(tier.label());
+        int score = computeImportanceScore(
+                tier.tier(), sourceImportant, overall.polarity(), impacts, validity.hours(), industryMilestone);
 
         StringBuilder codesCsv = new StringBuilder();
         if (!impacts.isEmpty()) {
@@ -1005,10 +1090,22 @@ public final class NewsRadarRuleEngine {
             }
             return new TierInfo(NewsRadarDTO.TIER_L1, "L1 重磅政策");
         }
+        // 国家部委联合发布的产业标准体系/建设指南/发展规划/实施方案：归 L1 产业政策（7 天有效）
+        if (!foreignDomestic && !foreignCb
+                && containsAny(text, MINISTRY_POLICY_ACTORS)
+                && containsAny(text, MINISTRY_POLICY_DOCS)) {
+            return new TierInfo(NewsRadarDTO.TIER_L1, "L1 产业政策");
+        }
         if ((text.contains("亿元") || text.contains("万亿"))
                 && containsAny(text, "投资", "订单", "增持", "回购", "补贴", "融资", "分红")
                 && !containsAny(text, "收评", "午评", "两市成交")) {
             return new TierInfo(NewsRadarDTO.TIER_L1, "L1 硬核资金");
+        }
+        // 产业商业化里程碑事件（如人形机器人进厂部署、400 台真机集中训练、Robotaxi 开启运营、固态电池量产等）
+        if (!containsAny(safeTitle, SHORT_TAPE_WORDS)
+                && containsAny(text, INDUSTRY_MILESTONE_WORDS)
+                && containsAny(text, INDUSTRY_TECH_ANCHORS)) {
+            return new TierInfo(NewsRadarDTO.TIER_L2, "L2 产业商业化");
         }
         if (containsAny(text, DATA_EVENT_WORDS) || (tags != null && (tags.contains("宏观") || tags.contains("焦点")))) {
             return new TierInfo(NewsRadarDTO.TIER_L2, "L2 行业与数据");
@@ -1131,12 +1228,16 @@ public final class NewsRadarRuleEngine {
             }
         }
 
-        // 2. 扫描全量 30 只 ETF 标的字典（标题核心优先 + 正文频次门槛 + 国别主体隔离 + 场景排除）
+        // 2. 扫描全量核心 ETF 标的字典（标题核心优先 + 正文频次门槛 + 国别主体隔离 + 场景排除）
+        boolean globalTechLeaderEvent = containsAny(text, GLOBAL_TECH_LEADER_ANCHORS);
         for (TargetSpec spec : TARGET_CATALOG) {
             if (byCode.containsKey(spec.code())) continue;
 
-            // 纯海外非中资本土事件（如韩国乐天、日本全日空）禁止误贴中国本土行业/宽基/中概 ETF
-            if (foreignDomestic && !GLOBAL_PRICED_CODES.contains(spec.code())) {
+            // 纯海外非中资本土事件（如韩国乐天、日本全日空）禁止误贴中国本土行业/宽基/中概 ETF；
+            // 但全球硬科技标杆龙头突破（如 Figure/OpenAI/英伟达/SpaceX/ASML）允许跨市场映射到对应科技赛道
+            if (foreignDomestic
+                    && !GLOBAL_PRICED_CODES.contains(spec.code())
+                    && !(globalTechLeaderEvent && GLOBAL_TECH_MAPPED_CODES.contains(spec.code()))) {
                 continue;
             }
             // 专项场景负向排除（如海缆标准决议不贴卫星ETF、纯数学手稿不贴AI ETF、消费投诉不贴消费ETF）
@@ -1239,6 +1340,9 @@ public final class NewsRadarRuleEngine {
             case "159206" -> // 国际海缆/气象/电视新闻顺带提了“卫星”，标题非航天卫星主角时排除
                     containsAny(title, "海缆", "海底光缆", "气象", "广播电视", "导航失灵")
                             && !containsAny(title, "卫星", "航天", "火箭", "星链", "星座");
+            case "562500" -> // 扫地机器人家电促销或聊天/客服/营销水帖排除
+                    containsAny(combined, "扫地机器人", "客服机器人", "外呼机器人", "电销机器人", "聊天机器人骗局")
+                            && !containsAny(combined, "人形机器人", "具身智能", "工业机器人", "宇树", "Figure", "Optimus", "减速器", "灵巧手");
             case "515070" -> // 纯数学猜想/学术手稿非商业化算力事件排除
                     containsAny(combined, "黎曼猜想", "数学猜想", "手稿")
                             && !containsAny(combined, "算力", "芯片", "融资", "上市", "商业化", "业绩", "订单");
@@ -1356,9 +1460,12 @@ public final class NewsRadarRuleEngine {
         if (containsAny(text, SHORT_TAPE_WORDS)) {
             return new ValidityInfo(12, "盘面短时效（12h）");
         }
-        if (NewsRadarDTO.TIER_L1.equals(tier) && containsAny(text,
+        if (NewsRadarDTO.TIER_L1.equals(tier) && (containsAny(text,
                 "政治局", "国务院", "国常会", "经济工作会议", "降准", "降息", "特别国债",
-                "平准", "类平准", "汇金", "大基金", "关税", "五年规划", "行动方案")) {
+                "平准", "类平准", "汇金", "大基金", "关税", "五年规划", "行动方案",
+                "标准体系", "建设指南", "产业发展规划", "专项规划", "实施方案", "发展纲要",
+                "若干政策", "若干措施", "九部门", "八部门", "七部门", "六部门", "五部门")
+                || (containsAny(text, MINISTRY_POLICY_ACTORS) && containsAny(text, MINISTRY_POLICY_DOCS)))) {
             return new ValidityInfo(168, "政策中期有效（7天）");
         }
         if (NewsRadarDTO.TIER_L1.equals(tier)) {
@@ -1378,17 +1485,65 @@ public final class NewsRadarRuleEngine {
             boolean sourceImportant,
             String polarity,
             List<ImpactTarget> impacts,
-            int validityHours) {
+            int validityHours,
+            boolean industryMilestone) {
         int score = switch (tier) {
             case NewsRadarDTO.TIER_L1 -> 56;
             case NewsRadarDTO.TIER_L2 -> 38;
             default -> 20;
         };
         if (sourceImportant) score += 16;
+        if (industryMilestone) score += 10;
         if (!NewsRadarDTO.POLARITY_NEUTRAL.equals(polarity)) score += 12;
         if (!impacts.isEmpty()) score += Math.min(12, 6 + impacts.size() * 2);
         if (validityHours >= 72) score += 8;
         return Math.min(100, score);
+    }
+
+    private static List<String> sanitizeWatchKeywords(Set<String> watchedKeywords) {
+        if (watchedKeywords == null || watchedKeywords.isEmpty()) return List.of();
+        List<String> out = new ArrayList<>();
+        for (String kw : watchedKeywords) {
+            if (kw == null) continue;
+            String s = kw.trim();
+            if (s.length() >= 2 && s.length() <= 30) out.add(s);
+        }
+        return out;
+    }
+
+    private static List<String> matchWatchedKeywords(String title, String content, List<String> watchedKeywords) {
+        if (watchedKeywords == null || watchedKeywords.isEmpty()) return List.of();
+        String combinedLower = ((title == null ? "" : title) + "\n" + (content == null ? "" : content))
+                .toLowerCase(Locale.ROOT);
+        List<String> hits = new ArrayList<>();
+        for (String kw : watchedKeywords) {
+            if (combinedLower.contains(kw.toLowerCase(Locale.ROOT))) {
+                hits.add(kw);
+                if (hits.size() >= 2) break;
+            }
+        }
+        return hits;
+    }
+
+    private static AnalyzedNews boostForWatchedKeywords(AnalyzedNews base, List<String> watchHits) {
+        List<String> mergedTags = new ArrayList<>(base.rawTags() == null ? List.of() : base.rawTags());
+        for (String kw : watchHits) {
+            String tag = "监控词:" + kw;
+            if (!mergedTags.contains(tag)) mergedTags.add(tag);
+        }
+        int boostedScore = Math.min(100, Math.max(base.importanceScore() + 14, 64));
+        int validHours = Math.max(base.validityHours(), 48);
+        LocalDateTime validUntil = base.publishedAt().plusHours(validHours);
+        String validLabel = validHours > base.validityHours() ? "关注主题有效（48h）" : base.validityLabel();
+        return new AnalyzedNews(
+                base.fingerprint(), base.title(), base.content(), base.source(), base.corroboratedSources(),
+                base.url(), base.publishedAt(), base.publishDate(),
+                base.tier(), base.tierLabel(), boostedScore, base.sourceImportant(),
+                base.polarity(), base.polarityLabel(), base.polarityReason(),
+                validHours, validUntil, validLabel,
+                base.impacts(), base.targetCodesCsv(), List.copyOf(mergedTags),
+                base.aiRefined(), base.aiNote(), base.stockCodes(), base.leadEtfCode(),
+                base.t1ReturnPct(), base.t3ReturnPct());
     }
 
     private static String buildValidityBadge(LocalDateTime validUntil, LocalDateTime now) {

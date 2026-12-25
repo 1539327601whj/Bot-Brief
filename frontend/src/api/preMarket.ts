@@ -33,11 +33,39 @@ export interface CalendarAlertItem {
   affectedNames: string[]
 }
 
+export interface SectorResonanceAlert {
+  code: string
+  name: string
+  groupLabel: string
+  distinctDays: number
+  eventCount: number
+  hasPolicy: boolean
+  hasIndustry: boolean
+  hasFlowSupport: boolean
+  prevPctChange: number | null
+  netFlow1dYi: number | null
+  summary: string
+  recentTitles: string[]
+}
+
+export interface ContrarianFlowAlert {
+  code: string
+  name: string
+  groupLabel: string
+  prevPctChange: number | null
+  netFlow1dYi: number | null
+  netFlow5dYi: number | null
+  flowTag: string
+  note: string
+}
+
 export interface OvernightSnapshot {
   window: OvernightWindow
   globalBenchmarks: GlobalBenchmarkCard[]
   yesterdayFlow: YesterdayFlowContext | null
   todayCalendars: CalendarAlertItem[]
+  sectorResonances?: SectorResonanceAlert[]
+  contrarianFlows?: ContrarianFlowAlert[]
 }
 
 export interface OvernightEventItem {

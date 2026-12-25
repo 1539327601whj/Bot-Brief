@@ -781,8 +781,12 @@ public final class PortfolioBriefingEngine {
         if (containsAny(text, "医药", "医疗", "创新药")) {
             kws.addAll(List.of("医药", "医疗", "创新药", "集采", "医保", "CXO", "药监局"));
         }
-        if (containsAny(text, "人工智能", "AI", "机器人", "算力", "通信", "软件")) {
-            kws.addAll(List.of("人工智能", "AI", "大模型", "算力", "光模块", "CPO", "机器人", "人形机器人", "数据中心"));
+        if (containsAny(text, "机器人", "人形机器人", "具身智能")) {
+            kws.addAll(List.of("机器人", "人形机器人", "具身智能", "宇树", "宇树科技", "Figure", "Optimus",
+                    "智元机器人", "优必选", "灵巧手", "减速器", "丝杠", "空心杯电机", "工业机器人"));
+        }
+        if (containsAny(text, "人工智能", "AI", "算力", "通信", "软件")) {
+            kws.addAll(List.of("人工智能", "AI", "大模型", "算力", "国产算力", "光模块", "CPO", "智能体", "DeepSeek", "数据中心"));
         }
         if (containsAny(text, "券商", "证券", "金融")) {
             kws.addAll(List.of("券商", "证券", "证监会", "资本市场", "并购重组", "印花税", "两市成交"));

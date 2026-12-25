@@ -330,4 +330,92 @@ class NewsRadarRuleEngineTest {
         assertEquals(NewsRadarDTO.TIER_L1, pboc.tier());
         assertTrue(pboc.impacts().stream().anyMatch(i -> "510300".equals(i.code())));
     }
+
+    @Test
+    void roboticsPolicyAndCommercialMilestonesMapTo562500AndReachHighPriority() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 24, 8, 40);
+
+        // 0. 姐妹代码与名称归一化独立映射至 562500（不再混入 515070 人工智能ETF）
+        assertEquals("562500", NewsRadarRuleEngine.canonicalTargetCode("562500", "机器人ETF华夏"));
+        assertEquals("562500", NewsRadarRuleEngine.canonicalTargetCode("159530", "机器人ETF易方达"));
+        assertEquals("562500", NewsRadarRuleEngine.canonicalTargetCode("159770", "机器人ETF天弘"));
+
+        // 1. 12月18日：工信部等九部门《国家人形机器人产业标准体系建设指南（2026版）》→ L1 产业政策 + 7天有效（24日仍生效！）
+        AnalyzedNews policy = NewsRadarRuleEngine.analyzeSingle(
+                "fp-robot-policy",
+                "工信部等九部门发布《国家人形机器人产业标准体系建设指南（2026版）》",
+                "提出到2028年建成相关产业标准体系，完成至少100项关键标准制定，推动机器人规模化生产。",
+                NewsRadarDTO.SOURCE_STCN, "https://www.stcn.com/robot-policy",
+                LocalDateTime.of(2026, 12, 18, 17, 0), List.of("行业"), false, List.of());
+        assertEquals(NewsRadarDTO.TIER_L1, policy.tier());
+        assertEquals(168, policy.validityHours());
+        assertEquals(NewsRadarDTO.POLARITY_BULLISH, policy.polarity());
+        assertTrue(policy.impacts().stream().anyMatch(i -> "562500".equals(i.code()) && "BULLISH".equals(i.direction())));
+        NewsItemView policyView = NewsRadarRuleEngine.toView(101L, policy, now, Map.of("562500", "机器人ETF华夏"));
+        assertTrue(policyView.effectiveNow());
+        assertTrue(policyView.hitsUserHolding());
+
+        // 2. 12月23日晚：宇树科技 G1-D 双臂机器人部署到汽车零部件工厂 → L2 产业商业化 + 利好 + 得分>=62（直通置顶与 AI 精标）
+        AnalyzedNews unitree = NewsRadarRuleEngine.analyzeSingle(
+                "fp-unitree",
+                "宇树科技公布G1-D双臂人形机器人部署到汽车零部件工厂，承担生产线多种上下料工作",
+                "宇树科技披露G1-D双臂人形机器人已正式进入汽车零部件工厂产线，承担多种上下料作业验证工业商业化落地。",
+                NewsRadarDTO.SOURCE_TECH_RSS, "https://www.qbitai.com/unitree",
+                LocalDateTime.of(2026, 12, 23, 21, 10), List.of("前沿科技"), false, List.of());
+        assertEquals(NewsRadarDTO.TIER_L2, unitree.tier());
+        assertEquals("L2 产业商业化", unitree.tierLabel());
+        assertEquals(NewsRadarDTO.POLARITY_BULLISH, unitree.polarity());
+        assertTrue(unitree.importanceScore() >= 62);
+        assertTrue(unitree.impacts().stream().anyMatch(i -> "562500".equals(i.code()) && "BULLISH".equals(i.direction())));
+        NewsItemView unitreeView = NewsRadarRuleEngine.toView(102L, unitree, now, Map.of("562500", "机器人ETF华夏"));
+        assertTrue(NewsRadarRuleEngine.isHighValue(unitreeView));
+        assertFalse(NewsRadarRuleEngine.selectImportantEffective(List.of(unitreeView), 10).isEmpty());
+
+        // 3. 12月22日：美国 Figure 发布 The Loop（400 台人形机器人真实环境集中训练）→ 跨市场映射到 562500 + L2 产业商业化
+        AnalyzedNews figure = NewsRadarRuleEngine.analyzeSingle(
+                "fp-figure",
+                "美国人形机器人公司Figure发布The Loop项目，400台人形机器人集中进行真实环境训练",
+                "Figure启动The Loop项目，通过400台人形机器人集中训练共享学习经验提升自主操作能力。",
+                NewsRadarDTO.SOURCE_WSCN, "https://wallstreetcn.com/livenews/figure",
+                LocalDateTime.of(2026, 12, 22, 22, 0), List.of("美股"), false, List.of());
+        assertEquals(NewsRadarDTO.TIER_L2, figure.tier());
+        assertEquals(NewsRadarDTO.POLARITY_BULLISH, figure.polarity());
+        assertTrue(figure.impacts().stream().anyMatch(i -> "562500".equals(i.code())));
+
+        // 4. 家电扫地机器人促销仍被排除，不误贴 562500
+        AnalyzedNews vacuum = NewsRadarRuleEngine.analyzeSingle(
+                "fp-vacuum",
+                "某品牌扫地机器人双十二家电促销活动开启",
+                "扫地机器人限时补贴优惠。",
+                NewsRadarDTO.SOURCE_SINA, null, now, List.of(), false, List.of());
+        assertTrue(vacuum.impacts().stream().noneMatch(i -> "562500".equals(i.code())));
+    }
+
+    @Test
+    void customWatchedKeywordsExemptIngestPruningAndBoostPriority() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 24, 9, 0);
+        // 模拟一条未上市前沿新题材（无 30 ETF 命中、无 A 股代码、非标红 L3），未设监控词时会被剪枝；设监控词后豁免并提权
+        RawCrawledNews niche = new RawCrawledNews(
+                "脑控外骨骼初创团队公布临床验证新进展",
+                "某脑控外骨骼团队公布阶段性康复验证演示视频。",
+                now.minusMinutes(10),
+                NewsRadarDTO.SOURCE_TECH_RSS,
+                "https://www.qbitai.com/niche",
+                List.of("前沿科技"),
+                false,
+                List.of());
+
+        NewsRadarRuleEngine.BatchAnalyzeResult withoutWatch =
+                NewsRadarRuleEngine.analyzeBatchWithStats(List.of(niche), now, Set.of());
+        assertEquals(0, withoutWatch.accepted().size());
+
+        NewsRadarRuleEngine.BatchAnalyzeResult withWatch =
+                NewsRadarRuleEngine.analyzeBatchWithStats(List.of(niche), now, Set.of("脑控外骨骼"));
+        assertEquals(1, withWatch.accepted().size());
+        AnalyzedNews kept = withWatch.accepted().get(0);
+        assertTrue(NewsRadarRuleEngine.hasWatchKeywordTag(kept.rawTags()));
+        assertTrue(kept.importanceScore() >= 64);
+        NewsItemView view = NewsRadarRuleEngine.toView(201L, kept, now, Map.of());
+        assertTrue(NewsRadarRuleEngine.isHighValue(view));
+    }
 }

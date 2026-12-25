@@ -428,19 +428,24 @@ AI_KEYWORDS = [
     "mistral", "qwen", "llama", "ollama", "vector database",
     "kimi", "moonshot", "月之暗面", "通义", "千问", "智谱", "glm",
     "豆包", "doubao", "minimax", "阶跃星辰", "stepfun", "混元", "hunyuan",
-    "文心", "ernie", "讯飞星火", "百炼", "千帆", "开源模型", "多模态"
+    "文心", "ernie", "讯飞星火", "百炼", "千帆", "开源模型", "多模态",
+    "机器人", "人形机器人", "具身智能", "宇树", "unitree", "figure",
+    "optimus", "robot", "robotics", "humanoid", "物理ai", "physical ai",
+    "自动驾驶", "robotaxi", "国产算力", "昇腾"
 ]
 
 DOMESTIC_AI_KEYWORDS = [
     "kimi", "moonshot", "月之暗面", "deepseek", "qwen", "通义", "千问",
     "智谱", "glm", "豆包", "doubao", "minimax", "阶跃星辰", "stepfun",
-    "混元", "hunyuan", "文心", "ernie", "讯飞星火", "百炼", "千帆"
+    "混元", "hunyuan", "文心", "ernie", "讯飞星火", "百炼", "千帆",
+    "宇树", "unitree", "智元机器人", "优必选", "昇腾", "人形机器人", "具身智能"
 ]
 
 HIGH_VALUE_KEYWORDS = [
     "发布", "推出", "开源", "升级", "模型", "api", "agent", "rag", "多模态",
     "推理", "上下文", "编程", "代码", "框架", "benchmark", "release", "launch",
-    "open source", "reasoning", "coding", "developer", "framework"
+    "open source", "reasoning", "coding", "developer", "framework",
+    "量产", "进厂", "部署", "商业化", "交付", "标准体系", "实训", "工厂"
 ]
 
 SOURCE_WEIGHTS = {

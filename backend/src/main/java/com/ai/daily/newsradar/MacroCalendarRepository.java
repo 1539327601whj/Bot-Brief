@@ -237,7 +237,7 @@ public class MacroCalendarRepository {
 
     /** 列出库内存在已发生重大事件的日期列表（倒序，供前端快捷日期胶囊选择）。 */
     public List<String> listOccurredDates(LocalDateTime now, int limit) {
-        int lim = Math.max(1, Math.min(45, limit));
+        int lim = Math.max(1, Math.min(730, limit));
         return jdbcTemplate.queryForList(
                 "SELECT DISTINCT DATE_FORMAT(event_date, '%Y-%m-%d') AS d "
                         + "FROM macro_calendar_event "

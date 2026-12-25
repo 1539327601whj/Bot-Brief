@@ -1,13 +1,20 @@
 # 项目状态
 
-> 最后更新：2026-12-23
+> 最后更新：2026-12-24
 
 ## 当前阶段
 
-2026-12-23 · 完成交易日「盘中实时 ETF 作战简报（09:00 → 15:00，ADR-041）」全栈落地，并修复 `/market-watch` 大盘点评在盘中误展示昨日 `A股收评` 的置顶缺陷：
-- 新增 `V29__intraday_etf_briefing.sql`（同步 `init.sql`）与启动自愈 `IntradaySchemaRepair`（`@Order(-3)`），零改动既有的 14 张 `md_*` 数仓表；复用 `NewsRadarService` 现有 3 分钟五源爬虫零重复抓站，盘中 5 分钟静默滚刷零 DeepSeek 费用，仅在 `11:35 午间复盘` / `14:25 尾盘决断`（含自动推送）与 `15:05 收盘定稿`（静默归档）及管理员手动点击时触发 DeepSeek 盘中策略。
+2026-12-24 · 完成「产业商业化催化全链路捕捉、独立机器人 ETF 赛道与盘前 7 日多日共振 / ETF 逆势吸筹（ADR-042，零新增推送）」全栈落地：
+- 先通过只读探针 `automation/scripts/verify_news_radar_sources.py`（`trust_env=False`）实测确认免费无签信源；在 `NewsRadarRuleEngine`、`MarketPulseRuleEngine`、`PortfolioBriefingEngine`、`PreMarketEtfEngine` 与 `ChatMarketFactsRetriever` 独立接入 `562500 机器人ETF` 并补齐部委产业政策（L1 / 7天有效）与产业商业化里程碑（L2 产业商业化，直通置顶与 AI 精标）规则；扩充华尔街见闻（美股/港股/前沿科技）、东财 7×24（102 全球）、新浪（公司/数据）并新增第 6 路「科技产业 RSS」（量子位 + IT之家硬科技白名单，独立 `tech-rss` 冷却桶）；打通自定义主题监控词入库豁免与 AI 精标提权；盘前简报升级「近 7 日赛道多日催化共振」与「昨日 ETF 逆势资金吸筹」检测并在 `09:05` 官方份额终值同步后静默补刷（全程不改动/不新增任何推送行为）。
 
 ## 已完成
+
+- 2026-12-24：完成「产业商业化催化全链路捕捉、独立机器人赛道与盘前多日共振/逆势吸筹（ADR-042，零新增推送）」：
+  - **探针先行验证**：新增 `automation/scripts/verify_news_radar_sources.py`（禁用系统代理 `trust_env=False`、只读不重试），实测验证华尔街见闻 `us-stock-channel` / `hk-stock-channel` / `tech-channel`、东财 `102` 全球栏、新浪 `3` 公司/`4` 数据、量子位 RSS 与 IT之家 RSS 均返回 200（同时确认财联社公开 API 需签名故不绕过）。
+  - **独立机器人 ETF 与产业商业化分级/极性升级**：`NewsRadarRuleEngine.TARGET_CATALOG`、`PreMarketEtfEngine.LONG_TERM_ELIGIBLE_CODES`、`MarketPulseRuleEngine.DEFAULT_ETFS`（追加末尾保持既有下标稳定）、`PortfolioBriefingEngine` 与 `ChatMarketFactsRetriever` 独立新增 `562500 机器人ETF`（兼容 `159530`/`159770`/`562360`，并排除扫地/客服机器人消费杂讯）；国家部委标准体系/建设指南/产业规划升格 `L1 产业政策`（168h / 7 天有效）；新增 `INDUSTRY_MILESTONE_WORDS` 识别进厂部署、量产交付、真机集中训练等里程碑升格 `L2 产业商业化`（重要度直达 64–78 分，进入置顶区与 DeepSeek AI 精标）并补齐产业偏暖动词与海外硬科技龙头跨市场映射。
+  - **六源扩充 + 科技产业 RSS + 监控词入库豁免与提权**：`NewsRadarCrawlerClient` 扩充至 6 源并提升晚间防漏抓单页容量，新增纯 JDK 防 XXE 的 `fetchTechIndustryRss`（量子位 + IT之家硬科技白名单并严格拦截消费电子国补价/配件促销），在 `MarketProviders` 为 `em-7x24` / `stcn-7x24` / `tech-rss` 建立独立冷却桶；`NewsKeywordWatchRepository.listAllDistinctKeywords()` 打通 `NewsRadarService.crawlNow()` 与 `NewsRadarRepository.findUnrefinedHighPriority()`，命中监控词即豁免入库剪枝、打标 `监控词:` 并优先进入 AI 精标（不新增推送）；同步补齐 `automation/scripts/daily_report.py` 机器人/具身智能词库。
+  - **盘前 7 日赛道多日共振 + 昨日 ETF 逆势资金吸筹与 09:05 静默补刷**：`PreMarketEtfDTO.OvernightSnapshot` 向后兼容新增 `sectorResonances` 与 `contrarianFlows`（零 DDL 变更）；`PreMarketEtfService` 零外呼补读近 7 日 L1/L2/监控词资讯，`PreMarketEtfEngine` 聚合跨日政策+产业落地+资金净申购共振以及昨跌 ≤-1.0% 却净申购 ≥+0.8 亿的逆势吸筹异动并喂入盘前决策与策略文案；`MarketFlowScheduler` 在 `09:05` 官方 ETF 份额终值同步后静默补刷今日盘前归档（保留既有 AI 策略且绝不推送）；前端 `PreMarketBriefingPanel` 新增双栏共振/逆势吸筹雷达区（0 硬编码色值、0 合规禁止词），`NewsRadarPage` 将 `562500` 加入「热门高频」。
+  - **验证**：扩展 `NewsRadarRuleEngineTest`、`NewsRadarCrawlerClientTest`、`PreMarketEtfEngineTest` 与 `MarketProvidersTest`，全套后端单测、前端 `npm run test` / `npm run build` / `check-chunk-cycles` 与 Python `test_daily_report.py`（45/45）全绿。
 
 - 2026-12-23：完成交易日「盘中实时 ETF 作战简报（09:00 → 15:00）」与昨日收评滞留修复（ADR-041）：
   - **V29 持久化表与启动自愈**：新增 `backend/sql/V29__intraday_etf_briefing.sql`（同步 `init.sql`）及 `IntradaySchemaRepair` / `IntradaySchemaRepairRunner`（`@Order(-3)`），幂等补建 `intraday_etf_briefing`（按 `trade_date` 唯一主键，零 MySQL 8.0 保留字）；本地 Docker MySQL 8.0 实测建表验证通过。

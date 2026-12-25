@@ -94,7 +94,7 @@ public class SectorMoneyFlowRepository {
     }
 
     public List<LocalDate> findRecentArchivedDates(int limit) {
-        int safeLimit = Math.max(1, Math.min(limit, 365));
+        int safeLimit = Math.max(1, Math.min(limit, 1000));
         try {
             return jdbcTemplate.query(
                     "SELECT DISTINCT trade_date FROM market_sector_moneyflow_daily ORDER BY trade_date DESC LIMIT ?",

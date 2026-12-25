@@ -259,6 +259,152 @@
   font-size: 11.5px;
 }
 
+/* 近 7 日赛道多日催化共振 & 昨日 ETF 逆势吸筹异动（100% 复用语义 Token） */
+.pm-radar-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.pm-radar-box {
+  padding: 13px 15px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pm-radar-box.is-resonance {
+  border-color: rgba(var(--accent-rgb), 0.42);
+}
+
+.pm-radar-box.is-flow {
+  border-color: rgba(var(--teal-rgb), 0.38);
+}
+
+.pm-radar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pm-radar-head strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.pm-radar-head span {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.pm-radar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pm-radar-item {
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pm-radar-item-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pm-radar-name {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.pm-radar-name:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+.pm-radar-code {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-radar-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 660;
+}
+
+.pm-radar-tag.is-hot {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.pm-radar-tag.is-contrarian {
+  border: 1px solid rgba(var(--warning-rgb), 0.45);
+  background: rgba(var(--warning-rgb), 0.14);
+  color: var(--amber);
+}
+
+.pm-radar-tag.is-flow {
+  border: 1px solid rgba(var(--teal-rgb), 0.4);
+  background: rgba(var(--teal-rgb), 0.12);
+  color: var(--teal);
+}
+
+.pm-radar-pct {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-radar-pct.is-up {
+  color: var(--up-red);
+}
+
+.pm-radar-pct.is-down {
+  color: var(--down-green);
+}
+
+.pm-radar-desc {
+  color: var(--text-body-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.pm-radar-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+}
+
+.pm-radar-title-line {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pm-section {
   display: flex;
   flex-direction: column;

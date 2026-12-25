@@ -10,6 +10,7 @@ import {
 } from '../../api/portfolio'
 import { safeHttpUrl } from '../../utils/safeUrl'
 import { runBackgroundTask, useBackgroundTask } from '../../utils/backgroundTasks'
+import HistoryDatePicker from '../../components/HistoryDatePicker'
 
 const PORTFOLIO_BRIEFING_TASK = 'portfolio:briefing'
 
@@ -100,13 +101,14 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
     await loadSlot(next, selectedDate || undefined)
   }
 
-  async function handleSelectHistory(value: string) {
-    if (!value) return
-    const [d, s] = value.split('|')
-    const sess = (s as BriefingSessionType) || session
+  async function handleSelectHistoryDate(d: string) {
+    if (!d) return
+    const daySlots = (report?.recentHistory ?? []).filter(h => h.tradeDate === d)
+    const matchedCurrent = daySlots.find(h => h.sessionType === session)
+    const nextSession = matchedCurrent?.sessionType ?? daySlots[0]?.sessionType ?? session
     setSelectedDate(d)
-    setSession(sess)
-    await loadSlot(sess, d)
+    setSession(nextSession)
+    await loadSlot(nextSession, d)
   }
 
   async function handleGenerate() {
@@ -174,20 +176,17 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           {report && report.recentHistory.length > 0 && (
-            <select
-              className="pf-select pf-input-sm"
-              style={{ width: 'auto', minWidth: 195 }}
-              aria-label="切换历史研判归档"
-              value={`${selectedDate}|${session}`}
-              onChange={e => handleSelectHistory(e.target.value)}
-            >
-              {report.recentHistory.map(h => (
-                <option key={h.id} value={`${h.tradeDate}|${h.sessionType}`}>
-                  {h.tradeDate} · {h.sessionLabel.replace(/（.*?）/, '')}
-                  {h.aiGenerated ? ' (AI)' : ''}
-                </option>
-              ))}
-            </select>
+            <HistoryDatePicker
+              label="历史回看"
+              size="sm"
+              value={selectedDate}
+              onChange={d => void handleSelectHistoryDate(d)}
+              availableDates={report.recentHistory.map(h => ({
+                date: h.tradeDate,
+                summary: `${h.sessionLabel.replace(/（.*?）/, '')}${h.aiGenerated ? ' (AI)' : ''}`,
+              }))}
+              ariaLabel="切换历史研判归档"
+            />
           )}
           <button
             type="button"

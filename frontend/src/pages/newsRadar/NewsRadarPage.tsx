@@ -27,6 +27,7 @@ import {
 } from '../../api/newsRadar'
 import { safeHttpUrl } from '../../utils/safeUrl'
 import TaskStatusBanner from '../../components/TaskStatusBanner'
+import HistoryDatePicker from '../../components/HistoryDatePicker'
 import { runBackgroundTask, useBackgroundTask } from '../../utils/backgroundTasks'
 import OccurredCalendarModal from './OccurredCalendarModal'
 import './NewsRadarPage.css'
@@ -67,7 +68,7 @@ const GROUP_TABS: { key: string; label: string }[] = [
 ]
 
 const POPULAR_CODES = new Set([
-  '510300', '159915', '588000', '512480', '515070', '518880',
+  '510300', '159915', '588000', '512480', '562500', '515070', '518880',
   '513180', '513050', '513100', '512890', '512000', '159672',
   '159847', '512200', '159865', '159206',
 ])
@@ -792,24 +793,20 @@ export default function NewsRadarPage() {
               ))}
             </div>
             <div className="nr-date-picker-wrap">
-              <span className="nr-sub-label">或指定某天：</span>
-              <input
-                type="date"
-                className="nr-date-input"
+              <HistoryDatePicker
+                label="或指定某天："
+                size="sm"
+                align="left"
                 value={exactDate}
-                onChange={(e) => setExactDate(e.target.value)}
-                aria-label="指定某一天日期"
+                onChange={setExactDate}
+                availableDates={(catalog?.availableDates ?? []).map(d => ({
+                  date: d,
+                  summary: '有入库资讯记录',
+                }))}
+                emptyLabel="全部日期"
+                liveOptionLabel="清除指定日"
+                ariaLabel="指定某一天资讯日期"
               />
-              {exactDate && (
-                <button
-                  type="button"
-                  className="nr-chip-clear"
-                  onClick={() => setExactDate('')}
-                  title="清除指定日期"
-                >
-                  ×
-                </button>
-              )}
             </div>
             {catalog && catalog.availableDates.length > 0 && (
               <div className="nr-quick-dates">
@@ -895,9 +892,14 @@ export default function NewsRadarPage() {
           </form>
         </div>
 
-        {/* 自定义主题关键词监控雷达（ADR-034） */}
+        {/* 自定义主题关键词监控雷达（ADR-034 / ADR-042：命中即豁免入库过滤并优先进 AI 精标，不主动推送） */}
         <div className="nr-kw-watch-row">
-          <span className="nr-filter-label">自定义主题雷达</span>
+          <span
+            className="nr-filter-label"
+            title="命中监控词的资讯会自动豁免噪音剪枝、提高重要度并优先进入 DeepSeek 精标（仅站内高亮展示，不额外推送）"
+          >
+            自定义主题雷达
+          </span>
           <div className="nr-kw-watch-chips">
             {keywordWatches.map((w) => {
               const active = appliedKeyword === w.keyword

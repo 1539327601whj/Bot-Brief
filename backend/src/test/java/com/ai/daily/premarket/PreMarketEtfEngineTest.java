@@ -203,6 +203,71 @@ class PreMarketEtfEngineTest {
         assertThat(PreMarketSchemaRepair.missingTables(PreMarketSchemaRepair.allTables())).isEmpty();
     }
 
+    @Test
+    void detectsSevenDaySectorResonanceAndContrarianEtfFlowForRobotics() {
+        LocalDate today = LocalDate.of(2026, 12, 24);
+        OvernightWindow win = PreMarketEtfEngine.computeOvernightWindow(today, LocalDateTime.of(2026, 12, 24, 8, 40));
+
+        // 1. 隔夜事件：12月23日晚宇树科技进厂（L2 产业商业化）
+        List<OvernightEventItem> overnightEvents = List.of(
+                new OvernightEventItem("fp-unitree", "宇树科技G1-D双臂人形机器人部署到汽车零部件工厂产线",
+                        NewsRadarDTO.SOURCE_TECH_RSS, List.of(NewsRadarDTO.SOURCE_TECH_RSS), "2026-12-23 21:10",
+                        NewsRadarDTO.TIER_L2, "L2 产业商业化", 68, NewsRadarDTO.POLARITY_BULLISH, "利好",
+                        false, null, "https://example.com/unitree",
+                        List.of(new ImpactTarget("562500", "机器人ETF", "科技成长", "BULLISH", "利好", "人形机器人进入工业产线", 90)))
+        );
+
+        // 2. 近 7 日前置催化：12月18日九部门标准体系指南（L1 产业政策）+ 12月22日 Figure The Loop（L2 产业商业化）
+        List<OvernightEventItem> recent7d = List.of(
+                new OvernightEventItem("fp-miit", "工信部等九部门发布《国家人形机器人产业标准体系建设指南（2026版）》",
+                        NewsRadarDTO.SOURCE_STCN, List.of(NewsRadarDTO.SOURCE_STCN), "2026-12-18 17:00",
+                        NewsRadarDTO.TIER_L1, "L1 产业政策", 88, NewsRadarDTO.POLARITY_BULLISH, "利好",
+                        false, null, "https://example.com/miit",
+                        List.of(new ImpactTarget("562500", "机器人ETF", "科技成长", "BULLISH", "利好", "国家标准体系落地", 90))),
+                new OvernightEventItem("fp-figure", "美国Figure发布The Loop项目，400台人形机器人集中真实环境训练",
+                        NewsRadarDTO.SOURCE_WSCN, List.of(NewsRadarDTO.SOURCE_WSCN), "2026-12-22 22:00",
+                        NewsRadarDTO.TIER_L2, "L2 产业商业化", 68, NewsRadarDTO.POLARITY_BULLISH, "利好",
+                        false, null, "https://example.com/figure",
+                        List.of(new ImpactTarget("562500", "机器人ETF", "科技成长", "BULLISH", "利好", "海外商业化训练提速", 90)))
+        );
+
+        // 3. 562500 昨日大跌 -2.99%，却获 1.4 亿元官方净申购（逆势资金吸筹），PE 分位 69.9%（非低估但具备强波段催化）
+        List<EtfFactsInput> inputs = List.of(
+                new EtfFactsInput("562500", "机器人ETF", "tech", "科技成长", false, true, false,
+                        new BigDecimal("0.876"), new BigDecimal("-2.99"), new BigDecimal("0.04"),
+                        new BigDecimal("41.71"), new BigDecimal("69.9"), new BigDecimal("42.0"),
+                        "SIDEWAYS", new BigDecimal("7.1"), new BigDecimal("1.40"), new BigDecimal("2.60"))
+        );
+
+        ComputedPreMarket res = PreMarketEtfEngine.compute(
+                today, win, overnightEvents, recent7d, List.of(), null, List.of(), inputs);
+
+        // 精准检出近 7 日跨 3 天 3 重共振（国家政策 + 产业商业化 + 昨日净申购）
+        assertThat(res.overnight().sectorResonances()).hasSize(1);
+        var resonance = res.overnight().sectorResonances().get(0);
+        assertThat(resonance.code()).isEqualTo("562500");
+        assertThat(resonance.distinctDays()).isEqualTo(3);
+        assertThat(resonance.eventCount()).isEqualTo(3);
+        assertThat(resonance.hasPolicy()).isTrue();
+        assertThat(resonance.hasIndustry()).isTrue();
+        assertThat(resonance.hasFlowSupport()).isTrue();
+
+        // 精准检出昨日 ETF 逆势吸筹异动
+        assertThat(res.overnight().contrarianFlows()).hasSize(1);
+        var cf = res.overnight().contrarianFlows().get(0);
+        assertThat(cf.code()).isEqualTo("562500");
+        assertThat(cf.flowTag()).isEqualTo("逆势吸筹");
+
+        // 562500 盘前决策不再漏网，明确给出短线波段催化 + 逆势吸筹/多日共振因子，且零禁用词
+        PreMarketEtfDecision robot = find(res, "562500");
+        assertThat(robot.signal()).isEqualTo(MarketPulseDTO.SIGNAL_BULLISH);
+        assertThat(robot.horizon()).isEqualTo(PreMarketEtfDTO.HORIZON_SHORT);
+        assertThat(robot.catalysts()).anyMatch(c -> c.contains("逆势净申购") || c.contains("共振"));
+        String ruleMd = PreMarketEtfEngine.buildRuleSummaryMarkdown(res);
+        assertThat(ruleMd).contains("机器人ETF");
+        assertThat(PreMarketEtfEngine.containsBannedWord(ruleMd)).isFalse();
+    }
+
     private static PreMarketEtfDecision find(ComputedPreMarket res, String code) {
         return res.etfDecisions().stream().filter(d -> code.equals(d.code())).findFirst().orElseThrow();
     }

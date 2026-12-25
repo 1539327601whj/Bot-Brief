@@ -242,14 +242,15 @@ public class NewsRadarRepository {
                 Date.valueOf(fromDate), pat, pat, lim);
     }
 
-    /** 查出尚未做过 DeepSeek 精标的高权重 L1 / 标红重磅新闻。 */
+    /** 查出尚未做过 DeepSeek 精标的高权重 L1 / 标红 / 产业商业化 / 自定义监控词重磅新闻。 */
     public List<StoredNewsRow> findUnrefinedHighPriority(LocalDateTime since, int limit) {
         int lim = Math.max(1, Math.min(20, limit));
         return jdbcTemplate.query(
                 "SELECT " + SELECT_COLS + "FROM market_news_item "
                         + "WHERE ai_refined = 0 AND published_at >= ? "
-                        + "  AND (tier = 'L1' OR source_important = 1 OR importance_score >= 62) "
-                        + "ORDER BY importance_score DESC, published_at DESC LIMIT ?",
+                        + "  AND (tier = 'L1' OR source_important = 1 OR importance_score >= 62 OR raw_tags LIKE '%监控词:%') "
+                        + "ORDER BY CASE WHEN raw_tags LIKE '%监控词:%' THEN 0 ELSE 1 END, "
+                        + "         importance_score DESC, published_at DESC LIMIT ?",
                 (rs, i) -> mapRow(rs),
                 Timestamp.valueOf(since),
                 lim);
@@ -360,7 +361,7 @@ public class NewsRadarRepository {
                 "SELECT DISTINCT DATE_FORMAT(publish_date, '%Y-%m-%d') AS d "
                         + "FROM market_news_item ORDER BY publish_date DESC LIMIT ?",
                 String.class,
-                Math.max(1, Math.min(60, limit)));
+                Math.max(1, Math.min(730, limit)));
     }
 
     public long countTotal() {

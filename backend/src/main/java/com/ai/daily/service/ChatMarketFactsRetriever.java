@@ -68,6 +68,8 @@ public class ChatMarketFactsRetriever {
             Map.entry("科创创业", "159781"),
             Map.entry("半导体etf", "512480"),
             Map.entry("芯片etf", "512480"),
+            Map.entry("机器人etf", "562500"),
+            Map.entry("人形机器人", "562500"),
             Map.entry("人工智能etf", "515070"),
             Map.entry("红利低波", "512890"),
             Map.entry("恒生科技", "513180"),

@@ -36,6 +36,13 @@ public class NewsKeywordWatchRepository {
                 userId);
     }
 
+    /** 读取全站去重后的自定义监控词（供实时爬虫入库豁免与重要度提权，不触发额外推送）。 */
+    public List<String> listAllDistinctKeywords() {
+        return jdbcTemplate.queryForList(
+                "SELECT DISTINCT keyword FROM user_news_keyword_watch ORDER BY keyword ASC LIMIT 100",
+                String.class);
+    }
+
     public void upsert(Long userId, String keyword, String label) {
         jdbcTemplate.update("""
                 INSERT INTO user_news_keyword_watch (user_id, keyword, label)

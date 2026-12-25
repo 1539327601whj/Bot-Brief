@@ -494,7 +494,7 @@ public class PortfolioBriefingService {
     }
 
     private List<BriefingHistorySlot> listHistory(Long userId) {
-        return briefingRepository.listRecentSlots(userId, 21).stream()
+        return briefingRepository.listRecentSlots(userId, 500).stream()
                 .map(r -> new BriefingHistorySlot(
                         r.id(), r.tradeDate().toString(), r.sessionType(),
                         PortfolioBriefingDTO.sessionLabel(r.sessionType()),

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { EChartsOption } from 'echarts'
 import EChart, { type ChartColors } from './EChart'
+import HistoryDatePicker from './HistoryDatePicker'
 import { useTheme } from '../context/ThemeContext'
 import {
   archiveSectorMoneyFlow,
@@ -513,22 +514,19 @@ export default function SectorMoneyFlowPanel({
         </div>
 
         <div className="smf-head-controls">
-          <label className="smf-date-wrap" title="切换查看今日实时或历史收盘归档">
-            <span className="smf-date-label">历史回看</span>
-            <select
-              className="smf-date-select"
-              value={selectedDate}
-              onChange={e => setSelectedDate(e.target.value)}
-              aria-label="选择板块资金流向日期"
-            >
-              <option value="">今日实时</option>
-              {(snapshot?.historyDates ?? []).map(d => (
-                <option key={d} value={d}>
-                  {d} 收盘归档
-                </option>
-              ))}
-            </select>
-          </label>
+          <HistoryDatePicker
+            label="历史回看"
+            value={selectedDate}
+            onChange={setSelectedDate}
+            availableDates={(snapshot?.historyDates ?? []).map(d => ({
+              date: d,
+              summary: '48 行业收盘资金流归档',
+            }))}
+            emptyLabel="今日实时"
+            selectedSuffix="收盘归档"
+            liveOptionLabel="今日实时"
+            ariaLabel="选择板块资金流向历史回看日期"
+          />
 
           {!selectedDate && (
             <button

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import MarketMarkdown from './MarketMarkdown'
 import TaskStatusBanner from './TaskStatusBanner'
+import HistoryDatePicker from './HistoryDatePicker'
 import type { KlineSidebarItem } from './MarketKlineTerminal'
 import {
   fetchIntradayBriefing,
@@ -97,6 +98,15 @@ function isIntradayNowBeijing(): boolean {
   return mins >= 9 * 60 && mins <= 15 * 60 + 10
 }
 
+function todayBeijingDate(): string {
+  const now = new Date()
+  const bj = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60_000)
+  const y = bj.getFullYear()
+  const m = String(bj.getMonth() + 1).padStart(2, '0')
+  const d = String(bj.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
 export default function IntradayBriefingPanel({
   isAdmin,
   isDemo,
@@ -171,7 +181,8 @@ export default function IntradayBriefingPanel({
         route: '/market-watch',
         detail: '正在拉取今日 09:00 至今最新五源快讯与实时量价，并生成 DeepSeek 盘中策略',
         executor: async () => {
-          const res = await generateIntradayBriefing(selectedDate || undefined)
+          // 「刷新/生成今日盘中」始终不传历史 selectedDate，由后端按北京时间当天生成今日简报，避免误刷昨日归档
+          const res = await generateIntradayBriefing(undefined)
           if (res.code === 200 && res.data) return res.data
           throw new Error(res.message || '生成盘中实时简报失败')
         },
@@ -252,6 +263,7 @@ export default function IntradayBriefingPanel({
   const win = briefing?.snapshot?.window
   const verifyList = briefing?.snapshot?.preMarketVerify ?? []
   const visibleNews = showAllNews ? filteredNews : filteredNews.slice(0, 8)
+  const isViewingToday = Boolean(briefing?.available && briefing.tradeDate === todayBeijingDate())
 
   return (
     <section className="idb-card" aria-label="交易日盘中实时作战简报">
@@ -288,22 +300,19 @@ export default function IntradayBriefingPanel({
           </label>
 
           {briefing && briefing.recentHistory.length > 0 && (
-            <select
-              className="idb-history-select"
-              value={selectedDate}
-              onChange={e => {
-                const next = e.target.value
+            <HistoryDatePicker
+              label="历史回看"
+              value={selectedDate || briefing.tradeDate}
+              onChange={next => {
                 setSelectedDate(next)
                 void loadBriefing(next)
               }}
-              aria-label="切换历史盘中归档日期"
-            >
-              {briefing.recentHistory.map(slot => (
-                <option key={slot.tradeDate} value={slot.tradeDate}>
-                  {slot.tradeDate} · 新讯{slot.newsCount}/催化{slot.catalystUpCount}/预警{slot.overheatWarnCount}
-                </option>
-              ))}
-            </select>
+              availableDates={briefing.recentHistory.map(slot => ({
+                date: slot.tradeDate,
+                summary: `新讯 ${slot.newsCount} / 催化 ${slot.catalystUpCount} / 预警 ${slot.overheatWarnCount}`,
+              }))}
+              ariaLabel="切换历史盘中归档日期"
+            />
           )}
 
           {isAdmin && (
@@ -312,9 +321,9 @@ export default function IntradayBriefingPanel({
               className="idb-btn idb-btn-primary"
               disabled={generating}
               onClick={handleGenerate}
-              title="立即补抓最新五源快讯并触发 DeepSeek 盘中深度总结与归档"
+              title="始终按北京时间今日补抓最新五源快讯并触发 DeepSeek 盘中总结，不会覆盖历史归档"
             >
-              {generating ? '盘中抓取研判中...' : '🔄 刷新今日盘中'}
+              {generating ? '盘中抓取研判中...' : isViewingToday ? '🔄 刷新今日盘中' : '⚡ 生成今日盘中'}
             </button>
           )}
 

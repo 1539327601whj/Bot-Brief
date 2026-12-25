@@ -105,4 +105,42 @@ class NewsRadarCrawlerClientTest {
         assertEquals("https://www.stcn.com/article/detail/4378910.html", stcn.get(0).url());
         assertNotNull(stcn.get(0).publishedAt());
     }
+
+    @Test
+    void parsesTechIndustryRssAndFiltersConsumerGadgetNoise() {
+        String rssXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <rss version="2.0"><channel><title>科技快讯</title>
+                  <item>
+                    <title>宇树科技G1-D双臂人形机器人进入汽车零部件工厂产线</title>
+                    <link>https://www.ithome.com/1/046/900.htm</link>
+                    <description><![CDATA[<p>宇树科技公布G1-D人形机器人已部署到汽车零部件工厂承担上下料工作。</p>]]></description>
+                    <pubDate>Wed, 23 Dec 2026 13:15:00 GMT</pubDate>
+                  </item>
+                  <item>
+                    <title>某品牌手机A7 Ultra发布：首销国补价2549元起，赠送手机壳</title>
+                    <link>https://www.ithome.com/1/046/901.htm</link>
+                    <description><![CDATA[<p>搭载新芯片，首销国补价2549元。</p>]]></description>
+                    <pubDate>Thu, 24 Dec 2026 06:59:00 GMT</pubDate>
+                  </item>
+                  <item>
+                    <title>面向物理AI规模化落地打造基础设施 百度百舸让具身模型更快跑起来</title>
+                    <link>https://www.qbitai.com/2026/12/519073.html</link>
+                    <description><![CDATA[具身智能基础设施加速落地。]]></description>
+                    <pubDate>Wed, 23 Dec 2026 14:10:35 +0000</pubDate>
+                  </item>
+                </channel></rss>
+                """;
+        // IT之家开启硬科技白名单：放行宇树机器人，精准屏蔽国补价手机促销，也过滤不含硬科技白名单的泛资讯
+        List<RawCrawledNews> ithomeFiltered = NewsRadarCrawlerClient.parseTechRssXml(rssXml, "IT之家", true, 20);
+        assertEquals(1, ithomeFiltered.size());
+        assertEquals(NewsRadarDTO.SOURCE_TECH_RSS, ithomeFiltered.get(0).source());
+        assertTrue(ithomeFiltered.get(0).rawTitle().contains("宇树科技"));
+        assertNotNull(ithomeFiltered.get(0).publishedAt());
+
+        // 量子位垂直科技媒体（不强制白名单，仍剔除消费数码促销词）
+        List<RawCrawledNews> qbit = NewsRadarCrawlerClient.parseTechRssXml(rssXml, "量子位", false, 20);
+        assertEquals(2, qbit.size());
+        assertTrue(qbit.stream().noneMatch(i -> i.rawTitle().contains("国补价")));
+    }
 }

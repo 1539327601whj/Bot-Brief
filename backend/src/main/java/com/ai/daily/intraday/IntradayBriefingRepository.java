@@ -104,11 +104,11 @@ public class IntradayBriefingRepository {
     }
 
     public List<IntradayRow> findRecent(int limit) {
-        int safe = Math.max(1, Math.min(limit, 30));
+        int safe = Math.max(1, Math.min(limit, 500));
         return jdbcTemplate.query(
                 "SELECT trade_date, window_start, window_end, session_phase, market_summary, "
-                        + "intraday_snapshot_json, headline_events_json, etf_signals_json, "
-                        + "summary_markdown, ai_generated, ai_checkpoint, news_count, "
+                        + "NULL AS intraday_snapshot_json, NULL AS headline_events_json, etf_signals_json, "
+                        + "NULL AS summary_markdown, ai_generated, ai_checkpoint, news_count, "
                         + "pushed, last_pushed_at, generated_at "
                         + "FROM intraday_etf_briefing ORDER BY trade_date DESC LIMIT ?",
                 (rs, i) -> mapRow(rs), safe);

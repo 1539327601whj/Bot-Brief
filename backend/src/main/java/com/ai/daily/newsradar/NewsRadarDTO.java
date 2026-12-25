@@ -22,6 +22,7 @@ public final class NewsRadarDTO {
     public static final String SOURCE_SINA = "新浪财经 7x24";
     public static final String SOURCE_THS = "同花顺快讯";
     public static final String SOURCE_WSCN = "华尔街见闻 7x24";
+    public static final String SOURCE_TECH_RSS = "科技产业 RSS";
     public static final String SOURCE_EASTMONEY = "东财资讯";
 
     public static final String DISCLAIMER =

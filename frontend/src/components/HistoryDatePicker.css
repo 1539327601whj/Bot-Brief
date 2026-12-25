@@ -1,0 +1,460 @@
+/* ================= 全站通用历史回看日历选择器（深/浅双主题适配） ================= */
+.hdp-root {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  vertical-align: middle;
+}
+
+.hdp-prefix-label {
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.hdp-control-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-panel-solid);
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.hdp-root.is-open .hdp-control-group,
+.hdp-control-group:hover {
+  border-color: var(--accent);
+}
+
+.hdp-root.is-open .hdp-control-group {
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.hdp-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.hdp-step-btn:first-child {
+  border-right: 1px solid var(--border);
+}
+
+.hdp-step-btn:last-child {
+  border-left: 1px solid var(--border);
+}
+
+.hdp-step-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.hdp-step-btn:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
+}
+
+.hdp-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease;
+}
+
+.hdp-trigger:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.hdp-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.hdp-root.is-sm .hdp-step-btn,
+.hdp-root.is-sm .hdp-trigger {
+  height: 27px;
+  font-size: 12px;
+}
+
+.hdp-root.is-sm .hdp-trigger {
+  padding: 0 8px;
+}
+
+.hdp-cal-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+.hdp-trigger-text {
+  color: var(--text);
+}
+
+.hdp-count-pill {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(var(--teal-rgb), 0.14);
+  color: var(--teal);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.hdp-caret {
+  color: var(--text-muted);
+  font-size: 10px;
+  margin-left: 1px;
+  transition: transform 0.16s ease;
+}
+
+.hdp-root.is-open .hdp-caret {
+  transform: rotate(180deg);
+}
+
+/* ================= 浮层日历面板 ================= */
+.hdp-popover {
+  position: fixed;
+  z-index: 3200;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-panel-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-card);
+  padding: 10px 12px 11px;
+  user-select: none;
+  animation: hdpFadeIn 0.12s ease-out;
+}
+
+@keyframes hdpFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.hdp-coverage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.hdp-coverage strong {
+  color: var(--teal);
+  font-weight: 700;
+}
+
+.hdp-cov-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--teal);
+  flex-shrink: 0;
+}
+
+.hdp-cov-span {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-subtle);
+}
+
+.hdp-cov-empty {
+  color: var(--text-subtle);
+}
+
+/* 年/月导航栏 */
+.hdp-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.hdp-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-1);
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.hdp-nav-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.hdp-ym-selects {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hdp-ym-select {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-1);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+  max-width: 108px;
+}
+
+.hdp-ym-select:focus {
+  border-color: var(--accent);
+}
+
+/* 星期头 */
+.hdp-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  margin-bottom: 4px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-subtle);
+}
+
+/* 日期 7 列网格 */
+.hdp-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.hdp-day {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 34px;
+  padding: 2px 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
+}
+
+.hdp-day.is-outside {
+  opacity: 0.48;
+}
+
+.hdp-day.no-data {
+  color: var(--text-subtle);
+  opacity: 0.36;
+}
+
+.hdp-day.no-data:disabled {
+  cursor: not-allowed;
+}
+
+.hdp-day.has-data {
+  background: rgba(var(--teal-rgb), 0.1);
+  border-color: rgba(var(--teal-rgb), 0.28);
+  color: var(--text);
+  font-weight: 680;
+}
+
+.hdp-day.has-data.is-outside {
+  opacity: 0.72;
+}
+
+.hdp-day.has-data:hover:not(.is-selected) {
+  background: rgba(var(--teal-rgb), 0.22);
+  border-color: var(--teal);
+  transform: translateY(-1px);
+}
+
+.hdp-day.is-today:not(.is-selected) {
+  box-shadow: inset 0 0 0 1.4px var(--accent);
+}
+
+.hdp-day.is-selected {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: var(--on-vivid);
+  opacity: 1;
+  font-weight: 740;
+}
+
+.hdp-day-num {
+  line-height: 1.1;
+}
+
+.hdp-day-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.hdp-day-dot.is-on {
+  background: var(--teal);
+}
+
+.hdp-day.is-selected .hdp-day-dot.is-on {
+  background: var(--on-vivid);
+}
+
+/* 摘要 / 图例栏 */
+.hdp-info-bar {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.hdp-preview {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+
+.hdp-preview strong {
+  color: var(--text);
+  font-weight: 680;
+}
+
+.hdp-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+
+.hdp-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+}
+
+.hdp-legend-item.is-muted {
+  color: var(--text-subtle);
+}
+
+.hdp-dot-sample {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  display: inline-block;
+}
+
+.hdp-dot-sample.is-on {
+  background: var(--teal);
+}
+
+/* 底部快捷跳转按钮栏 */
+.hdp-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.hdp-foot-btn {
+  flex: 1 1 0;
+  height: 27px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-1);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.hdp-foot-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.hdp-foot-btn.is-current {
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.hdp-foot-btn.is-live {
+  border-color: rgba(var(--teal-rgb), 0.4);
+  color: var(--teal);
+}
+
+.hdp-foot-btn.is-live:hover:not(:disabled) {
+  background: rgba(var(--teal-rgb), 0.14);
+  border-color: var(--teal);
+  color: var(--teal);
+}
+
+.hdp-foot-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}

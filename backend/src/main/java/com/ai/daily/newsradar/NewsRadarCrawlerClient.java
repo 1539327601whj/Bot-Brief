@@ -49,6 +49,7 @@ public class NewsRadarCrawlerClient {
     public static final String PROVIDER_WSCN_7X24 = "wscn-7x24";
     public static final String PROVIDER_EM_7X24 = "em-7x24";
     public static final String PROVIDER_STCN_7X24 = "stcn-7x24";
+    public static final String PROVIDER_TECH_RSS = "tech-rss";
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter STANDARD_DT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
@@ -58,23 +59,47 @@ public class NewsRadarCrawlerClient {
 
     private static final String SINA_HOST = "https://zhibo.sina.com.cn/api/zhibo/feed";
     private static final String SINA_REFERER = "https://finance.sina.com.cn/7x24/";
-    // 移除杂讯最重的综合频道 tag_id=0，仅保留 A股(10)、宏观(9)、行业(2)、国际(102)
-    private static final List<Integer> SINA_TAGS = List.of(10, 9, 2, 102);
+    // 移除杂讯最重的综合频道 tag_id=0，保留 A股(10)、宏观(9)、行业(2)、公司(3)、数据(4)、国际(102)
+    private static final List<Integer> SINA_TAGS = List.of(10, 9, 2, 3, 4, 102);
 
     private static final String THS_HOST = "https://news.10jqka.com.cn/tapp/news/push/stock/";
     private static final String THS_REFERER = "https://news.10jqka.com.cn/realtimenews.html";
 
     private static final String WSCN_HOST = "https://api-one-wscn.awtmt.com/apiv1/content/lives";
     private static final String WSCN_REFERER = "https://wallstreetcn.com/live/global";
-    private static final List<String> WSCN_CHANNELS = List.of("a-stock-channel", "global-channel");
+    // 补齐美股(us-stock)、港股(hk-stock)与前沿科技(tech)频道，及时捕获海外科技龙头与未上市产业落地
+    private static final List<String> WSCN_CHANNELS = List.of(
+            "a-stock-channel", "global-channel", "us-stock-channel", "hk-stock-channel", "tech-channel");
 
     private static final String EM_7X24_HOST = "https://np-weblist.eastmoney.com/comm/web/getFastNewsList";
     private static final String EM_7X24_REFERER = "https://kuaixun.eastmoney.com/";
-    // 101=焦点要闻，103=A股/上市公司股市要闻（避开 102 全量社会杂讯流）
-    private static final List<Integer> EM_7X24_COLUMNS = List.of(101, 103);
+    // 101=焦点要闻，103=A股/上市公司要闻，102=全球宏观/海外市场要闻（实测含海外科技/美股重要动向，社会噪音由后续门禁严控）
+    private static final List<Integer> EM_7X24_COLUMNS = List.of(101, 103, 102);
 
     private static final String STCN_HOST = "https://www.stcn.com/article/list/kx.html?type=kx";
     private static final String STCN_REFERER = "https://www.stcn.com/article/list/kx.html";
+
+    private static final String QBITAI_RSS = "https://www.qbitai.com/feed";
+    private static final String ITHOME_RSS = "https://www.ithome.com/rss/";
+
+    /** 科技产业泛流（如 IT之家）硬科技/产业投资白名单，屏蔽手机评测与消费电子促销杂讯。 */
+    private static final List<String> TECH_INDUSTRY_WHITELIST = List.of(
+            "机器人", "人形机器人", "具身智能", "宇树", "Unitree", "Figure", "Optimus", "智元", "优必选",
+            "灵巧手", "减速器", "丝杠", "波士顿动力",
+            "半导体", "芯片", "光刻机", "晶圆", "存储芯片", "HBM", "GPU", "算力", "国产算力", "昇腾",
+            "中芯国际", "寒武纪", "英伟达", "NVIDIA", "台积电", "ASML", "摩尔线程",
+            "大模型", "人工智能", "OpenAI", "Anthropic", "DeepSeek", "智能体", "Agent", "多模态", "智算",
+            "固态电池", "动力电池", "自动驾驶", "智能驾驶", "Robotaxi", "特斯拉", "比亚迪", "宁德时代", "小鹏",
+            "商业航天", "低轨卫星", "星链", "火箭", "低空经济", "eVTOL", "无人机",
+            "创新药", "脑机接口", "量子计算", "核聚变", "光伏", "储能", "工信部", "发改委", "科技部"
+    );
+
+    /** 消费电子零售/数码促销排除词（即使顺带出现芯片或 AI 也屏蔽）。 */
+    private static final List<String> CONSUMER_GADGET_NOISE = List.of(
+            "国补价", "首销价", "到手价", "优惠券", "限时特惠", "直降", "手机壳", "保护壳",
+            "充电宝", "数据线", "真无线耳机", "蓝牙耳机", "智能手表表带", "机械键盘", "游戏鼠标",
+            "壁纸", "外观渲染图", "开箱评测", "拆机评测", "跑分曝光", "内存涨价促销", "机箱风扇"
+    );
 
     private static final ObjectMapper MAPPER =
             new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
@@ -117,12 +142,13 @@ public class NewsRadarCrawlerClient {
      * @param deepPages true=启动/手动抓取多翻 1~2 页铺满当日与昨日底库；false=定时轻量抓取最新 1 页。
      */
     public List<SourceFetchBatch> fetchAllSources(boolean deepPages) {
-        List<SourceFetchBatch> batches = new ArrayList<>(5);
-        batches.add(fetchStcn(deepPages ? 50 : 30));
-        batches.add(fetchEastMoney7x24(deepPages ? 30 : 20));
-        batches.add(fetchThs(deepPages ? 3 : 1));
+        List<SourceFetchBatch> batches = new ArrayList<>(6);
+        batches.add(fetchStcn(deepPages ? 55 : 35));
+        batches.add(fetchEastMoney7x24(deepPages ? 35 : 25));
+        batches.add(fetchThs(deepPages ? 3 : 2));
         batches.add(fetchWscn(deepPages ? 45 : 25));
         batches.add(fetchSina(deepPages ? 2 : 1));
+        batches.add(fetchTechIndustryRss(deepPages ? 40 : 25));
         return batches;
     }
 
@@ -399,6 +425,9 @@ public class NewsRadarCrawlerClient {
                 List<String> tags = new ArrayList<>();
                 if ("a-stock-channel".equals(channel)) tags.add("A股");
                 else if ("global-channel".equals(channel)) tags.add("全球宏观");
+                else if ("us-stock-channel".equals(channel)) tags.add("美股");
+                else if ("hk-stock-channel".equals(channel)) tags.add("港股");
+                else if ("tech-channel".equals(channel)) tags.add("前沿科技");
                 JsonNode tagArr = item.path("tags");
                 if (tagArr.isArray()) {
                     for (JsonNode t : tagArr) {
@@ -493,6 +522,8 @@ public class NewsRadarCrawlerClient {
                     tags.add("焦点");
                 } else if (fastColumn == 103) {
                     tags.add("A股");
+                } else if (fastColumn == 102) {
+                    tags.add("全球");
                 }
 
                 List<String> stockHints = new ArrayList<>();
@@ -601,6 +632,147 @@ public class NewsRadarCrawlerClient {
         } catch (Exception e) {
             log.warn("解析人民财讯 7x24 JSON 失败：{}", e.getMessage());
             return List.of();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 6. 科技产业一手 RSS（量子位 + IT之家硬科技白名单，补齐未上市科技龙头商业化盲区）
+    // ------------------------------------------------------------------
+
+    public SourceFetchBatch fetchTechIndustryRss(int limit) {
+        if (screenerCache.inCooldown(PROVIDER_TECH_RSS)) {
+            return new SourceFetchBatch(NewsRadarDTO.SOURCE_TECH_RSS, false, "源冷却保护中", List.of());
+        }
+        Map<String, RawCrawledNews> dedup = new LinkedHashMap<>();
+        int cap = Math.max(10, Math.min(60, limit));
+        int ok = 0;
+        String lastErr = null;
+
+        // 1) 量子位（垂直 AI/具身智能/机器人/芯片一线科技媒体）
+        try {
+            String xml = fetchUtf8(URI.create(QBITAI_RSS), "https://www.qbitai.com/");
+            List<RawCrawledNews> parsed = parseTechRssXml(xml, "量子位", false, 15);
+            ok++;
+            for (RawCrawledNews item : parsed) {
+                String key = item.url() != null ? item.url() : item.rawTitle();
+                dedup.putIfAbsent(key, item);
+            }
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            screenerCache.enterCooldown(PROVIDER_TECH_RSS);
+            return new SourceFetchBatch(NewsRadarDTO.SOURCE_TECH_RSS, false, "触发限流冷却保护", List.copyOf(dedup.values()));
+        } catch (RuntimeException e) {
+            lastErr = MarketDataClient.shortReason(e);
+            log.debug("量子位 RSS 抓取跳过：{}", lastErr);
+        }
+
+        // 2) IT之家（极速实时科技流，必须经过硬科技/产业投资白名单过滤屏蔽消费电子促销杂讯）
+        try {
+            String xml = fetchUtf8(URI.create(ITHOME_RSS), "https://www.ithome.com/");
+            List<RawCrawledNews> parsed = parseTechRssXml(xml, "IT之家", true, cap);
+            ok++;
+            for (RawCrawledNews item : parsed) {
+                if (dedup.size() >= cap) break;
+                String key = item.url() != null ? item.url() : item.rawTitle();
+                dedup.putIfAbsent(key, item);
+            }
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            screenerCache.enterCooldown(PROVIDER_TECH_RSS);
+            return new SourceFetchBatch(NewsRadarDTO.SOURCE_TECH_RSS, false, "触发限流冷却保护", List.copyOf(dedup.values()));
+        } catch (RuntimeException e) {
+            lastErr = MarketDataClient.shortReason(e);
+            log.debug("IT之家 RSS 抓取跳过：{}", lastErr);
+        }
+
+        boolean healthy = ok > 0;
+        String note = healthy ? ("正常（本次抓回 " + dedup.size() + " 条）") : ("暂不可达：" + (lastErr == null ? "网络异常" : lastErr));
+        return new SourceFetchBatch(NewsRadarDTO.SOURCE_TECH_RSS, healthy, note, List.copyOf(dedup.values()));
+    }
+
+    static List<RawCrawledNews> parseTechRssXml(
+            String xmlText, String mediaLabel, boolean requireHardTechWhitelist, int limit) {
+        if (xmlText == null || xmlText.isBlank()) return List.of();
+        try {
+            String cleanXml = xmlText.replaceFirst("^\\uFEFF", "").trim();
+            javax.xml.parsers.DocumentBuilderFactory dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+            dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            dbf.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            dbf.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            dbf.setXIncludeAware(false);
+            dbf.setExpandEntityReferences(false);
+            org.w3c.dom.Document doc = dbf.newDocumentBuilder()
+                    .parse(new java.io.ByteArrayInputStream(cleanXml.getBytes(StandardCharsets.UTF_8)));
+            org.w3c.dom.NodeList items = doc.getElementsByTagName("item");
+            List<RawCrawledNews> out = new ArrayList<>();
+            int cap = Math.max(1, limit);
+            for (int i = 0; i < items.getLength() && out.size() < cap; i++) {
+                org.w3c.dom.Node node = items.item(i);
+                if (!(node instanceof org.w3c.dom.Element el)) continue;
+                String title = childText(el, "title");
+                String desc = childText(el, "description");
+                String link = childText(el, "link");
+                String pubStr = childText(el, "pubDate");
+                if (title.isEmpty()) continue;
+
+                String plainDesc = desc.replaceAll("<[^>]*>", " ").replaceAll("\\s+", " ").trim();
+                if (plainDesc.length() > 360) plainDesc = plainDesc.substring(0, 359) + "…";
+                String combined = title + "\n" + plainDesc;
+
+                if (containsAnyText(combined, CONSUMER_GADGET_NOISE)) continue;
+                if (requireHardTechWhitelist && !matchesHardTechWhitelist(title, plainDesc)) continue;
+
+                LocalDateTime pub = parseRfcDateTime(pubStr);
+                List<String> tags = List.of("前沿科技", mediaLabel);
+                out.add(new RawCrawledNews(
+                        title,
+                        plainDesc.isEmpty() ? title : plainDesc,
+                        pub,
+                        NewsRadarDTO.SOURCE_TECH_RSS,
+                        link.isEmpty() ? null : link,
+                        tags,
+                        false,
+                        List.of()));
+            }
+            return out;
+        } catch (Exception e) {
+            log.warn("解析科技产业 RSS（{}）失败：{}", mediaLabel, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static boolean matchesHardTechWhitelist(String title, String body) {
+        if (title == null) return false;
+        // 标题直接命中硬科技关键词，避免正文顺带提一嘴“AI手机”误放行
+        for (String kw : TECH_INDUSTRY_WHITELIST) {
+            if (NewsRadarRuleEngine.countKeywordMatches(title, kw) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsAnyText(String text, List<String> words) {
+        if (text == null || text.isEmpty()) return false;
+        for (String w : words) {
+            if (text.contains(w)) return true;
+        }
+        return false;
+    }
+
+    private static String childText(org.w3c.dom.Element parent, String tagName) {
+        org.w3c.dom.NodeList nl = parent.getElementsByTagName(tagName);
+        if (nl == null || nl.getLength() == 0) return "";
+        String v = nl.item(0).getTextContent();
+        return v == null ? "" : v.trim();
+    }
+
+    private static LocalDateTime parseRfcDateTime(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return java.time.ZonedDateTime.parse(raw.trim(), DateTimeFormatter.RFC_1123_DATE_TIME)
+                    .withZoneSameInstant(SHANGHAI)
+                    .toLocalDateTime();
+        } catch (RuntimeException ignored) {
+            return parseStandardTime(raw);
         }
     }
 

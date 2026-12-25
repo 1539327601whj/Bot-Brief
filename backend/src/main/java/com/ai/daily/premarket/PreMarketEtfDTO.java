@@ -71,13 +71,59 @@ public final class PreMarketEtfDTO {
     ) {
     }
 
-    /** 隔夜环境快照（持久化存入 overnight_snapshot_json）。 */
+    /** 近 7 日赛道多日催化共振提示（解决单日隔夜窗割裂导致漏看政策+海外+产业连续升温，ADR-042）。 */
+    public record SectorResonanceAlert(
+            String code,
+            String name,
+            String groupLabel,
+            int distinctDays,
+            int eventCount,
+            boolean hasPolicy,
+            boolean hasIndustry,
+            boolean hasFlowSupport,
+            BigDecimal prevPctChange,
+            BigDecimal netFlow1dYi,
+            String summary,
+            List<String> recentTitles
+    ) {
+    }
+
+    /** 昨日 ETF 官方份额「逆势吸筹 / 持续净申购」异动（零外呼来自 /market-flow，ADR-042）。 */
+    public record ContrarianFlowAlert(
+            String code,
+            String name,
+            String groupLabel,
+            BigDecimal prevPctChange,
+            BigDecimal netFlow1dYi,
+            BigDecimal netFlow5dYi,
+            String flowTag,
+            String note
+    ) {
+    }
+
+    /** 隔夜环境快照（持久化存入 overnight_snapshot_json，向后兼容旧归档缺少共振/逆势吸筹字段）。 */
     public record OvernightSnapshot(
             OvernightWindow window,
             List<GlobalBenchmarkCard> globalBenchmarks,
             YesterdayFlowContext yesterdayFlow,
-            List<CalendarAlertItem> todayCalendars
+            List<CalendarAlertItem> todayCalendars,
+            List<SectorResonanceAlert> sectorResonances,
+            List<ContrarianFlowAlert> contrarianFlows
     ) {
+        public OvernightSnapshot {
+            globalBenchmarks = globalBenchmarks == null ? List.of() : globalBenchmarks;
+            todayCalendars = todayCalendars == null ? List.of() : todayCalendars;
+            sectorResonances = sectorResonances == null ? List.of() : sectorResonances;
+            contrarianFlows = contrarianFlows == null ? List.of() : contrarianFlows;
+        }
+
+        public OvernightSnapshot(
+                OvernightWindow window,
+                List<GlobalBenchmarkCard> globalBenchmarks,
+                YesterdayFlowContext yesterdayFlow,
+                List<CalendarAlertItem> todayCalendars) {
+            this(window, globalBenchmarks, yesterdayFlow, todayCalendars, List.of(), List.of());
+        }
     }
 
     /** 上一交易日收盘至今的重要消息面（保留逐 ETF 利好/利空映射与 AI 精标）。 */

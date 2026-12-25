@@ -774,7 +774,7 @@ public class IntradayBriefingService {
 
     private List<IntradayHistorySlot> listHistorySlots() {
         try {
-            List<IntradayRow> rows = repository.findRecent(15);
+            List<IntradayRow> rows = repository.findRecent(365);
             List<IntradayHistorySlot> out = new ArrayList<>(rows.size());
             for (IntradayRow r : rows) {
                 List<IntradayEtfItem> items = readJson(r.etfSignalsJson(), new TypeReference<>() {}, List.of());

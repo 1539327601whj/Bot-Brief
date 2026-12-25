@@ -88,7 +88,7 @@ public class PreMarketEtfRepository {
     }
 
     public List<BriefingRow> listRecent(int limit) {
-        int safe = Math.max(1, Math.min(limit, 30));
+        int safe = Math.max(1, Math.min(limit, 500));
         return jdbcTemplate.query(
                 "SELECT trade_date, window_start, window_end, market_summary, NULL AS overnight_snapshot_json, "
                         + "NULL AS headline_events_json, etf_decisions_json, NULL AS summary_markdown, "

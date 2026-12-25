@@ -6,6 +6,7 @@ import com.ai.daily.newsradar.NewsRadarRuleEngine;
 import com.ai.daily.newsradar.NewsRadarRuleEngine.TargetSpec;
 import com.ai.daily.premarket.PreMarketEtfDTO.AuctionCheckView;
 import com.ai.daily.premarket.PreMarketEtfDTO.CalendarAlertItem;
+import com.ai.daily.premarket.PreMarketEtfDTO.ContrarianFlowAlert;
 import com.ai.daily.premarket.PreMarketEtfDTO.OvernightEventItem;
 import com.ai.daily.premarket.PreMarketEtfDTO.OvernightSnapshot;
 import com.ai.daily.premarket.PreMarketEtfDTO.OvernightWindow;
@@ -13,6 +14,7 @@ import com.ai.daily.premarket.PreMarketEtfDTO.PickTrackItem;
 import com.ai.daily.premarket.PreMarketEtfDTO.PreMarketBriefingView;
 import com.ai.daily.premarket.PreMarketEtfDTO.PreMarketEtfDecision;
 import com.ai.daily.premarket.PreMarketEtfDTO.PreMarketTrackStats;
+import com.ai.daily.premarket.PreMarketEtfDTO.SectorResonanceAlert;
 import com.ai.daily.premarket.PreMarketEtfDTO.TrackBucketSummary;
 import com.ai.daily.premarket.PreMarketEtfDTO.YesterdayFlowContext;
 import com.ai.daily.screener.ChinaTradingCalendar;
@@ -68,7 +70,7 @@ public final class PreMarketEtfEngine {
      */
     public static final Set<String> LONG_TERM_ELIGIBLE_CODES = Set.of(
             "510300", "510050", "510500", "512100", "159915", "588000",
-            "512480", "515070", "159994", "515030", "512660", "159206",
+            "512480", "562500", "515070", "159994", "515030", "512660", "159206",
             "159672", "159847", "159253", "512890",
             "518880", "513180", "513050", "513100", "513500"
     );
@@ -154,12 +156,27 @@ public final class PreMarketEtfEngine {
     }
 
     /**
-     * 核心纯函数：综合隔夜消息面、隔夜外盘、昨日资金流、今日宏观日历与各 ETF 估值/趋势/溢价，产出盘前全市场 ETF 决策。
+     * 核心纯函数（兼容既有 7 参数签名，不传 7 日历史催化时自动回落至隔夜单窗评估）。
      */
     public static ComputedPreMarket compute(
             LocalDate tradeDate,
             OvernightWindow window,
             List<OvernightEventItem> rawEvents,
+            List<GlobalBenchmarkCard> globals,
+            YesterdayFlowContext yesterdayFlow,
+            List<CalendarAlertItem> todayCalendars,
+            List<EtfFactsInput> etfInputs) {
+        return compute(tradeDate, window, rawEvents, List.of(), globals, yesterdayFlow, todayCalendars, etfInputs);
+    }
+
+    /**
+     * 核心纯函数：综合隔夜消息面、近 7 日赛道多日催化共振、昨日 ETF 逆势资金吸筹、隔夜外盘、昨日资金流、今日宏观日历与各 ETF 估值/趋势/溢价，产出盘前全市场 ETF 决策（ADR-038 / ADR-042）。
+     */
+    public static ComputedPreMarket compute(
+            LocalDate tradeDate,
+            OvernightWindow window,
+            List<OvernightEventItem> rawEvents,
+            List<OvernightEventItem> recent7dEvents,
             List<GlobalBenchmarkCard> globals,
             YesterdayFlowContext yesterdayFlow,
             List<CalendarAlertItem> todayCalendars,
@@ -174,6 +191,18 @@ public final class PreMarketEtfEngine {
         List<OvernightEventItem> headlineEvents = cleanedEvents.size() <= 15
                 ? List.copyOf(cleanedEvents)
                 : List.copyOf(cleanedEvents.subList(0, 15));
+
+        // 1.5 检测「近 7 日赛道多日催化共振」与「昨日 ETF 逆势资金吸筹异动」
+        List<SectorResonanceAlert> sectorResonances = detectSectorResonances(cleanedEvents, recent7dEvents, safeInputs);
+        Map<String, SectorResonanceAlert> resonanceByCode = new LinkedHashMap<>();
+        for (SectorResonanceAlert r : sectorResonances) {
+            resonanceByCode.put(r.code(), r);
+        }
+        List<ContrarianFlowAlert> contrarianFlows = detectContrarianFlows(safeInputs);
+        Map<String, ContrarianFlowAlert> contrarianByCode = new LinkedHashMap<>();
+        for (ContrarianFlowAlert cf : contrarianFlows) {
+            contrarianByCode.put(cf.code(), cf);
+        }
 
         // 2. 按 ETF 聚合事件催化得分、隔夜外盘联动与今日日历预警
         Map<String, List<EventHit>> hitsByCode = new LinkedHashMap<>();
@@ -195,13 +224,16 @@ public final class PreMarketEtfEngine {
             }
         }
 
-        // 3. 逐只评估全市场 ETF（不因昨日涨跌误杀隔夜新利好！）
+        // 3. 逐只评估全市场 ETF（不因昨日涨跌误杀隔夜新利好，且叠加 7 日多日共振与逆势资金吸筹）
         List<PreMarketEtfDecision> decisions = new ArrayList<>(safeInputs.size());
         for (EtfFactsInput input : safeInputs) {
             List<EventHit> hits = hitsByCode.getOrDefault(input.code(), List.of());
             List<GlobalMove> gMoves = globalMovesByCode.getOrDefault(input.code(), List.of());
             List<CalendarAlertItem> cals = calByCode.getOrDefault(input.code(), List.of());
-            decisions.add(evaluateOneEtf(input, hits, gMoves, cals));
+            decisions.add(evaluateOneEtf(
+                    input, hits, gMoves, cals,
+                    resonanceByCode.get(input.code()),
+                    contrarianByCode.get(input.code())));
         }
 
         // 4. 排序：长短共振 > 短线催化 > 长线低估 > 避坑警示 > 中性观察，组内按持仓优先 + 综合分降序
@@ -224,8 +256,12 @@ public final class PreMarketEtfEngine {
         }
 
         String marketSummary = buildMarketSummary(
-                window, headlineEvents, safeGlobals, yesterdayFlow, resonance, shortCnt, longCnt, avoid);
-        OvernightSnapshot snapshot = new OvernightSnapshot(window, safeGlobals, yesterdayFlow, safeCalendars);
+                window, headlineEvents, safeGlobals, yesterdayFlow,
+                sectorResonances.size(), contrarianFlows.size(),
+                resonance, shortCnt, longCnt, avoid);
+        OvernightSnapshot snapshot = new OvernightSnapshot(
+                window, safeGlobals, yesterdayFlow, safeCalendars,
+                sectorResonances, contrarianFlows);
 
         return new ComputedPreMarket(
                 tradeDate, snapshot, marketSummary,
@@ -240,7 +276,9 @@ public final class PreMarketEtfEngine {
             EtfFactsInput in,
             List<EventHit> hits,
             List<GlobalMove> globalMoves,
-            List<CalendarAlertItem> cals) {
+            List<CalendarAlertItem> cals,
+            SectorResonanceAlert multiDayResonance,
+            ContrarianFlowAlert contrarianFlow) {
 
         double newsScore = 0.0;
         int bullHits = 0;
@@ -275,6 +313,23 @@ public final class PreMarketEtfEngine {
             }
         }
 
+        // 近 7 日多日催化共振加权（无隔夜重大利空反杀时，把政策 + 海外 + 国内落地串联成明确催化信号）
+        double multiDayBonus = 0.0;
+        if (multiDayResonance != null && bearHits == 0) {
+            multiDayBonus = 8.0
+                    + (multiDayResonance.hasPolicy() ? 3.5 : 0.0)
+                    + (multiDayResonance.hasIndustry() ? 3.0 : 0.0)
+                    + (multiDayResonance.distinctDays() >= 3 ? 2.5 : 0.0);
+            multiDayBonus = Math.min(16.0, multiDayBonus);
+            bullHits++;
+            catalysts.add("7日" + multiDayResonance.distinctDays() + "天" + multiDayResonance.eventCount() + "重共振");
+            for (String t : multiDayResonance.recentTitles()) {
+                if (matchedTitles.size() >= 4) break;
+                boolean dup = matchedTitles.stream().anyMatch(ex -> ex.contains(t));
+                if (!dup) matchedTitles.add("[近7日共振] " + t);
+            }
+        }
+
         // 隔夜外盘显著异动加权（直接作用于对应赛道 ETF）
         double globalScore = 0.0;
         for (GlobalMove gm : globalMoves) {
@@ -291,9 +346,17 @@ public final class PreMarketEtfEngine {
             }
         }
 
-        // 昨日真实官方 ETF 份额净申赎佐证（真金白银确认，不单靠口水消息）
+        // 昨日真实官方 ETF 份额净申赎佐证（大跌却大幅净申购的逆势吸筹信号，叠加催化时直接参与正向触发）
         double flowBonus = 0.0;
-        if (in.netFlow1dYi() != null) {
+        double contrarianCatalystBonus = 0.0;
+        if (contrarianFlow != null && "逆势吸筹".equals(contrarianFlow.flowTag())) {
+            String tag = "昨跌逆势净申购+" + scale1(in.netFlow1dYi()) + "亿";
+            if (!catalysts.contains(tag)) catalysts.add(0, tag);
+            flowBonus += 8.0;
+            if (bearHits == 0 && (bullHits > 0 || multiDayResonance != null)) {
+                contrarianCatalystBonus = 7.5;
+            }
+        } else if (in.netFlow1dYi() != null) {
             double f1 = in.netFlow1dYi().doubleValue();
             if (f1 >= 1.0) {
                 flowBonus += 7.0;
@@ -312,7 +375,7 @@ public final class PreMarketEtfEngine {
             }
         }
 
-        double rawCatalystScore = newsScore + globalScore;
+        double rawCatalystScore = newsScore + multiDayBonus + globalScore + contrarianCatalystBonus;
         int totalScore = (int) Math.round(Math.max(-100.0, Math.min(100.0, rawCatalystScore + flowBonus)));
 
         // 确定隔夜消息面主方向（严禁拿昨日下跌去否决昨晚新利好）
@@ -619,6 +682,21 @@ public final class PreMarketEtfEngine {
             }
         }
 
+        if (!computed.overnight().sectorResonances().isEmpty()) {
+            sb.append("\n【近 7 日赛道多日催化共振（政策/海外/产业/资金连续升温）】\n");
+            for (SectorResonanceAlert r : computed.overnight().sectorResonances()) {
+                sb.append("- ").append(r.name()).append("(").append(r.code()).append(")：")
+                        .append(r.summary()).append("\n");
+            }
+        }
+        if (!computed.overnight().contrarianFlows().isEmpty()) {
+            sb.append("\n【昨日 ETF 官方份额逆势资金吸筹异动】\n");
+            for (ContrarianFlowAlert cf : computed.overnight().contrarianFlows()) {
+                sb.append("- [").append(cf.flowTag()).append("] ").append(cf.name()).append("(")
+                        .append(cf.code()).append(")：").append(cf.note()).append("\n");
+            }
+        }
+
         sb.append("\n【隔夜最重要消息面（上个交易日 15:00 至今）】\n");
         if (computed.headlineEvents().isEmpty()) {
             sb.append("- 隔夜暂无 L1/L2 重大突发快讯。\n");
@@ -662,6 +740,22 @@ public final class PreMarketEtfEngine {
         for (OvernightEventItem ev : computed.headlineEvents().stream().limit(4).toList()) {
             md.append("- [").append(ev.tier()).append("·**").append(ev.polarityLabel()).append("**] ")
                     .append(ev.title()).append("\n");
+        }
+        if (!computed.overnight().sectorResonances().isEmpty()) {
+            md.append("- **近 7 日多日催化共振**：");
+            List<String> parts = new ArrayList<>();
+            for (SectorResonanceAlert r : computed.overnight().sectorResonances().stream().limit(3).toList()) {
+                parts.add(r.name() + "（" + r.summary() + "）");
+            }
+            md.append(String.join("；", parts)).append("\n");
+        }
+        if (!computed.overnight().contrarianFlows().isEmpty()) {
+            md.append("- **昨日 ETF 逆势资金吸筹**：");
+            List<String> parts = new ArrayList<>();
+            for (ContrarianFlowAlert cf : computed.overnight().contrarianFlows().stream().limit(3).toList()) {
+                parts.add(cf.name() + "（" + cf.note() + "）");
+            }
+            md.append(String.join("；", parts)).append("\n");
         }
 
         md.append("\n### 二、今日值得重点关注的 ETF（短线 vs 长线清晰分档）\n");
@@ -874,9 +968,17 @@ public final class PreMarketEtfEngine {
             List<OvernightEventItem> headlines,
             List<GlobalBenchmarkCard> globals,
             YesterdayFlowContext flow,
+            int multiDayResonanceCount,
+            int contrarianFlowCount,
             int resonance, int shortCnt, int longCnt, int avoid) {
         StringBuilder sb = new StringBuilder();
         sb.append("隔夜精选 ").append(headlines.size()).append(" 条核心消息");
+        if (multiDayResonanceCount > 0) {
+            sb.append(" · 7日多日共振 ").append(multiDayResonanceCount).append(" 赛道");
+        }
+        if (contrarianFlowCount > 0) {
+            sb.append(" · 昨逆势吸筹 ").append(contrarianFlowCount).append(" 只ETF");
+        }
         for (GlobalBenchmarkCard g : globals) {
             boolean coreAnchor = "usIXIC".equals(g.symbol())
                     || "usHXC".equals(g.symbol())
@@ -898,6 +1000,151 @@ public final class PreMarketEtfEngine {
                 .append(" / 长线低估 ").append(longCnt)
                 .append(" / 避坑 ").append(avoid).append(" 只。");
         return sb.toString();
+    }
+
+    /**
+     * 检测「近 7 日赛道多日催化共振」（如 12/18 政策 + 12/22 海外龙头 + 12/23 国内落地 + 资金净申购）。
+     */
+    static List<SectorResonanceAlert> detectSectorResonances(
+            List<OvernightEventItem> overnightEvents,
+            List<OvernightEventItem> recent7dEvents,
+            List<EtfFactsInput> etfInputs) {
+        if (etfInputs == null || etfInputs.isEmpty()) return List.of();
+        Map<String, EtfFactsInput> inputByCode = new LinkedHashMap<>();
+        for (EtfFactsInput in : etfInputs) {
+            if (in != null && in.code() != null) inputByCode.put(in.code(), in);
+        }
+
+        // 合并隔夜 + 近 7 日事件（按 fingerprint / 标题去重）
+        Map<String, OvernightEventItem> merged = new LinkedHashMap<>();
+        if (overnightEvents != null) {
+            for (OvernightEventItem ev : overnightEvents) {
+                if (ev == null || ev.title() == null || ev.title().isBlank()) continue;
+                String k = (ev.fingerprint() != null && !ev.fingerprint().isBlank()) ? ev.fingerprint() : ev.title().trim();
+                merged.putIfAbsent(k, ev);
+            }
+        }
+        if (recent7dEvents != null) {
+            for (OvernightEventItem ev : recent7dEvents) {
+                if (ev == null || ev.title() == null || ev.title().isBlank()) continue;
+                if (NewsRadarRuleEngine.isHardNoise(ev.title(), "")) continue;
+                String k = (ev.fingerprint() != null && !ev.fingerprint().isBlank()) ? ev.fingerprint() : ev.title().trim();
+                merged.putIfAbsent(k, ev);
+            }
+        }
+        if (merged.isEmpty()) return List.of();
+
+        // 跳过纯宽基兜底，聚焦有独立景气驱动的赛道与核心成长 ETF
+        Set<String> genericBroad = Set.of("510300", "510050", "510500", "512100");
+        Map<String, List<OvernightEventItem>> bullByCode = new LinkedHashMap<>();
+        for (OvernightEventItem ev : merged.values()) {
+            boolean highTier = NewsRadarDTO.TIER_L1.equals(ev.tier())
+                    || NewsRadarDTO.TIER_L2.equals(ev.tier())
+                    || ev.importanceScore() >= 58;
+            if (!highTier || ev.impacts() == null) continue;
+            for (ImpactTarget it : ev.impacts()) {
+                if (it == null || it.code() == null || it.relevanceScore() < 76) continue;
+                if (genericBroad.contains(it.code())) continue;
+                if (!NewsRadarDTO.POLARITY_BULLISH.equals(it.direction())) continue;
+                if (!inputByCode.containsKey(it.code())) continue;
+                bullByCode.computeIfAbsent(it.code(), k -> new ArrayList<>()).add(ev);
+            }
+        }
+
+        List<SectorResonanceAlert> out = new ArrayList<>();
+        for (Map.Entry<String, List<OvernightEventItem>> e : bullByCode.entrySet()) {
+            String code = e.getKey();
+            EtfFactsInput in = inputByCode.get(code);
+            List<OvernightEventItem> evs = e.getValue();
+            evs.sort(Comparator
+                    .comparingInt((OvernightEventItem x) -> tierOrder(x.tier()))
+                    .thenComparing(x -> x.publishedAt() == null ? "" : x.publishedAt(), Comparator.reverseOrder()));
+
+            Set<String> days = new LinkedHashSet<>();
+            boolean hasPolicy = false;
+            boolean hasIndustry = false;
+            List<String> titles = new ArrayList<>();
+            for (OvernightEventItem ev : evs) {
+                if (ev.publishedAt() != null && ev.publishedAt().length() >= 10) {
+                    days.add(ev.publishedAt().substring(0, 10));
+                }
+                if (NewsRadarDTO.TIER_L1.equals(ev.tier())) hasPolicy = true;
+                if (ev.tierLabel() != null && ev.tierLabel().contains("产业商业化")) hasIndustry = true;
+                if (titles.size() < 4) {
+                    String dayTag = (ev.publishedAt() != null && ev.publishedAt().length() >= 10)
+                            ? ev.publishedAt().substring(5, 10) + " "
+                            : "";
+                    titles.add(dayTag + ev.title());
+                }
+            }
+            boolean hasFlow = in.netFlow1dYi() != null && in.netFlow1dYi().doubleValue() >= 0.8;
+            int distinctDays = Math.max(1, days.size());
+            boolean qualified = (distinctDays >= 2 && evs.size() >= 2)
+                    || (hasPolicy && hasFlow)
+                    || (hasIndustry && hasFlow)
+                    || evs.size() >= 3;
+            if (!qualified) continue;
+
+            List<String> dims = new ArrayList<>();
+            if (hasPolicy) dims.add("国家/部委政策");
+            if (hasIndustry) dims.add("产业商业化落地");
+            if (!hasPolicy && !hasIndustry) dims.add("多日行业利好");
+            if (hasFlow) dims.add("昨净申购+" + scale1(in.netFlow1dYi()) + "亿");
+            String summary = String.format("近7日跨%d天累积%d条正向催化（%s）",
+                    distinctDays, evs.size(), String.join("+", dims));
+
+            out.add(new SectorResonanceAlert(
+                    code, in.name(), in.groupLabel(),
+                    distinctDays, evs.size(),
+                    hasPolicy, hasIndustry, hasFlow,
+                    scale2(in.prevPctChange()), scale2(in.netFlow1dYi()),
+                    summary, List.copyOf(titles)));
+        }
+
+        out.sort(Comparator
+                .comparingInt((SectorResonanceAlert r) ->
+                        -(r.distinctDays() * 10 + r.eventCount() * 4
+                                + (r.hasPolicy() ? 6 : 0)
+                                + (r.hasIndustry() ? 6 : 0)
+                                + (r.hasFlowSupport() ? 8 : 0)))
+                .thenComparing(SectorResonanceAlert::code));
+        return out.size() <= 6 ? List.copyOf(out) : List.copyOf(out.subList(0, 6));
+    }
+
+    /**
+     * 检测昨日官方 ETF 份额「逆势吸筹 / 持续净申购」异动（大跌却大幅净申购往往是资金左侧抢跑信号）。
+     */
+    static List<ContrarianFlowAlert> detectContrarianFlows(List<EtfFactsInput> etfInputs) {
+        if (etfInputs == null || etfInputs.isEmpty()) return List.of();
+        List<ContrarianFlowAlert> out = new ArrayList<>();
+        for (EtfFactsInput in : etfInputs) {
+            if (in == null || in.netFlow1dYi() == null) continue;
+            double f1 = in.netFlow1dYi().doubleValue();
+            double f5 = in.netFlow5dYi() == null ? 0.0 : in.netFlow5dYi().doubleValue();
+            Double pct = in.prevPctChange() == null ? null : in.prevPctChange().doubleValue();
+
+            if (pct != null && pct <= -1.0 && f1 >= 0.8) {
+                String note = String.format("昨跌 %s 却获官方净申购 +%s亿%s（明显逆势资金吸筹）",
+                        signedPct(in.prevPctChange()), scale1(in.netFlow1dYi()),
+                        f5 >= 1.5 ? ("，5日累计 +" + scale1(in.netFlow5dYi()) + "亿") : "");
+                out.add(new ContrarianFlowAlert(
+                        in.code(), in.name(), in.groupLabel(),
+                        scale2(in.prevPctChange()), scale2(in.netFlow1dYi()), scale2(in.netFlow5dYi()),
+                        "逆势吸筹", note));
+            } else if (f1 >= 2.0 && f5 >= 3.0 && (pct == null || pct < 2.0)) {
+                String note = String.format("昨净申购 +%s亿、5日累计 +%s亿（昨收 %s，资金持续低位流入）",
+                        scale1(in.netFlow1dYi()), scale1(in.netFlow5dYi()), signedPct(in.prevPctChange()));
+                out.add(new ContrarianFlowAlert(
+                        in.code(), in.name(), in.groupLabel(),
+                        scale2(in.prevPctChange()), scale2(in.netFlow1dYi()), scale2(in.netFlow5dYi()),
+                        "持续净申购", note));
+            }
+        }
+        out.sort(Comparator
+                .comparingInt((ContrarianFlowAlert a) -> "逆势吸筹".equals(a.flowTag()) ? 0 : 1)
+                .thenComparing((ContrarianFlowAlert a) -> a.netFlow1dYi() == null ? BigDecimal.ZERO : a.netFlow1dYi(),
+                        Comparator.reverseOrder()));
+        return out.size() <= 6 ? List.copyOf(out) : List.copyOf(out.subList(0, 6));
     }
 
     private static String buildResonanceDetail(

@@ -355,7 +355,8 @@ public class NewsRadarService {
                 allRaw.addAll(b.items());
             }
 
-            BatchAnalyzeResult batchRes = NewsRadarRuleEngine.analyzeBatchWithStats(allRaw, now);
+            Set<String> watchedKeywords = loadAllWatchedKeywords();
+            BatchAnalyzeResult batchRes = NewsRadarRuleEngine.analyzeBatchWithStats(allRaw, now, watchedKeywords);
             List<AnalyzedNews> analyzed = batchRes.accepted();
             int filteredNoise = batchRes.filteredNoiseCount();
             UpsertSummary summary = repository.upsertAll(analyzed);
@@ -384,9 +385,9 @@ public class NewsRadarService {
             }
 
             String msg = focusLabel != null
-                    ? String.format("已完成五源抓取与「%s」定向深挖：采集 %d 条，已过滤非投资噪音 %d 条，有效解析 %d 条（新入库 %d 条，多源印证合并 %d 条）",
+                    ? String.format("已完成六源抓取与「%s」定向深挖：采集 %d 条，已过滤非投资噪音 %d 条，有效解析 %d 条（新入库 %d 条，多源印证合并 %d 条）",
                             focusLabel, allRaw.size(), filteredNoise, analyzed.size(), summary.inserted(), summary.updated())
-                    : String.format("实时抓取完成：五源采集 %d 条，已自动滤除杂讯 %d 条，有效解析 %d 条（新入库 %d 条，多源印证合并 %d 条）",
+                    : String.format("实时抓取完成：六源采集 %d 条，已自动滤除杂讯 %d 条，有效解析 %d 条（新入库 %d 条，多源印证合并 %d 条）",
                             allRaw.size(), filteredNoise, analyzed.size(), summary.inserted(), summary.updated());
 
             return new CrawlResultResponse(
@@ -484,7 +485,7 @@ public class NewsRadarService {
         Map<String, String> userHoldings = loadUserHoldingsMap(userId, demoReadOnly);
         List<TargetCatalogItem> catalogItems = NewsRadarRuleEngine.buildCatalog(userHoldings);
         List<TargetCatalogItem> holdingItems = buildUserHoldingItems(userHoldings);
-        List<String> dates = repository.listAvailableDates(30);
+        List<String> dates = repository.listAvailableDates(365);
         long total = repository.countTotal();
         LocalDateTime latest = resolveLastCrawledAt();
 
@@ -493,7 +494,8 @@ public class NewsRadarService {
                 holdingItems,
                 dates,
                 List.of(NewsRadarDTO.SOURCE_STCN, NewsRadarDTO.SOURCE_EM_7X24, NewsRadarDTO.SOURCE_THS,
-                        NewsRadarDTO.SOURCE_WSCN, NewsRadarDTO.SOURCE_SINA, NewsRadarDTO.SOURCE_EASTMONEY),
+                        NewsRadarDTO.SOURCE_WSCN, NewsRadarDTO.SOURCE_SINA, NewsRadarDTO.SOURCE_TECH_RSS,
+                        NewsRadarDTO.SOURCE_EASTMONEY),
                 latest == null ? null : latest.format(DT_SEC_FMT),
                 total,
                 currentSourceStatuses());
@@ -904,7 +906,8 @@ public class NewsRadarService {
                 NewsRadarDTO.SOURCE_EM_7X24,
                 NewsRadarDTO.SOURCE_THS,
                 NewsRadarDTO.SOURCE_WSCN,
-                NewsRadarDTO.SOURCE_SINA)) {
+                NewsRadarDTO.SOURCE_SINA,
+                NewsRadarDTO.SOURCE_TECH_RSS)) {
             CrawlSourceStatus st = sourceStatusMap.get(name);
             if (st != null) {
                 out.add(st);
@@ -915,6 +918,17 @@ public class NewsRadarService {
         CrawlSourceStatus em = sourceStatusMap.get(NewsRadarDTO.SOURCE_EASTMONEY);
         if (em != null) out.add(em);
         return out;
+    }
+
+    private Set<String> loadAllWatchedKeywords() {
+        if (keywordWatchRepository == null) return Set.of();
+        try {
+            List<String> list = keywordWatchRepository.listAllDistinctKeywords();
+            return list == null || list.isEmpty() ? Set.of() : new LinkedHashSet<>(list);
+        } catch (Exception e) {
+            log.debug("读取自定义监控关键词列表跳过：{}", e.getMessage());
+            return Set.of();
+        }
     }
 
     private LocalDateTime resolveLastCrawledAt() {

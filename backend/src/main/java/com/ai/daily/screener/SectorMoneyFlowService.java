@@ -42,7 +42,7 @@ public class SectorMoneyFlowService {
     private static final LocalTime MARKET_OPEN_PREP = LocalTime.of(9, 25);
     private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final Pattern SECTOR_CODE_PATTERN = Pattern.compile("^[a-zA-Z0-9_]{2,32}$");
-    private static final int HISTORY_DATES_LIMIT = 90;
+    private static final int HISTORY_DATES_LIMIT = 730;
     private static final int ROLLING_WINDOW_DAYS = 15;
 
     private final SectorMoneyFlowClient client;

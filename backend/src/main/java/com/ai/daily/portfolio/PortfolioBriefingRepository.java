@@ -57,7 +57,7 @@ public class PortfolioBriefingRepository {
     }
 
     public List<BriefingRow> listRecentSlots(Long userId, int limit) {
-        int safe = Math.max(1, Math.min(limit, 30));
+        int safe = Math.max(1, Math.min(limit, 1000));
         return jdbcTemplate.query(
                 "SELECT id, user_id, trade_date, session_type, market_summary, NULL AS headline_events_json, "
                         + "NULL AS holding_impacts_json, NULL AS etf_picks_json, NULL AS summary_markdown, "

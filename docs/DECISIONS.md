@@ -519,3 +519,15 @@
   3. **落地反夕阳长线护栏、09:26 集合竞价哨兵与 15:35 事后验证账本**：明确区分长线底仓白名单与纯周期/高波动波段赛道（地产、煤炭、能化、有色、养殖、券商、传媒游戏等仅入短线催化，不误导为长线底仓；3 年年化深跌且空头趋势同样熔断长线推荐）；交易日 `08:32` 预同步昨日官方资金流、`08:35` 补精标隔夜 L1 重磅、`08:40` 自动生成并按企微 4096 字节防截断紧凑版推送、`09:26` 单次腾讯批量核验今早看好 ETF 集合竞价高开/溢价（仅透支预警）、`15:35` 零外呼结算 T+0/T+3/T+5 胜率账本。
   4. **统一盘前入口与体验精修**：在 `/market-watch` 顶部新增 `PreMarketBriefingPanel`（100% 复用语义 Token、0 硬编码色值），首页 `InvestmentCockpitStrip` 增加盘前作战简报直达条；修复 `/market-watch` 卡片中部留白（`align-items: start`）、将截断新闻标题 `#标签` 升级为结构化因子标签，并打通云端实盘持仓与云端自选联动。
 - 回退：设置 `pre-market.scheduler.enabled=false` 即可关闭盘前自动调度；V27 为独立增量表，零破坏既有持仓与行情接口。
+
+## ADR-042 产业商业化催化全链路捕捉、独立机器人赛道与盘前多日共振/逆势吸筹（不改推送）
+
+- 日期：2026-12-24
+- 状态：已采纳
+- 背景：复盘 2026-12-24 机器人板块爆发前的 4 条已公开催化（12/18 工信部等九部门国家标准体系指南、12/22 美国 Figure The Loop 400 台真机实训、12/23 晚宇树科技 G1-D 进入汽车零部件工厂、12/23 `562500` 跌 2.99% 却获 1.4 亿官方净申购），发现系统在 6 处环节对“产业商业化催化型行情”存在系统性盲区：（1）信源偏传统金融快讯、缺前沿科技/美港股频道与未上市科技龙头一手 RSS；（2）`TARGET_CATALOG` 缺失独立机器人 ETF（`562500` 被塞入 `515070` 人工智能且缺机器人/宇树/Figure 词）；（3）分级与极性词库偏宏观货币/公告金额，把部委产业标准指南降为 L2（48h 过期）、把机器人进厂/实训降为 L3 中性 28 分，导致进不了置顶、进不了 AI 精标、在盘前被截断；（4）盘前仅看 18h 隔夜单窗，缺少 7 日赛道多日共振记忆；（5）已抓取的交易所官方 ETF 份额逆势净申购未接入 `562500` 与盘前催化判定，且 `09:05` 终值补采晚于 `08:40` 盘前生成；（6）自定义主题监控词仅做前端展示计数，未打通入库豁免与 AI 精标提权。用户明确要求**全面修复但不要新增/改动推送行为**。
+- 决策：
+  1. **补齐独立机器人赛道与产业商业化分级/极性规则**：在 `NewsRadarRuleEngine.TARGET_CATALOG`、`PreMarketEtfEngine.LONG_TERM_ELIGIBLE_CODES`、`MarketPulseRuleEngine.DEFAULT_ETFS`（追加末尾保持历史下标不变）、`PortfolioBriefingEngine` 与 `ChatMarketFactsRetriever` 独立新增 `562500 机器人ETF`（别名 `159530 / 159770 / 562360 / H30590`，排除扫地/客服机器人消费杂讯）；国家部委联合发布的标准体系/建设指南/产业规划升级为 `L1 产业政策`（168h / 7 天有效）；新增 `INDUSTRY_MILESTONE_WORDS`（进厂部署/量产交付/集中训练/Robotaxi/装车/首飞/流片等）叠加硬科技锚点评为 `L2 产业商业化`（额外 +10 重要度分，轻松跨过 52 置顶线与 62 AI 精标线）并补齐产业偏暖动词；海外硬科技标杆龙头（Figure/OpenAI/英伟达/SpaceX/ASML 等）允许跨市场映射到对应 A 股核心科技赛道，同时保留纯海外本土零售/外国央行严格隔离。
+  2. **先探针再接入：六源多频道扩充 + 科技产业一手 RSS（均走独立冷却桶）**：新增只读探针 `automation/scripts/verify_news_radar_sources.py` 实测国内直连（`trust_env=False`）后，确认财联社公开 API 需签名故不绕过；扩充华尔街见闻至 5 频道（新增 `us-stock-channel`、`hk-stock-channel`、`tech-channel`）、东财 7×24 补齐 `102` 全球要闻、新浪 7×24 补齐 `3` 公司/`4` 数据并适度提升单页容量；新增第 6 源「科技产业 RSS」（`tech-rss` 独立冷却桶，接入量子位 + IT之家硬科技白名单并严格屏蔽国补价/手机壳等消费数码促销杂讯）；同步更新 `MarketProviders`（显式映射 `em-7x24` / `stcn-7x24` / `tech-rss`）与 `automation/scripts/daily_report.py` 机器人/具身智能词库。
+  3. **自定义监控词全链路入库豁免与 AI 精标提权（零推送）**：`NewsKeywordWatchRepository.listAllDistinctKeywords()` 接入 `NewsRadarService.crawlNow()`，命中用户监控词的新闻豁免 `shouldKeepOnIngest` 丢弃、自动打标 `监控词:<kw>`、重要度 +14（最低 64）并在 `NewsRadarRepository.findUnrefinedHighPriority()` 优先进入 DeepSeek 精标配额（仍严守每日 40 条硬上限，绝不触发推送）。
+  4. **盘前「7 日赛道多日催化共振」+「昨日 ETF 逆势资金吸筹」与 09:05 静默回补（零 DDL、零推送）**：`PreMarketEtfDTO.OvernightSnapshot` 向后兼容新增 `sectorResonances` 与 `contrarianFlows`（历史 JSON 缺省自动回落空集合）；`PreMarketEtfService` 零外呼补读近 7 日 L1/L2/监控词资讯，`PreMarketEtfEngine` 聚合跨日政策+产业商业化+资金净申购共振与昨日跌幅 ≤-1.0% 却净申购 ≥+0.8 亿的逆势吸筹异动，参与单只 ETF 催化评估并喂入 DeepSeek/规则版盘前策略；`MarketFlowScheduler` 在 `09:05` 官方 ETF 份额终值同步后调用 `PreMarketEtfService.refreshTodayFlowSilentlyIfArchived()` 静默更新资金流快照（保留既有 AI 策略且绝不推送）；前端 `PreMarketBriefingPanel` 与 `NewsRadarPage` 同步展示。
+- 回退：全部为向后兼容增量升级，零 DDL 迁移、零推送规则改动；新科技产业 RSS 源使用独立 `tech-rss` 冷却桶，单源不可达时自动降级不影响其余 5 源与行情主链。

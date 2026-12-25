@@ -75,6 +75,16 @@ class MarketProvidersTest {
         // 基金档案页也是另一个封禁面：它被限流时不能顺带停掉行情主链。
         assertThat(MarketProviders.of(URI.create("https://fundf10.eastmoney.com/jbgk_513100.html")))
                 .isNotEqualTo(MarketDataClient.PROVIDER_EASTMONEY);
+        // 东财 7x24 快讯 CDN、人民财讯与科技产业 RSS 均使用独立桶，绝不连累行情主链。
+        assertThat(MarketProviders.of(URI.create("https://np-weblist.eastmoney.com/comm/web/getFastNewsList")))
+                .isEqualTo("em-7x24")
+                .isNotEqualTo(MarketDataClient.PROVIDER_EASTMONEY);
+        assertThat(MarketProviders.of(URI.create("https://www.stcn.com/article/list/kx.html?type=kx")))
+                .isEqualTo("stcn-7x24");
+        assertThat(MarketProviders.of(URI.create("https://www.qbitai.com/feed")))
+                .isEqualTo("tech-rss");
+        assertThat(MarketProviders.of(URI.create("https://www.ithome.com/rss/")))
+                .isEqualTo("tech-rss");
     }
 
     @Test
