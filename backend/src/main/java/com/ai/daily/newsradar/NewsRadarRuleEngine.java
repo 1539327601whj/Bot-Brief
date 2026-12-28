@@ -432,14 +432,42 @@ public final class NewsRadarRuleEngine {
             "涨幅扩大", "跌幅扩大", "翻红", "翻绿", "开盘", "收盘"
     );
 
-    // —— 方向极性词库 ——
+    /** 多事件聚合类早晚报/要闻汇总标题特征词：禁止用全篇单一极性暴力广播给下属所有 ETF。 */
+    private static final List<String> ROUNDUP_TITLE_WORDS = List.of(
+            "早间要闻", "要闻汇总", "新闻汇总", "资讯汇总", "市场要闻", "财经要闻", "今日要闻",
+            "早盘要闻", "午间要闻", "晚间要闻", "盘前要闻", "盘后要闻", "隔夜要闻", "隔夜外盘",
+            "华尔街见闻早餐", "见闻早餐", "财经早餐", "每日早餐", "财经早报", "投资早报",
+            "盘前必读", "每日早报", "新闻联播", "每日精选", "一周要闻", "每日盘点", "收盘综述",
+            "早报|", "早报｜", "早报 |", "晚报|", "晚报｜", "晚报 |", "早餐|", "早餐｜", "早餐 |"
+    );
+
+    /** 高歧义/转折/预期落地信号词（用于跨资产防反转和同事件进展升级检测）。 */
+    private static final List<String> DOUBLE_REVERSAL_EFFECTIVE_WORDS = List.of(
+            "自动生效", "成为法律", "成为立法", "继续推进", "照常生效", "仍将生效", "绕过总统"
+    );
+
+    private static final List<String> HAWKISH_PRICED_IN_WORDS = List.of(
+            "充分计量", "充分计价", "已计价", "已消化", "已反映", "预期消化", "计入",
+            "靴子落地", "加息落地", "走出右侧", "较为平稳", "整理态势", "接近尾声",
+            "停止加息", "不再加息", "利空出尽"
+    );
+
+    private static final Pattern CLAUSE_SPLIT_PATTERN = Pattern.compile("[。！？；\\n]+");
+    private static final Pattern EXPLICIT_GAIN_PATTERN = Pattern.compile(
+            "(?:大涨|暴涨|飙升|拉升|反弹|翻红|收涨|领涨|走高|走强|涨超|涨近|上涨|涨\\d+(?:\\.\\d+)?%)");
+    private static final Pattern EXPLICIT_DROP_PATTERN = Pattern.compile(
+            "(?:大跌|暴跌|重挫|跳水|下挫|翻绿|收跌|领跌|走低|走弱|跌超|跌近|下跌|跌\\d+(?:\\.\\d+)?%)");
+
+    // —— 方向极性词库（剔除「落地/加速/部署/印发/优化/交付/调查/回调」等易误伤中性词，改用无歧义复合短语） ——
     private static final List<String> POSITIVE_WORDS = List.of(
             "利好", "支持", "扶持", "补贴", "降准", "降息", "宽松", "靠前发力", "加大力度", "推动实施",
             "平准", "类平准", "增持", "回购", "获批", "中标", "大单", "超预期", "大增", "新高",
             "突破", "回暖", "复苏", "提振", "走强", "大涨", "领涨", "净流入", "扩内需", "促消费",
-            "稳增长", "稳股市", "坚定维护", "上调", "企稳", "反弹", "加速", "国产替代", "自主可控",
-            "产能去化", "降价结束", "放宽", "优化", "印发", "落地",
-            "部署", "进厂", "量产", "投产", "交付", "商用", "商业化", "上岗", "定点", "装车",
+            "稳增长", "稳股市", "坚定维护", "上调", "企稳", "反弹", "国产替代", "自主可控",
+            "产能去化", "降价结束", "放宽", "政策落地", "商业化落地", "补贴落地", "订单落地", "落地工厂",
+            "成长加速", "复苏加速", "景气加速", "国产替代加速", "进程加速", "订单加速",
+            "部署到", "产线部署", "工厂部署", "进厂", "量产", "投产", "批量交付", "量产交付",
+            "交付创新高", "交付大增", "商用", "商业化", "上岗", "定点", "装车",
             "试产", "试生产", "首飞", "组网", "流片", "规模化", "集中训练", "正式开启", "突破性"
     );
 
@@ -447,13 +475,22 @@ public final class NewsRadarRuleEngine {
             "利空", "大跌", "暴跌", "重挫", "跳水", "下挫", "走弱", "承压", "压制", "下滑", "亏损",
             "不及预期", "低于预期", "减持", "净流出", "处罚", "立案", "风险警示", "退市",
             "制裁", "管制", "出口限制", "加征关税", "违约", "下调", "鹰派", "推迟降息", "加息",
-            "美元走强", "美债收益率飙升", "破位", "杀跌", "回调", "调查", "控费", "集采降价",
+            "美元走强", "美债收益率飙升", "破位", "杀跌", "大幅回调", "深度回调",
+            "立案调查", "反垄断调查", "反倾销调查", "安全调查", "被调查", "控费", "集采降价",
             "过剩", "暴雷", "爆炸", "冲突升级"
     );
 
-    private static final List<String> NEGATION_PREFIXES = List.of(
-            "未", "未能", "不", "无", "尚无", "否认", "并非", "难以", "暂不", "没有", "消除",
-            "推迟", "延迟", "延后", "放缓", "取消", "暂停", "受阻", "拒绝", "不急于", "美元"
+    /** 子句级否定修饰词（不再滥放「美元」等非否定词）。 */
+    private static final List<String> NEGATION_WORDS = List.of(
+            "不签署", "不会签署", "拒绝签署", "不签", "拒签", "不急于",
+            "未能", "不会", "不再", "尚无", "否认", "并非", "难以", "暂不", "没有", "消除",
+            "推迟", "延迟", "延后", "放缓", "取消", "暂停", "受阻", "拒绝", "撤回", "撤销",
+            "放弃", "停止", "叫停", "解除", "免除", "未", "无", "不"
+    );
+
+    /** 含「不」但并不表否定的常见汉语固定词（匹配前先抹除避免误杀）。 */
+    private static final List<String> NON_NEGATION_BU_WORDS = List.of(
+            "不仅", "不但", "不过", "不断", "不止", "不低于", "不少于", "不限于", "不可逆", "不得不", "不亚于"
     );
 
     // —— 跨资产专项判定词 ——
@@ -473,7 +510,7 @@ public final class NewsRadarRuleEngine {
             "暂停购金", "金价大跌", "金价跳水", "金价下跌", "停火协议", "局势缓和"
     );
     private static final List<String> EXPORT_CONTROL = List.of(
-            "出口管制", "出口限制", "芯片禁令", "实体清单", "限制对华", "芯片管制"
+            "出口管制", "出口限制", "芯片禁令", "实体清单", "限制对华", "芯片管制", "芯片限制"
     );
     private static final List<String> SELF_RELIANCE = List.of(
             "国产替代", "自主可控", "大基金", "突破", "量产", "自研"
@@ -615,9 +652,14 @@ public final class NewsRadarRuleEngine {
             if (titleKey.isEmpty()) continue;
 
             String source = (raw.source() == null || raw.source().isBlank()) ? "财经快讯" : raw.source().trim();
-            int dupIdx = findNearDuplicateIndex(acceptedTitleKeys, titleKey);
+            LocalDateTime pubAt = raw.publishedAt() != null ? raw.publishedAt() : refNow;
+            // 防止偶发脏时间戳超过当前时间太远
+            if (pubAt.isAfter(refNow.plusMinutes(10))) {
+                pubAt = refNow;
+            }
+            int dupIdx = findSameEventIndex(accepted, acceptedTitleKeys, tb.title(), titleKey, pubAt);
             if (dupIdx >= 0) {
-                // 跨源印证：同一条新闻被多个权威源报道时，合并印证来源、个股代码并提升重要度
+                // 跨源/同事件印证：同一事件被多个权威源报道或出现后续反转进展时，合并印证来源、个股代码并保留最完整内容
                 AnalyzedNews existing = accepted.get(dupIdx);
                 Set<String> mergedStocks = new LinkedHashSet<>(existing.stockCodes() == null ? List.of() : existing.stockCodes());
                 if (raw.stockCodeHints() != null) {
@@ -626,51 +668,83 @@ public final class NewsRadarRuleEngine {
                     }
                 }
                 boolean stockAdded = mergedStocks.size() > (existing.stockCodes() == null ? 0 : existing.stockCodes().size());
-                if (!existing.corroboratedSources().contains(source) || stockAdded) {
+                boolean progression = hasMaterialProgression(existing.title(), existing.content(), tb.title(), tb.content());
+                if (!existing.corroboratedSources().contains(source) || stockAdded || progression) {
                     List<String> mergedSources = new ArrayList<>(existing.corroboratedSources());
                     if (!mergedSources.contains(source)) mergedSources.add(source);
                     int boostedScore = Math.min(100, existing.importanceScore()
                             + (mergedSources.size() > existing.corroboratedSources().size() ? 10 : 0));
                     boolean mergedImportant = existing.sourceImportant() || raw.sourceImportant();
-                    String betterContent = tb.content().length() > existing.content().length() ? tb.content() : existing.content();
+                    String betterTitle = progression ? truncate(tb.title(), 310) : existing.title();
+                    String betterContent = (progression || tb.content().length() > existing.content().length())
+                            ? tb.content() : existing.content();
                     String betterUrl = (existing.url() == null || existing.url().isBlank()) ? raw.url() : existing.url();
-                    accepted.set(dupIdx, new AnalyzedNews(
-                            existing.fingerprint(),
-                            existing.title(),
-                            betterContent,
-                            existing.source(),
-                            List.copyOf(mergedSources),
-                            betterUrl,
-                            existing.publishedAt(),
-                            existing.publishDate(),
-                            existing.tier(),
-                            existing.tierLabel(),
-                            boostedScore,
-                            mergedImportant,
-                            existing.polarity(),
-                            existing.polarityLabel(),
-                            existing.polarityReason(),
-                            existing.validityHours(),
-                            existing.validUntil(),
-                            existing.validityLabel(),
-                            existing.impacts(),
-                            existing.targetCodesCsv(),
-                            existing.rawTags(),
-                            existing.aiRefined(),
-                            existing.aiNote(),
-                            List.copyOf(mergedStocks),
-                            existing.leadEtfCode(),
-                            existing.t1ReturnPct(),
-                            existing.t3ReturnPct()));
+                    if (progression) {
+                        AnalyzedNews reAnalyzed = analyzeSingle(
+                                existing.fingerprint(), betterTitle, betterContent, existing.source(), betterUrl,
+                                existing.publishedAt(), existing.rawTags(), mergedImportant, List.copyOf(mergedStocks));
+                        accepted.set(dupIdx, new AnalyzedNews(
+                                reAnalyzed.fingerprint(),
+                                reAnalyzed.title(),
+                                reAnalyzed.content(),
+                                reAnalyzed.source(),
+                                List.copyOf(mergedSources),
+                                reAnalyzed.url(),
+                                reAnalyzed.publishedAt(),
+                                reAnalyzed.publishDate(),
+                                reAnalyzed.tier(),
+                                reAnalyzed.tierLabel(),
+                                Math.max(boostedScore, reAnalyzed.importanceScore()),
+                                mergedImportant,
+                                reAnalyzed.polarity(),
+                                reAnalyzed.polarityLabel(),
+                                reAnalyzed.polarityReason(),
+                                reAnalyzed.validityHours(),
+                                reAnalyzed.validUntil(),
+                                reAnalyzed.validityLabel(),
+                                reAnalyzed.impacts(),
+                                reAnalyzed.targetCodesCsv(),
+                                reAnalyzed.rawTags(),
+                                false,
+                                null,
+                                List.copyOf(mergedStocks),
+                                reAnalyzed.leadEtfCode(),
+                                existing.t1ReturnPct(),
+                                existing.t3ReturnPct()));
+                    } else {
+                        accepted.set(dupIdx, new AnalyzedNews(
+                                existing.fingerprint(),
+                                betterTitle,
+                                betterContent,
+                                existing.source(),
+                                List.copyOf(mergedSources),
+                                betterUrl,
+                                existing.publishedAt(),
+                                existing.publishDate(),
+                                existing.tier(),
+                                existing.tierLabel(),
+                                boostedScore,
+                                mergedImportant,
+                                existing.polarity(),
+                                existing.polarityLabel(),
+                                existing.polarityReason(),
+                                existing.validityHours(),
+                                existing.validUntil(),
+                                existing.validityLabel(),
+                                existing.impacts(),
+                                existing.targetCodesCsv(),
+                                existing.rawTags(),
+                                existing.aiRefined(),
+                                existing.aiNote(),
+                                List.copyOf(mergedStocks),
+                                existing.leadEtfCode(),
+                                existing.t1ReturnPct(),
+                                existing.t3ReturnPct()));
+                    }
                 }
                 continue;
             }
 
-            LocalDateTime pubAt = raw.publishedAt() != null ? raw.publishedAt() : refNow;
-            // 防止偶发脏时间戳超过当前时间太远
-            if (pubAt.isAfter(refNow.plusMinutes(10))) {
-                pubAt = refNow;
-            }
             String fingerprint = sha256Short(pubAt.toLocalDate() + "|" + titleKey);
             AnalyzedNews analyzed = analyzeSingle(
                     fingerprint, tb.title(), tb.content(), source, raw.url(),
@@ -762,27 +836,29 @@ public final class NewsRadarRuleEngine {
 
         List<String> cleanTags = sanitizeTags(rawTags);
         String combined = title + "\n" + content;
+        boolean roundup = isRoundupDigest(title, content);
 
-        // 1. 重要度分级（L1 硬核 / L2 政策数据 / L3 常规快讯）
+        // 1. 重要度分级（L1 硬核 / L2 政策数据 / L3 常规快讯；聚合早晚报不抬升为 L1 避免挤占单事件核心精选）
         TierInfo tier = detectTier(title, content, cleanTags);
 
-        // 2. 文本基础极性
+        // 2. 文本基础极性（修复中性词误判、分句否定与已计价加息过滤）
         BasePolarity basePol = detectBasePolarity(combined);
 
-        // 3. 逐标的定向映射（支持同一条新闻同时利好 A、利空 B，且区分标题核心命中 vs 正文顺带提及、防止纯海外事件误贴国内 ETF）
-        List<ImpactTarget> impacts = mapImpacts(title, content, tier.tier(), basePol, stockCodeHints);
+        // 3. 逐标的定向映射（聚合稿走分句归因禁止广播，跨资产规则防否定/Price-in/双重反转误判）
+        ImpactAnalysisResult impactResult = mapImpactsDetailed(title, content, tier.tier(), basePol, stockCodeHints, roundup);
+        List<ImpactTarget> impacts = impactResult.impacts();
 
         // 4. 综合全篇方向（结合逐标的方向，做到标题标签和下面标的标签 100% 自洽）
-        OverallPolarity overall = resolveOverallPolarity(basePol, impacts);
+        OverallPolarity overall = resolveOverallPolarity(basePol, impacts, impactResult.conservativeNeutral(), impactResult.neutralReason());
 
-        // 5. 有效时长模型（区分政策中期、宏观重磅、数据业绩、行业催化、短线盘面播报）
-        ValidityInfo validity = resolveValidity(combined, tier.tier(), sourceImportant, !impacts.isEmpty());
+        // 5. 有效时长模型（区分政策中期、宏观重磅、数据业绩、行业催化、短线盘面播报/早晚报汇总）
+        ValidityInfo validity = resolveValidity(title, combined, tier.tier(), sourceImportant, !impacts.isEmpty(), roundup);
         LocalDateTime validUntil = publishedAt.plusHours(validity.hours());
 
-        // 6. 综合重要度分 0..100（产业商业化里程碑额外提权，使其能够直通置顶区与 DeepSeek AI 精标）
+        // 6. 综合重要度分 0..100（产业商业化里程碑额外提权，聚合早晚报限顶不挤占单事件置顶位）
         boolean industryMilestone = "L2 产业商业化".equals(tier.label());
         int score = computeImportanceScore(
-                tier.tier(), sourceImportant, overall.polarity(), impacts, validity.hours(), industryMilestone);
+                tier.tier(), sourceImportant, overall.polarity(), impacts, validity.hours(), industryMilestone, roundup);
 
         StringBuilder codesCsv = new StringBuilder();
         if (!impacts.isEmpty()) {
@@ -943,7 +1019,9 @@ public final class NewsRadarRuleEngine {
                         || n.sourceImportant()
                         || (NewsRadarDTO.TIER_L2.equals(n.tier()) && !NewsRadarDTO.POLARITY_NEUTRAL.equals(n.polarity())))
                 .sorted(Comparator
-                        .comparingInt((NewsItemView n) -> n.hitsUserHolding() ? 0 : 1)
+                        // 未经 AI 精标的多事件聚合早晚报沉底，避免挤占高价值单事件的核心精选位置
+                        .comparingInt((NewsItemView n) -> (isRoundupDigest(n.title(), n.content()) && !n.aiRefined()) ? 1 : 0)
+                        .thenComparingInt(n -> n.hitsUserHolding() ? 0 : 1)
                         .thenComparing(Comparator.comparingInt(NewsItemView::importanceScore).reversed())
                         .thenComparing(NewsItemView::publishedAt, Comparator.reverseOrder()))
                 .limit(Math.max(1, maxCount))
@@ -1065,11 +1143,39 @@ public final class NewsRadarRuleEngine {
     private record OverallPolarity(String polarity, String label, String reason) {}
     private record ValidityInfo(int hours, String label) {}
     private record TitleBody(String title, String content) {}
+    private record ImpactAnalysisResult(List<ImpactTarget> impacts, boolean conservativeNeutral, String neutralReason) {}
+
+    /** 识别多事件聚合型早晚报/要闻汇总稿件（此类稿件绝不能套用全篇单一方向广播给所有 ETF）。 */
+    public static boolean isRoundupDigest(String title, String content) {
+        String safeTitle = title == null ? "" : title.trim();
+        if (safeTitle.isEmpty()) return false;
+        if (containsAny(safeTitle, ROUNDUP_TITLE_WORDS)) {
+            return true;
+        }
+        return safeTitle.endsWith("早餐")
+                || safeTitle.endsWith("早报")
+                || safeTitle.endsWith("晚报")
+                || safeTitle.endsWith("要闻汇总")
+                || safeTitle.endsWith("盘点");
+    }
+
+    /** 识别高歧义反转/聚合新闻（供突发推送兜底拦截：若未能 AI 精标则禁止直推）。 */
+    public static boolean isHighAmbiguityForUnrefinedPush(String title, String content) {
+        if (isRoundupDigest(title, content)) return true;
+        String text = (title == null ? "" : title) + "\n" + (content == null ? "" : content);
+        return containsAny(text, DOUBLE_REVERSAL_EFFECTIVE_WORDS)
+                || containsAny(text, "态度反转", "态度再反转", "改口");
+    }
 
     private static TierInfo detectTier(String title, String content, List<String> tags) {
         String safeTitle = title == null ? "" : title;
         String safeContent = content == null ? "" : content;
         String text = safeTitle + "\n" + safeContent;
+
+        // 聚合型早晚报/要闻汇总最高归为 L2，防止正文中顺带提及国务院/亿元等词将其误升格为 L1 挤占单事件置顶位
+        if (isRoundupDigest(safeTitle, safeContent)) {
+            return new TierInfo(NewsRadarDTO.TIER_L2, "L2 综合要闻汇总");
+        }
 
         boolean foreignCb = isForeignCentralBank(safeTitle, safeContent);
         boolean foreignDomestic = isForeignDomesticContext(safeTitle, safeContent);
@@ -1118,12 +1224,18 @@ public final class NewsRadarRuleEngine {
         List<String> posHits = new ArrayList<>();
         List<String> negHits = new ArrayList<>();
         for (String w : POSITIVE_WORDS) {
+            if ("走强".equals(w) && isOnlyDollarOrYieldStrong(text)) {
+                continue;
+            }
             if (containsUnnegated(text, w)) {
                 pos++;
                 if (posHits.size() < 3) posHits.add(w);
             }
         }
         for (String w : NEGATIVE_WORDS) {
+            if ("加息".equals(w) && !hasNonPricedInUnnegatedOccurrence(text, "加息")) {
+                continue;
+            }
             if (containsUnnegated(text, w)) {
                 neg++;
                 if (negHits.size() < 3) negHits.add(w);
@@ -1144,12 +1256,92 @@ public final class NewsRadarRuleEngine {
         return new BasePolarity(NewsRadarDTO.POLARITY_NEUTRAL, "中性", 0, "客观资讯披露，暂无单边情绪倾向");
     }
 
-    private static List<ImpactTarget> mapImpacts(
+    /** 针对多事件聚合稿件的逐标的局部子句定向评估：每只 ETF 仅依据包含自身关键词的句子判定方向，严禁全篇广播。 */
+    private static ImpactAnalysisResult mapRoundupImpacts(
+            String safeTitle,
+            String safeContent,
+            boolean foreignDomestic,
+            List<String> stockCodeHints) {
+        String text = safeTitle + "\n" + safeContent;
+        String[] clauses = CLAUSE_SPLIT_PATTERN.split(text);
+        Map<String, ImpactTarget> byCode = new LinkedHashMap<>();
+        boolean globalTechLeaderEvent = containsAny(text, GLOBAL_TECH_LEADER_ANCHORS);
+
+        for (TargetSpec spec : TARGET_CATALOG) {
+            if (foreignDomestic
+                    && !GLOBAL_PRICED_CODES.contains(spec.code())
+                    && !(globalTechLeaderEvent && GLOBAL_TECH_MAPPED_CODES.contains(spec.code()))) {
+                continue;
+            }
+            if (isExcludedForTarget(spec.code(), safeTitle, safeContent)) {
+                continue;
+            }
+            String firstTrigger = null;
+            StringBuilder localCtx = new StringBuilder();
+            int hitClauses = 0;
+            for (String clause : clauses) {
+                if (clause == null || clause.isBlank()) continue;
+                String kw = firstMatchedKeyword(clause, spec.directKeywords());
+                if (kw != null) {
+                    if (firstTrigger == null) firstTrigger = kw;
+                    hitClauses++;
+                    localCtx.append(clause).append("。");
+                }
+            }
+            boolean codeHintHit = stockCodeHints != null && (stockCodeHints.contains(spec.code())
+                    || spec.aliasCodes().stream().anyMatch(stockCodeHints::contains));
+            if (firstTrigger == null && !codeHintHit) continue;
+
+            String trigger = firstTrigger != null ? firstTrigger : spec.code();
+            String dir = detectClauseDirection(localCtx.toString());
+            int rel = !NewsRadarDTO.POLARITY_NEUTRAL.equals(dir)
+                    ? Math.min(88, 80 + hitClauses * 2)
+                    : 74;
+            String reason = switch (dir) {
+                case NewsRadarDTO.POLARITY_BULLISH -> "要闻分句涉及「" + trigger + "」且局部走势/表述偏暖";
+                case NewsRadarDTO.POLARITY_BEARISH -> "要闻分句涉及「" + trigger + "」且局部走势/表述偏弱";
+                default -> "要闻汇总提及「" + trigger + "」，多空信息并存待细看";
+            };
+            putImpact(byCode, spec.code(), dir, reason, rel);
+        }
+
+        List<ImpactTarget> sorted = byCode.values().stream()
+                .sorted(Comparator.comparingInt(ImpactTarget::relevanceScore).reversed())
+                .limit(6)
+                .toList();
+        return new ImpactAnalysisResult(sorted, true, "多事件聚合要闻：已按分句独立研判各标的，未套用全篇单一方向");
+    }
+
+    /** 局部子句极性判定（优先识别显式行情涨跌幅，其次使用无歧义词典）。 */
+    private static String detectClauseDirection(String clauseText) {
+        if (clauseText == null || clauseText.isBlank()) return NewsRadarDTO.POLARITY_NEUTRAL;
+        int gain = countRegexMatches(EXPLICIT_GAIN_PATTERN, clauseText);
+        int drop = countRegexMatches(EXPLICIT_DROP_PATTERN, clauseText);
+        if (gain > 0 || drop > 0) {
+            if (gain > drop) return NewsRadarDTO.POLARITY_BULLISH;
+            if (drop > gain) return NewsRadarDTO.POLARITY_BEARISH;
+            return NewsRadarDTO.POLARITY_NEUTRAL;
+        }
+        BasePolarity bp = detectBasePolarity(clauseText);
+        if (NewsRadarDTO.POLARITY_BULLISH.equals(bp.polarity())) return NewsRadarDTO.POLARITY_BULLISH;
+        if (NewsRadarDTO.POLARITY_BEARISH.equals(bp.polarity())) return NewsRadarDTO.POLARITY_BEARISH;
+        return NewsRadarDTO.POLARITY_NEUTRAL;
+    }
+
+    private static int countRegexMatches(Pattern pattern, String text) {
+        int count = 0;
+        Matcher m = pattern.matcher(text);
+        while (m.find()) count++;
+        return count;
+    }
+
+    private static ImpactAnalysisResult mapImpactsDetailed(
             String title,
             String content,
             String tier,
             BasePolarity basePol,
-            List<String> stockCodeHints) {
+            List<String> stockCodeHints,
+            boolean roundup) {
 
         String safeTitle = title == null ? "" : title;
         String safeContent = content == null ? "" : content;
@@ -1157,24 +1349,38 @@ public final class NewsRadarRuleEngine {
 
         // 若属于硬噪音，直接不贴任何行业 ETF 标签
         if (isHardNoise(safeTitle, safeContent)) {
-            return List.of();
+            return new ImpactAnalysisResult(List.of(), false, null);
+        }
+
+        boolean foreignDomestic = isForeignDomesticContext(safeTitle, safeContent);
+
+        // 0. 多事件聚合早晚报/要闻汇总：走严格分句归因，绝不全局广播
+        if (roundup) {
+            return mapRoundupImpacts(safeTitle, safeContent, foreignDomestic, stockCodeHints);
         }
 
         Map<String, ImpactTarget> byCode = new LinkedHashMap<>();
         boolean isMacroStrong = NewsRadarDTO.TIER_L1.equals(tier) || NewsRadarDTO.TIER_L2.equals(tier);
-        boolean foreignDomestic = isForeignDomesticContext(safeTitle, safeContent);
+        boolean conservativeNeutral = false;
+        String neutralReason = null;
 
-        // 1. 跨资产专项规则优先（处理同一新闻对 A 利好、对 B 利空的精准传导）
-        boolean fedHawk = containsAny(text, FED_HAWKISH);
+        // 1. 跨资产专项规则优先（升级：全面引入分句否定校验、Price-in 已计价排除与双重反转识别）
+        boolean fedHawk = hasEffectiveFedHawkish(safeTitle, safeContent);
         boolean fedDove = containsAnyUnnegated(text, FED_DOVISH);
-        boolean safeUp = containsAny(text, SAFE_HAVEN_UP);
-        boolean safeDown = containsAny(text, SAFE_HAVEN_DOWN);
-        boolean exportCtrl = containsAny(text, EXPORT_CONTROL);
-        boolean selfRel = containsAny(text, SELF_RELIANCE);
-        boolean pigUp = containsAny(text, PIG_UP);
-        boolean pigDown = containsAny(text, PIG_DOWN);
-        boolean pharmaBear = containsAny(text, PHARMA_BEAR);
-        boolean pharmaBull = containsAny(text, PHARMA_BULL);
+        boolean safeUp = containsAnyUnnegated(text, SAFE_HAVEN_UP);
+        boolean safeDown = containsAnyUnnegated(text, SAFE_HAVEN_DOWN);
+        boolean exportCtrlMentioned = containsAny(text, EXPORT_CONTROL);
+        boolean exportCtrlTitleNegated = containsAny(safeTitle, EXPORT_CONTROL)
+                && !containsAnyUnnegated(safeTitle, EXPORT_CONTROL);
+        boolean exportCtrlActive = !exportCtrlTitleNegated && containsAnyUnnegated(text, EXPORT_CONTROL);
+        boolean exportCtrlDoubleReversal = exportCtrlMentioned && !exportCtrlActive
+                && containsAny(text, DOUBLE_REVERSAL_EFFECTIVE_WORDS);
+        boolean exportCtrlNegated = exportCtrlMentioned && !exportCtrlActive && !exportCtrlDoubleReversal;
+        boolean selfRel = containsAnyUnnegated(text, SELF_RELIANCE);
+        boolean pigUp = containsAnyUnnegated(text, PIG_UP);
+        boolean pigDown = containsAnyUnnegated(text, PIG_DOWN);
+        boolean pharmaBear = containsAnyUnnegated(text, PHARMA_BEAR);
+        boolean pharmaBull = containsAnyUnnegated(text, PHARMA_BULL);
 
         if (safeUp && !safeDown) {
             putImpact(byCode, "518880", NewsRadarDTO.POLARITY_BULLISH, "避险需求/购金催化支撑金价", 92);
@@ -1200,15 +1406,35 @@ public final class NewsRadarRuleEngine {
             putImpact(byCode, "513180", NewsRadarDTO.POLARITY_BULLISH, "全球流动性改善利好港股外资回流", 78);
         }
 
-        if (exportCtrl && containsAny(text, "芯片", "半导体", "光刻机", "算力", "GPU")) {
-            if (selfRel) {
-                putImpact(byCode, "512480", NewsRadarDTO.POLARITY_BULLISH, "外部管制加速国产替代与自主可控逻辑", 90);
-                putImpact(byCode, "588000", NewsRadarDTO.POLARITY_BULLISH, "硬科技自主可控催化升温", 82);
-            } else {
-                putImpact(byCode, "512480", NewsRadarDTO.POLARITY_BEARISH, "外部出口管制带来产业链短期扰动", 86);
-            }
-            if (containsAny(text, "英伟达", "美股", "AMD", "博通")) {
-                putImpact(byCode, "513100", NewsRadarDTO.POLARITY_BEARISH, "美股芯片龙头海外需求预期承压", 80);
+        if (exportCtrlMentioned && containsAny(text, "芯片", "半导体", "光刻机", "算力", "GPU")) {
+            if (exportCtrlDoubleReversal) {
+                // 双重反转（如拒绝签署但允许自动生效）：严禁草率判单边，标为中性观察待 AI 精标拆解多空
+                putImpact(byCode, "512480", NewsRadarDTO.POLARITY_NEUTRAL,
+                        "涉华芯片管制现双重反转（拒签但允许自动生效），短期扰动与国产替代逻辑交织", 92);
+                putImpact(byCode, "588000", NewsRadarDTO.POLARITY_NEUTRAL,
+                        "外部芯片法案推进存在博弈，硬科技影响待结合细则观察", 84);
+                conservativeNeutral = true;
+                neutralReason = "涉华芯片管制出现双重反转（拒签但允许自动生效），多空传导复杂，待 AI 精标细化";
+            } else if (exportCtrlNegated) {
+                // 明确不签/取消/放弃出口限制：绝不可反判为利空半导体！
+                putImpact(byCode, "512480", NewsRadarDTO.POLARITY_NEUTRAL,
+                        "外部涉华芯片限制预期缓和（拒签/不签署表态），风险压制缓解待观察落地", 90);
+                if (containsAny(text, "科创", "自主可控", "AI芯片", "人工智能")) {
+                    putImpact(byCode, "588000", NewsRadarDTO.POLARITY_NEUTRAL,
+                            "外部芯片限制担忧边际缓和，硬科技情绪影响待结合后续动向观察", 82);
+                }
+                conservativeNeutral = true;
+                neutralReason = "外部芯片管制遭到明确否决/不签署表态，未形成单边利空冲击";
+            } else if (exportCtrlActive) {
+                if (selfRel) {
+                    putImpact(byCode, "512480", NewsRadarDTO.POLARITY_BULLISH, "外部管制加速国产替代与自主可控逻辑", 90);
+                    putImpact(byCode, "588000", NewsRadarDTO.POLARITY_BULLISH, "硬科技自主可控催化升温", 82);
+                } else {
+                    putImpact(byCode, "512480", NewsRadarDTO.POLARITY_BEARISH, "外部出口管制带来产业链短期扰动", 86);
+                }
+                if (containsAny(text, "英伟达", "美股", "AMD", "博通")) {
+                    putImpact(byCode, "513100", NewsRadarDTO.POLARITY_BEARISH, "美股芯片龙头海外需求预期承压", 80);
+                }
             }
         }
 
@@ -1259,8 +1485,9 @@ public final class NewsRadarRuleEngine {
 
             // 仅正文偶尔顺带提 1 次宽泛词且非 L1/L2 时，不贴标签，杜绝误关联
             boolean validBodyHit = bodyHit != null && (bodySignalStrength >= 2 || isMacroStrong);
+            // 若命中了已计价加息（如铝价研报背景段提“已充分计量加息”），不因正文顺带提“加息”触发海外/黄金 macroKeywords 误映射
             String macroHit = (titleHit == null && !codeHintHit && !validBodyHit && isMacroStrong && !foreignDomestic)
-                    ? firstMatchedKeyword(text, spec.macroKeywords()) : null;
+                    ? firstEffectiveMacroKeyword(safeTitle, safeContent, spec.macroKeywords()) : null;
 
             if (titleHit == null && !codeHintHit && !validBodyHit && macroHit == null) continue;
 
@@ -1285,16 +1512,75 @@ public final class NewsRadarRuleEngine {
                 direct = false;
             }
 
-            String dir = NewsRadarDTO.POLARITY_MIXED.equals(basePol.polarity())
+            String dir = conservativeNeutral || NewsRadarDTO.POLARITY_MIXED.equals(basePol.polarity())
                     ? NewsRadarDTO.POLARITY_NEUTRAL : basePol.polarity();
             String reason = buildImpactReason(spec, dir, trigger, direct);
             putImpact(byCode, spec.code(), dir, reason, rel);
         }
 
-        return byCode.values().stream()
+        List<ImpactTarget> sorted = byCode.values().stream()
                 .sorted(Comparator.comparingInt(ImpactTarget::relevanceScore).reversed())
                 .limit(6)
                 .toList();
+        return new ImpactAnalysisResult(sorted, conservativeNeutral, neutralReason);
+    }
+
+    /** 判断是否存在真实有效的美联储鹰派/加息冲击（排除否定修饰及“已充分计价/落地走出右侧”背景提及）。 */
+    private static boolean hasEffectiveFedHawkish(String title, String content) {
+        String text = (title == null ? "" : title) + "\n" + (content == null ? "" : content);
+        for (String kw : FED_HAWKISH) {
+            if (hasNonPricedInUnnegatedOccurrence(text, kw)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 过滤宏观看板关键词：排除被否定或处于已计价背景中的“加息”误触发海外宽基/黄金映射。 */
+    private static String firstEffectiveMacroKeyword(String title, String content, List<String> macroKeywords) {
+        if (macroKeywords == null || macroKeywords.isEmpty()) return null;
+        String text = (title == null ? "" : title) + "\n" + (content == null ? "" : content);
+        for (String kw : macroKeywords) {
+            if (kw == null || kw.isEmpty()) continue;
+            if ("加息".equals(kw) && !hasNonPricedInUnnegatedOccurrence(text, kw)) {
+                continue;
+            }
+            if (countKeywordMatches(text, kw) > 0) {
+                return kw;
+            }
+        }
+        return null;
+    }
+
+    /** 判断文本中“走强”是否全部被“美元/美债收益率”修饰（美元走强属于鹰派压制，不应算 A 股/黄金正向词）。 */
+    private static boolean isOnlyDollarOrYieldStrong(String text) {
+        if (text == null || text.isEmpty()) return false;
+        int from = 0;
+        boolean foundAny = false;
+        while (from <= text.length() - 2) {
+            int idx = text.indexOf("走强", from);
+            if (idx < 0) break;
+            foundAny = true;
+            String prefix = text.substring(Math.max(0, idx - 6), idx);
+            if (!prefix.contains("美元") && !prefix.contains("美债")) {
+                return false;
+            }
+            from = idx + 2;
+        }
+        return foundAny;
+    }
+
+    /** 检查关键词是否存在至少一处“未被否定，且所在子句未出现 Price-in/已计价/利空出尽”的实质出现。 */
+    private static boolean hasNonPricedInUnnegatedOccurrence(String text, String keyword) {
+        if (text == null || keyword == null || keyword.isEmpty()) return false;
+        String[] clauses = CLAUSE_SPLIT_PATTERN.split(text);
+        for (String clause : clauses) {
+            if (clause == null || !clause.contains(keyword)) continue;
+            if (!containsUnnegated(clause, keyword)) continue;
+            if (containsAny(clause, HAWKISH_PRICED_IN_WORDS)) continue;
+            return true;
+        }
+        return false;
     }
 
     private record BodyHit(String firstKeyword, int signalStrength) {}
@@ -1440,7 +1726,11 @@ public final class NewsRadarRuleEngine {
         };
     }
 
-    private static OverallPolarity resolveOverallPolarity(BasePolarity base, List<ImpactTarget> impacts) {
+    private static OverallPolarity resolveOverallPolarity(
+            BasePolarity base,
+            List<ImpactTarget> impacts,
+            boolean conservativeNeutral,
+            String neutralReason) {
         long bull = impacts.stream().filter(i -> NewsRadarDTO.POLARITY_BULLISH.equals(i.direction())).count();
         long bear = impacts.stream().filter(i -> NewsRadarDTO.POLARITY_BEARISH.equals(i.direction())).count();
         if (bull > 0 && bear > 0) {
@@ -1453,11 +1743,24 @@ public final class NewsRadarRuleEngine {
         if (bear > 0) {
             return new OverallPolarity(NewsRadarDTO.POLARITY_BEARISH, "利空", base.reason());
         }
+        if (conservativeNeutral) {
+            return new OverallPolarity(NewsRadarDTO.POLARITY_NEUTRAL, "中性",
+                    neutralReason != null ? neutralReason : "复杂/多空交织资讯，保持中性观察待 AI 精标");
+        }
         return new OverallPolarity(base.polarity(), base.label(), base.reason());
     }
 
-    private static ValidityInfo resolveValidity(String text, String tier, boolean sourceImportant, boolean hasTargets) {
-        if (containsAny(text, SHORT_TAPE_WORDS)) {
+    private static ValidityInfo resolveValidity(
+            String title,
+            String text,
+            String tier,
+            boolean sourceImportant,
+            boolean hasTargets,
+            boolean roundup) {
+        if (roundup) {
+            return new ValidityInfo(12, "早晚报/要闻汇总（12h）");
+        }
+        if (containsAny(title, SHORT_TAPE_WORDS) || containsAny(text, SHORT_TAPE_WORDS)) {
             return new ValidityInfo(12, "盘面短时效（12h）");
         }
         if (NewsRadarDTO.TIER_L1.equals(tier) && (containsAny(text,
@@ -1486,7 +1789,8 @@ public final class NewsRadarRuleEngine {
             String polarity,
             List<ImpactTarget> impacts,
             int validityHours,
-            boolean industryMilestone) {
+            boolean industryMilestone,
+            boolean roundup) {
         int score = switch (tier) {
             case NewsRadarDTO.TIER_L1 -> 56;
             case NewsRadarDTO.TIER_L2 -> 38;
@@ -1497,6 +1801,10 @@ public final class NewsRadarRuleEngine {
         if (!NewsRadarDTO.POLARITY_NEUTRAL.equals(polarity)) score += 12;
         if (!impacts.isEmpty()) score += Math.min(12, 6 + impacts.size() * 2);
         if (validityHours >= 72) score += 8;
+        if (roundup) {
+            // 聚合早晚报限顶 63 分：可进入 AI 精标候选池，但不会压过真正单事件 L1 政策霸占核心精选顶部
+            return Math.min(63, score);
+        }
         return Math.min(100, score);
     }
 
@@ -1619,14 +1927,171 @@ public final class NewsRadarRuleEngine {
         return -1;
     }
 
-    private static int findNearDuplicateIndex(List<String> keys, String candidate) {
-        for (int i = 0; i < keys.size(); i++) {
-            String existing = keys.get(i);
-            if (existing.equals(candidate) || titleSimilarity(existing, candidate) >= 0.72) {
+    /** 跨事件实体锚点表（用于同事件聚类，将不同媒体改写标题的同一突发事件合并为 1 条多源印证卡片）。 */
+    private static final List<String> EVENT_ENTITY_ANCHORS = List.of(
+            "特朗普", "拜登", "美联储", "鲍威尔", "普京", "泽连斯基", "乌克兰", "俄罗斯", "伊朗", "以色列", "中东",
+            "中国央行", "人民银行", "央行", "国务院", "政治局", "国常会", "财政部", "证监会", "发改委", "工信部", "商务部",
+            "日本央行", "欧洲央行", "英国央行", "韩国央行", "泰国央行",
+            "英伟达", "特斯拉", "苹果", "微软", "谷歌", "亚马逊", "华为", "中芯国际", "寒武纪",
+            "比亚迪", "宁德时代", "茅台", "腾讯", "阿里巴巴", "小米", "美团", "拼多多", "宇树", "Figure", "OpenAI", "DeepSeek",
+            "芯片管制", "法案", "关税", "降准", "降息", "加息", "逆回购", "非农", "通胀", "CPI", "PPI", "PMI", "GDP", "LPR",
+            "半导体", "芯片", "光刻机", "人形机器人", "机器人", "黄金", "金价", "原油", "油价", "铜价", "铝价",
+            "生猪", "猪价", "集采", "创新药", "分红", "回购", "增持", "平准", "汇金", "不签"
+    );
+
+    /** 互斥主体词（若两条新闻分别只含不同的国家/公司/央行主体，严禁误合并为同事件）。 */
+    private static final List<String> EXCLUSIVE_SUBJECTS = List.of(
+            "泰国", "韩国", "日本", "英国", "欧洲", "德国", "法国", "印度", "越南", "印尼", "澳洲", "加拿大", "巴西", "俄罗斯",
+            "宁德时代", "比亚迪", "特斯拉", "宇树", "Figure", "Optimus", "英伟达", "苹果", "微软", "华为", "小米", "腾讯", "阿里巴巴", "茅台", "中芯国际"
+    );
+
+    private static int findSameEventIndex(
+            List<AnalyzedNews> accepted,
+            List<String> keys,
+            String candidateTitle,
+            String candidateKey,
+            LocalDateTime candidateTime) {
+        for (int i = 0; i < accepted.size(); i++) {
+            if (keys.get(i).equals(candidateKey)) {
+                return i;
+            }
+            AnalyzedNews ex = accepted.get(i);
+            if (isSameEvent(ex.title(), candidateTitle, ex.publishedAt(), candidateTime)) {
                 return i;
             }
         }
         return -1;
+    }
+
+    /**
+     * 判断两条新闻是否属于同一突发事件（兼容不同媒体改写标题，单批与跨批次入库共用）。
+     */
+    public static boolean isSameEvent(
+            String titleA,
+            String titleB,
+            LocalDateTime timeA,
+            LocalDateTime timeB) {
+        if (titleA == null || titleB == null || titleA.isBlank() || titleB.isBlank()) return false;
+        if (timeA != null && timeB != null && Math.abs(Duration.between(timeA, timeB).toHours()) > 12) {
+            return false;
+        }
+        String normA = normalizeTitle(titleA);
+        String normB = normalizeTitle(titleB);
+        if (normA.isEmpty() || normB.isEmpty()) return false;
+        if (normA.equals(normB)) return true;
+
+        // 互斥主体护栏（优先于字符相似度：如「泰国央行维持基准利率不变」vs「韩国央行维持基准利率不变」绝不可误合并）
+        Set<String> subjA = extractExclusiveSubjects(titleA);
+        Set<String> subjB = extractExclusiveSubjects(titleB);
+        if (!subjA.isEmpty() && !subjB.isEmpty()) {
+            boolean sharesAny = false;
+            for (String s : subjA) {
+                if (subjB.contains(s)) {
+                    sharesAny = true;
+                    break;
+                }
+            }
+            if (!sharesAny) return false;
+        }
+
+        double rawSim = titleSimilarity(normA, normB);
+        if (isRoundupDigest(titleA, "") || isRoundupDigest(titleB, "")) {
+            return rawSim >= 0.72;
+        }
+        if (rawSim >= 0.70) return true;
+
+        String canonA = canonicalizeEventTitle(titleA);
+        String canonB = canonicalizeEventTitle(titleB);
+        if (titleSimilarity(canonA, canonB) >= 0.65) return true;
+
+        Set<String> anchorsA = extractEventAnchors(canonA);
+        Set<String> anchorsB = extractEventAnchors(canonB);
+        int sharedAnchors = intersectionSize(anchorsA, anchorsB);
+        if (sharedAnchors >= 3) {
+            return true;
+        }
+        if (sharedAnchors >= 2) {
+            double bigramOverlap = bigramOverlapCoeff(canonA, canonB);
+            return bigramOverlap >= 0.42;
+        }
+        return false;
+    }
+
+    /**
+     * 检测同事件后续报道是否带来了实质性新进展（例如新增“自动生效”反转信息或内容明显更完整），
+     * 若为 true 则在合并时刷新标题/正文并重置 ai_refined=0 重新走 AI 精标。
+     */
+    public static boolean hasMaterialProgression(
+            String oldTitle,
+            String oldContent,
+            String newTitle,
+            String newContent) {
+        String oldText = (oldTitle == null ? "" : oldTitle) + "\n" + (oldContent == null ? "" : oldContent);
+        String newText = (newTitle == null ? "" : newTitle) + "\n" + (newContent == null ? "" : newContent);
+        boolean oldHasReversal = containsAny(oldText, DOUBLE_REVERSAL_EFFECTIVE_WORDS);
+        boolean newHasReversal = containsAny(newText, DOUBLE_REVERSAL_EFFECTIVE_WORDS);
+        if (!oldHasReversal && newHasReversal) {
+            return true;
+        }
+        if (oldHasReversal && !newHasReversal) {
+            return false;
+        }
+        int oldLen = oldContent == null ? 0 : oldContent.length();
+        int newLen = newContent == null ? 0 : newContent.length();
+        return newLen > oldLen + 60;
+    }
+
+    private static String canonicalizeEventTitle(String title) {
+        String s = title == null ? "" : title;
+        s = s.replaceAll("拒绝签署|不会签署|不签署|拒签|不签", "不签")
+                .replaceAll("涉华AI芯片出口管制|涉华芯片出口管制|AI芯片出口管制|芯片出口管制|出口管制|芯片管制|芯片限制|出口限制", "芯片管制")
+                .replaceAll("涉华|对华|中美", "涉华")
+                .replaceAll("下调存款准备金率|降准", "降准")
+                .replaceAll("下调基准利率|下调政策利率|降息", "降息")
+                .replaceAll("态度再反转|态度反转|最新回应|重磅|突发|快讯|速递|改口称|改口|发文称|发文|警告称|警告|表示|宣布|知情人士称|消息人士称|外媒称|据报道", "");
+        return normalizeTitle(s);
+    }
+
+    private static Set<String> extractEventAnchors(String canonTitle) {
+        Set<String> out = new LinkedHashSet<>();
+        if (canonTitle == null || canonTitle.isEmpty()) return out;
+        String lower = canonTitle.toLowerCase(Locale.ROOT);
+        for (String a : EVENT_ENTITY_ANCHORS) {
+            if (lower.contains(a.toLowerCase(Locale.ROOT))) {
+                out.add(a);
+            }
+        }
+        return out;
+    }
+
+    private static Set<String> extractExclusiveSubjects(String title) {
+        Set<String> out = new LinkedHashSet<>();
+        if (title == null || title.isEmpty()) return out;
+        String lower = title.toLowerCase(Locale.ROOT);
+        for (String s : EXCLUSIVE_SUBJECTS) {
+            if (lower.contains(s.toLowerCase(Locale.ROOT))) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    private static int intersectionSize(Set<String> a, Set<String> b) {
+        int c = 0;
+        for (String x : a) {
+            if (b.contains(x)) c++;
+        }
+        return c;
+    }
+
+    private static double bigramOverlapCoeff(String a, String b) {
+        if (a == null || b == null || a.length() < 2 || b.length() < 2) return 0.0;
+        Set<String> ga = new LinkedHashSet<>();
+        Set<String> gb = new LinkedHashSet<>();
+        for (int i = 0; i <= a.length() - 2; i++) ga.add(a.substring(i, i + 2));
+        for (int i = 0; i <= b.length() - 2; i++) gb.add(b.substring(i, i + 2));
+        int min = Math.min(ga.size(), gb.size());
+        return min == 0 ? 0.0 : (double) intersectionSize(ga, gb) / min;
     }
 
     private static String normalizeTitle(String title) {
@@ -1722,14 +2187,65 @@ public final class NewsRadarRuleEngine {
         return false;
     }
 
+    /**
+     * 子句级未否定匹配：遍历关键词的所有出现位置，在当前子句内向前回看至多 28 字（遇标点截断，跨过书名号），
+     * 排除“不仅/不断/不过”等非否定组合，并检查同子句后置否定（如“出口管制法案没有必要/遭否决”）。
+     */
     private static boolean containsUnnegated(String text, String keyword) {
-        int idx = text.indexOf(keyword);
-        if (idx < 0) return false;
-        String prefix = text.substring(Math.max(0, idx - 4), idx);
-        for (String neg : NEGATION_PREFIXES) {
-            if (prefix.endsWith(neg)) return false;
+        if (text == null || keyword == null || keyword.isEmpty()) return false;
+        int from = 0;
+        int len = keyword.length();
+        while (from <= text.length() - len) {
+            int idx = text.indexOf(keyword, from);
+            if (idx < 0) break;
+            if (!isNegatedAt(text, idx, len)) {
+                return true;
+            }
+            from = idx + len;
         }
-        return true;
+        return false;
+    }
+
+    private static boolean isNegatedAt(String text, int idx, int kwLen) {
+        int start = Math.max(0, idx - 28);
+        for (int i = idx - 1; i >= start; i--) {
+            char c = text.charAt(i);
+            if (c == '，' || c == '。' || c == '；' || c == '！' || c == '？' || c == '：'
+                    || c == ',' || c == ';' || c == ':' || c == '\n'
+                    || c == '（' || c == '）' || c == '(' || c == ')') {
+                start = i + 1;
+                break;
+            }
+        }
+        String prefix = text.substring(start, idx);
+        if (!prefix.isEmpty()) {
+            String cleaned = prefix;
+            for (String safe : NON_NEGATION_BU_WORDS) {
+                cleaned = cleaned.replace(safe, "");
+            }
+            for (String neg : NEGATION_WORDS) {
+                if (cleaned.contains(neg)) {
+                    return true;
+                }
+            }
+        }
+        // 后置否定（如「该芯片出口管制法案没有必要/遭否决/未通过」）
+        int afterStart = Math.min(text.length(), idx + kwLen);
+        int afterEnd = Math.min(text.length(), afterStart + 14);
+        for (int i = afterStart; i < afterEnd; i++) {
+            char c = text.charAt(i);
+            if (c == '，' || c == '。' || c == '；' || c == '！' || c == '？' || c == '\n') {
+                afterEnd = i;
+                break;
+            }
+        }
+        if (afterEnd > afterStart) {
+            String suffix = text.substring(afterStart, afterEnd);
+            if (containsAny(suffix, "没有必要", "毫无必要", "被否决", "遭否决", "未通过", "作废", "取消", "豁免", "解除")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String stripFundBrand(String name) {

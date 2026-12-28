@@ -117,6 +117,25 @@ public class PortfolioRepository {
                 Long.class);
     }
 
+    /** 查询全站所有活跃实盘持仓的原始代码与名称（供新闻雷达 AI 精标优先级队列提权）。 */
+    public java.util.Map<String, String> findAllActiveHoldingCodeToName() {
+        try {
+            java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
+            jdbcTemplate.query(
+                    "SELECT raw_code, name FROM user_portfolio_holding WHERE shares > 0 AND raw_code IS NOT NULL AND raw_code <> ''",
+                    rs -> {
+                        String code = rs.getString("raw_code");
+                        String name = rs.getString("name");
+                        if (code != null && !code.isBlank()) {
+                            out.putIfAbsent(code.trim(), name == null ? code.trim() : name.trim());
+                        }
+                    });
+            return out;
+        } catch (RuntimeException ignored) {
+            return java.util.Map.of();
+        }
+    }
+
     public void upsertAccount(AccountRow row) {
         jdbcTemplate.update("""
                 INSERT INTO user_portfolio_account

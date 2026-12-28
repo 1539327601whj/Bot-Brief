@@ -17,7 +17,9 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -55,18 +57,32 @@ public class NewsRadarRepository {
         if (items == null || items.isEmpty()) return new UpsertSummary(0, 0, List.of());
         int inserted = 0;
         int updated = 0;
-        List<String> newFps = new java.util.ArrayList<>();
+        List<String> newFps = new ArrayList<>();
+
+        // 加载近 12 小时内已入库记录，支持跨批次同事件聚类合并（防止不同媒体改写标题刷屏核心精选与重复烧 AI 配额）
+        LocalDateTime earliestIncoming = items.stream()
+                .map(AnalyzedNews::publishedAt)
+                .filter(java.util.Objects::nonNull)
+                .min(LocalDateTime::compareTo)
+                .orElse(LocalDateTime.now());
+        List<StoredNewsRow> recentPool = new ArrayList<>(queryRecentForEventDedup(earliestIncoming.minusHours(12), 260));
+
         for (AnalyzedNews item : items) {
             try {
                 Optional<StoredNewsRow> existingOpt = findByFingerprint(item.fingerprint());
                 if (existingOpt.isEmpty()) {
+                    existingOpt = findSameEventInPool(recentPool, item);
+                }
+                if (existingOpt.isEmpty()) {
                     insertOne(item);
                     inserted++;
                     newFps.add(item.fingerprint());
+                    findByFingerprint(item.fingerprint()).ifPresent(recentPool::add);
                 } else {
                     StoredNewsRow existing = existingOpt.get();
                     if (mergeAndUpdateIfImproved(existing, item)) {
                         updated++;
+                        findById(existing.id()).ifPresent(refreshed -> replaceInPool(recentPool, refreshed));
                     }
                 }
             } catch (Exception e) {
@@ -74,6 +90,52 @@ public class NewsRadarRepository {
             }
         }
         return new UpsertSummary(inserted, updated, newFps);
+    }
+
+    public Optional<StoredNewsRow> findById(Long id) {
+        if (id == null) return Optional.empty();
+        List<StoredNewsRow> rows = jdbcTemplate.query(
+                "SELECT " + SELECT_COLS + "FROM market_news_item WHERE id = ?",
+                (rs, i) -> mapRow(rs),
+                id);
+        return rows.stream().findFirst();
+    }
+
+    private List<StoredNewsRow> queryRecentForEventDedup(LocalDateTime since, int limit) {
+        try {
+            return jdbcTemplate.query(
+                    "SELECT " + SELECT_COLS + "FROM market_news_item WHERE published_at >= ? "
+                            + "ORDER BY published_at DESC LIMIT ?",
+                    (rs, i) -> mapRow(rs),
+                    Timestamp.valueOf(since),
+                    Math.max(20, Math.min(400, limit)));
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    private static Optional<StoredNewsRow> findSameEventInPool(List<StoredNewsRow> pool, AnalyzedNews incoming) {
+        if (pool == null || pool.isEmpty() || incoming == null) return Optional.empty();
+        for (StoredNewsRow row : pool) {
+            if (row == null || row.news() == null) continue;
+            if (NewsRadarRuleEngine.isSameEvent(
+                    row.news().title(), incoming.title(),
+                    row.news().publishedAt(), incoming.publishedAt())) {
+                return Optional.of(row);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static void replaceInPool(List<StoredNewsRow> pool, StoredNewsRow updated) {
+        if (pool == null || updated == null) return;
+        for (int i = 0; i < pool.size(); i++) {
+            if (updated.id().equals(pool.get(i).id())) {
+                pool.set(i, updated);
+                return;
+            }
+        }
+        pool.add(updated);
     }
 
     public Optional<StoredNewsRow> findByFingerprint(String fingerprint) {
@@ -135,7 +197,10 @@ public class NewsRadarRepository {
 
         boolean sourceAdded = mergedSources.size() > ex.corroboratedSources().size();
         boolean stockAdded = mergedStocks.size() > (ex.stockCodes() == null ? 0 : ex.stockCodes().size());
-        boolean betterContent = incoming.content() != null && incoming.content().length() > ex.content().length() + 15;
+        boolean progression = NewsRadarRuleEngine.hasMaterialProgression(
+                ex.title(), ex.content(), incoming.title(), incoming.content());
+        boolean betterContent = progression
+                || (incoming.content() != null && incoming.content().length() > ex.content().length() + 15);
         boolean betterUrl = (ex.url() == null || ex.url().isBlank()) && incoming.url() != null && !incoming.url().isBlank();
         boolean upgradedImportant = !ex.sourceImportant() && incoming.sourceImportant();
 
@@ -143,28 +208,67 @@ public class NewsRadarRepository {
             return false;
         }
         int newScore = Math.min(100, Math.max(ex.importanceScore(), incoming.importanceScore()) + (sourceAdded ? 8 : 0));
+        String newTitle = progression ? incoming.title() : ex.title();
         String newContent = betterContent ? incoming.content() : ex.content();
         String newUrl = betterUrl ? incoming.url() : ex.url();
         boolean newImp = ex.sourceImportant() || incoming.sourceImportant();
 
-        jdbcTemplate.update("""
-                UPDATE market_news_item
-                   SET corroborated_sources = ?,
-                       content = ?,
-                       url = ?,
-                       importance_score = ?,
-                       source_important = ?,
-                       stock_codes = ?,
-                       updated_at = CURRENT_TIMESTAMP
-                 WHERE id = ?
-                """,
-                String.join(",", mergedSources),
-                newContent,
-                newUrl,
-                newScore,
-                newImp ? 1 : 0,
-                formatCodeCsv(List.copyOf(mergedStocks)),
-                existingRow.id());
+        if (progression) {
+            // 同事件出现反转/实质新进展（如补充了“允许自动生效”），更新最新标题/正文与规则字段并重置 ai_refined=0 重新走 AI 精标
+            jdbcTemplate.update("""
+                    UPDATE market_news_item
+                       SET title = ?,
+                           content = ?,
+                           corroborated_sources = ?,
+                           url = ?,
+                           importance_score = ?,
+                           source_important = ?,
+                           polarity = ?,
+                           polarity_label = ?,
+                           polarity_reason = ?,
+                           impacts_json = ?,
+                           target_codes = ?,
+                           lead_etf_code = ?,
+                           stock_codes = ?,
+                           ai_refined = 0,
+                           ai_note = NULL,
+                           updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?
+                    """,
+                    newTitle,
+                    newContent,
+                    String.join(",", mergedSources),
+                    newUrl,
+                    newScore,
+                    newImp ? 1 : 0,
+                    incoming.polarity(),
+                    incoming.polarityLabel(),
+                    incoming.polarityReason(),
+                    writeJson(incoming.impacts()),
+                    incoming.targetCodesCsv(),
+                    incoming.leadEtfCode(),
+                    formatCodeCsv(List.copyOf(mergedStocks)),
+                    existingRow.id());
+        } else {
+            jdbcTemplate.update("""
+                    UPDATE market_news_item
+                       SET corroborated_sources = ?,
+                           content = ?,
+                           url = ?,
+                           importance_score = ?,
+                           source_important = ?,
+                           stock_codes = ?,
+                           updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?
+                    """,
+                    String.join(",", mergedSources),
+                    newContent,
+                    newUrl,
+                    newScore,
+                    newImp ? 1 : 0,
+                    formatCodeCsv(List.copyOf(mergedStocks)),
+                    existingRow.id());
+        }
         return true;
     }
 
@@ -244,16 +348,80 @@ public class NewsRadarRepository {
 
     /** 查出尚未做过 DeepSeek 精标的高权重 L1 / 标红 / 产业商业化 / 自定义监控词重磅新闻。 */
     public List<StoredNewsRow> findUnrefinedHighPriority(LocalDateTime since, int limit) {
+        return findUnrefinedHighPriority(since, limit, Set.of(), LocalDateTime.now().minusMinutes(3));
+    }
+
+    /**
+     * 按业务优先级拉取待 DeepSeek 精标队列（含失败重试态 ai_refined IN (3, 4) 冷却复捞）：
+     * 持仓命中单事件 > 自定义监控词 > L1 单事件 > 核心精选高分单事件 > 聚合早晚报；同级优先首次尝试与高分最新。
+     */
+    public List<StoredNewsRow> findUnrefinedHighPriority(
+            LocalDateTime since,
+            int limit,
+            Set<String> priorityTargetCodes,
+            LocalDateTime retryCooldownBefore) {
         int lim = Math.max(1, Math.min(20, limit));
-        return jdbcTemplate.query(
+        int poolLim = Math.max(lim * 5, 45);
+        LocalDateTime retryCutoff = retryCooldownBefore == null ? LocalDateTime.now().minusMinutes(3) : retryCooldownBefore;
+        List<StoredNewsRow> pool = jdbcTemplate.query(
                 "SELECT " + SELECT_COLS + "FROM market_news_item "
-                        + "WHERE ai_refined = 0 AND published_at >= ? "
-                        + "  AND (tier = 'L1' OR source_important = 1 OR importance_score >= 62 OR raw_tags LIKE '%监控词:%') "
-                        + "ORDER BY CASE WHEN raw_tags LIKE '%监控词:%' THEN 0 ELSE 1 END, "
+                        + "WHERE (ai_refined = 0 OR (ai_refined IN (3, 4) AND updated_at <= ?)) "
+                        + "  AND published_at >= ? "
+                        + "  AND (tier = 'L1' OR source_important = 1 OR importance_score >= 58 OR raw_tags LIKE '%监控词:%') "
+                        + "ORDER BY CASE WHEN ai_refined = 0 THEN 0 ELSE 1 END, "
                         + "         importance_score DESC, published_at DESC LIMIT ?",
                 (rs, i) -> mapRow(rs),
+                Timestamp.valueOf(retryCutoff),
                 Timestamp.valueOf(since),
-                lim);
+                poolLim);
+        return sortRefineCandidatesByPriority(pool, priorityTargetCodes, lim);
+    }
+
+    /** 纯函数优先级排序：持仓单事件 > 监控词 > L1 单事件 > 核心精选单事件 > 聚合早晚报（便于单测精确验证）。 */
+    static List<StoredNewsRow> sortRefineCandidatesByPriority(
+            List<StoredNewsRow> pool,
+            Set<String> priorityTargetCodes,
+            int limit) {
+        if (pool == null || pool.isEmpty()) return List.of();
+        Set<String> held = priorityTargetCodes == null ? Set.of() : priorityTargetCodes;
+        return pool.stream()
+                .sorted(Comparator
+                        .comparingInt((StoredNewsRow r) -> computeRefinePriorityBucket(r.news(), held))
+                        .thenComparing(Comparator.comparingInt((StoredNewsRow r) -> r.news().importanceScore()).reversed())
+                        .thenComparing(r -> r.news().publishedAt(), Comparator.reverseOrder()))
+                .limit(Math.max(1, limit))
+                .toList();
+    }
+
+    private static int computeRefinePriorityBucket(AnalyzedNews n, Set<String> heldCodes) {
+        if (n == null) return 99;
+        boolean roundup = NewsRadarRuleEngine.isRoundupDigest(n.title(), n.content());
+        boolean hitsHolding = hitsPriorityCode(n, heldCodes);
+        boolean hitsWatch = NewsRadarRuleEngine.hasWatchKeywordTag(n.rawTags());
+        if (hitsHolding && !roundup) return 0;
+        if (hitsWatch) return 1;
+        if (NewsRadarDTO.TIER_L1.equals(n.tier()) && !roundup) return 2;
+        if ((n.importanceScore() >= 62 || n.sourceImportant()) && !roundup) return 3;
+        if (hitsHolding) return 4;
+        if (!roundup) return 5;
+        return 6;
+    }
+
+    private static boolean hitsPriorityCode(AnalyzedNews n, Set<String> heldCodes) {
+        if (n == null || heldCodes == null || heldCodes.isEmpty()) return false;
+        if (n.impacts() != null) {
+            for (ImpactTarget it : n.impacts()) {
+                if (it.relevanceScore() >= 76 && heldCodes.contains(it.code())) {
+                    return true;
+                }
+            }
+        }
+        if (n.stockCodes() != null) {
+            for (String sc : n.stockCodes()) {
+                if (heldCodes.contains(sc)) return true;
+            }
+        }
+        return false;
     }
 
     /** 回写 DeepSeek 语义精标结果（更新方向、传导逻辑、有效时长与受影响 ETF 列表）。 */
@@ -273,18 +441,20 @@ public class NewsRadarRepository {
             for (ImpactTarget it : impacts) codesCsv.append(it.code()).append(",");
         }
         String leadEtf = (impacts != null && !impacts.isEmpty()) ? impacts.get(0).code() : null;
+        String safeReason = aiNote != null && aiNote.length() > 250 ? aiNote.substring(0, 249) + "…" : aiNote;
         jdbcTemplate.update("""
                 UPDATE market_news_item
                    SET ai_refined = 1,
                        ai_note = ?,
                        polarity = ?,
                        polarity_label = ?,
+                       polarity_reason = COALESCE(?, polarity_reason),
                        validity_hours = ?,
                        valid_until = ?,
                        validity_label = ?,
                        impacts_json = ?,
                        target_codes = ?,
-                       lead_etf_code = COALESCE(?, lead_etf_code),
+                       lead_etf_code = ?,
                        importance_score = ?,
                        updated_at = CURRENT_TIMESTAMP
                  WHERE id = ?
@@ -292,6 +462,7 @@ public class NewsRadarRepository {
                 aiNote,
                 polarity,
                 polarityLabel,
+                safeReason,
                 validityHours,
                 Timestamp.valueOf(validUntil),
                 validityLabel,
@@ -302,18 +473,40 @@ public class NewsRadarRepository {
                 id);
     }
 
-    /** 标记该条重磅新闻已尝试过 DeepSeek 精标（未采纳/跳过，ai_refined=2），防止下轮定时爬虫死循环重复扣额。 */
-    public void markAiRefineAttempted(Long id) {
-        jdbcTemplate.update(
-                "UPDATE market_news_item SET ai_refined = 2, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND ai_refined = 0",
-                id);
+    /**
+     * 标记精标失败后的重试状态机（0 -> 3 -> 4 -> 2），防止因单次 JSON 截断或漏返永久跳过重要新闻：
+     * - immediateGiveUp=true（明确合规拦截等）直接置 2；
+     * - 否则允许最多 3 次尝试（0→3→4→2），重试期间处于 3/4 态，冷却 3 分钟后自动复捞。
+     */
+    public void markAiRefineRetryOrGiveUp(Long id, boolean immediateGiveUp) {
+        if (immediateGiveUp) {
+            jdbcTemplate.update(
+                    "UPDATE market_news_item SET ai_refined = 2, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND ai_refined <> 1",
+                    id);
+            return;
+        }
+        jdbcTemplate.update("""
+                UPDATE market_news_item
+                   SET ai_refined = CASE
+                                        WHEN ai_refined = 0 THEN 3
+                                        WHEN ai_refined = 3 THEN 4
+                                        ELSE 2
+                                    END,
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ? AND ai_refined IN (0, 3, 4)
+                """, id);
     }
 
-    /** 统计今日已消耗的 DeepSeek 精标条数（持久化口径，容器重启不重置；使用范围谓词走索引）。 */
+    /** 兼容旧调用：标记该条重磅新闻进入重试或跳过状态。 */
+    public void markAiRefineAttempted(Long id) {
+        markAiRefineRetryOrGiveUp(id, false);
+    }
+
+    /** 统计今日已成功消耗的 DeepSeek 精标条数（仅计 ai_refined=1 成功项，瞬时截断/重试不白扣全天配额）。 */
     public int countAiRefinedOnDate(LocalDate date) {
         if (date == null) return 0;
         Integer cnt = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM market_news_item WHERE ai_refined IN (1, 2) AND updated_at >= ? AND updated_at < ?",
+                "SELECT COUNT(*) FROM market_news_item WHERE ai_refined = 1 AND updated_at >= ? AND updated_at < ?",
                 Integer.class,
                 Timestamp.valueOf(date.atStartOfDay()),
                 Timestamp.valueOf(date.plusDays(1).atStartOfDay()));

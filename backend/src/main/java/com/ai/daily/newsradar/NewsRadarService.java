@@ -366,13 +366,13 @@ public class NewsRadarService {
                 purgeStoredNoise(7);
             }
 
-            // 异步非阻塞后处理：L1/标红重磅 DeepSeek 语义精标 + 持仓 L1 重磅突发直推（不阻塞主爬虫返回）
+            // 异步非阻塞后处理：高优先级/持仓重磅 DeepSeek 语义精标 + 持仓 L1 重磅突发直推（不阻塞主爬虫返回）
             if (summary.inserted() > 0 || summary.updated() > 0) {
                 final LocalDateTime snapNow = now;
                 asyncPostWorker.submit(() -> {
                     try {
                         if (aiRefiner != null && aiRefiner.remainingQuota() > 0) {
-                            aiRefiner.refinePendingBatch(4);
+                            aiRefiner.refinePendingBatch(NewsRadarAiRefiner.MAX_BATCH_SIZE);
                         }
                         if (breakingAlertService != null) {
                             List<StoredNewsRow> recent = repository.queryPublishedSince(snapNow.minusHours(2), 30);

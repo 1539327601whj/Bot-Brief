@@ -145,7 +145,7 @@ public class NewsRadarController {
 
     @PostMapping("/ai-refine")
     public Result<AiRefineResponse> aiRefine(
-            @RequestParam(name = "batch", defaultValue = "6") int batch) {
+            @RequestParam(name = "batch", defaultValue = "8") int batch) {
         if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
             return Result.error(403, "公开 Demo 账户为只读演示，登录正式账户后可触发 AI 语义精标。");
         }

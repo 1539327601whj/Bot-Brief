@@ -273,3 +273,14 @@ warehouse:
   shared-cooldown-cache-ms: ${WAREHOUSE_SHARED_COOLDOWN_CACHE_MS:1000}
   # 批量任务允许启动的最早时刻（小时，0–23）。17 点前不跑批量。
   batch-start-hour: ${WAREHOUSE_BATCH_START_HOUR:17}
+
+# 「实时资讯雷达」多源抓取与 DeepSeek 批量语义精标配置
+news:
+  radar:
+    scheduler-enabled: ${NEWS_RADAR_SCHEDULER_ENABLED:true}
+    # 每日 DeepSeek 精标条数硬上限（deepseek-v4-flash 单批 8 条极低成本，200 条可覆盖几乎全部核心精选与持仓重磅）
+    ai-refine-daily-limit: ${NEWS_RADAR_AI_REFINE_DAILY_LIMIT:200}
+    ai-timeout-ms: ${NEWS_RADAR_AI_TIMEOUT_MS:40000}
+    ai-refine-scheduler-enabled: ${NEWS_RADAR_AI_REFINE_SCHEDULER_ENABLED:true}
+    ai-refine-cron: ${NEWS_RADAR_AI_REFINE_CRON:45 */2 * * * *}
+    breaking-push-enabled: ${NEWS_RADAR_BREAKING_PUSH_ENABLED:true}

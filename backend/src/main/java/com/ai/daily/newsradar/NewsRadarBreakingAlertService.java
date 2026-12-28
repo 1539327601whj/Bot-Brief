@@ -55,6 +55,10 @@ public class NewsRadarBreakingAlertService {
     private final PushDispatcher pushDispatcher;
     @Nullable
     private final PushLogService pushLogService;
+    @Nullable
+    private final NewsRadarAiRefiner aiRefiner;
+    @Nullable
+    private final NewsRadarRepository newsRadarRepository;
 
     @Value("${news.radar.breaking-push-enabled:true}")
     private boolean enabled = true;
@@ -68,29 +72,33 @@ public class NewsRadarBreakingAlertService {
             PortfolioRepository portfolioRepository,
             PushChannelService pushChannelService,
             PushDispatcher pushDispatcher,
-            @Nullable PushLogService pushLogService) {
+            @Nullable PushLogService pushLogService,
+            @Nullable NewsRadarAiRefiner aiRefiner,
+            @Nullable NewsRadarRepository newsRadarRepository) {
         this.portfolioRepository = portfolioRepository;
         this.pushChannelService = pushChannelService;
         this.pushDispatcher = pushDispatcher;
         this.pushLogService = pushLogService;
+        this.aiRefiner = aiRefiner;
+        this.newsRadarRepository = newsRadarRepository;
     }
 
     NewsRadarBreakingAlertService(
             PortfolioRepository portfolioRepository,
             PushChannelService pushChannelService,
             PushDispatcher pushDispatcher) {
-        this(portfolioRepository, pushChannelService, pushDispatcher, null);
+        this(portfolioRepository, pushChannelService, pushDispatcher, null, null, null);
     }
 
     public int inspectAndDispatch(List<StoredNewsRow> recentRows, LocalDateTime now) {
         if (!enabled || recentRows == null || recentRows.isEmpty()) return 0;
         resetIfNewDay(now.toLocalDate());
 
-        // 1. 先筛选符合高门槛标准的突发新闻
+        // 1. 先筛选符合高门槛标准的突发新闻（未精标的保守中性 L1 也进入校验，交由 AI 即时精标定夺；已精标仍为中性则直接跳过）
         List<StoredNewsRow> breaking = recentRows.stream()
                 .filter(r -> r.news() != null)
                 .filter(r -> NewsRadarDTO.TIER_L1.equals(r.news().tier()))
-                .filter(r -> !NewsRadarDTO.POLARITY_NEUTRAL.equals(r.news().polarity()))
+                .filter(r -> !r.news().aiRefined() || !NewsRadarDTO.POLARITY_NEUTRAL.equals(r.news().polarity()))
                 .filter(r -> r.news().corroboratedSources().size() >= 2 || r.news().importanceScore() >= 82)
                 .filter(r -> r.news().publishedAt() != null && !r.news().publishedAt().isBefore(now.minusHours(2)))
                 .toList();
@@ -98,6 +106,9 @@ public class NewsRadarBreakingAlertService {
 
         List<AccountRow> accounts = portfolioRepository.findPushEnabledAccounts();
         if (accounts.isEmpty()) return 0;
+
+        // 本轮推送内对同一条未精标新闻只触发一次即时 AI 精标，避免多用户重复调用
+        Map<Long, StoredNewsRow> verifiedRowsCache = new LinkedHashMap<>();
 
         int dispatchedTotal = 0;
         for (AccountRow acc : accounts) {
@@ -124,12 +135,35 @@ public class NewsRadarBreakingAlertService {
             List<PushChannel> channels = resolveChannels(userId, acc.pushChannelIdsJson());
             if (channels.isEmpty()) continue;
 
-            for (StoredNewsRow row : breaking) {
+            for (StoredNewsRow candidate : breaking) {
                 if (userCounter.get() >= MAX_DAILY_ALERTS_PER_USER) break;
-                String dedupKey = userId + "|" + row.news().fingerprint();
+                String dedupKey = userId + "|" + candidate.news().fingerprint();
                 if (sentKeys.contains(dedupKey)) continue;
 
-                NewsItemView view = NewsRadarRuleEngine.toView(row.id(), row.news(), now, holdingMap);
+                // 先用当前视图粗判是否命中该用户持仓，未命中则不耗即时 AI 精标
+                NewsItemView preView = NewsRadarRuleEngine.toView(candidate.id(), candidate.news(), now, holdingMap);
+                if (!preView.hitsUserHolding()) continue;
+
+                // 强制 AI 精标门禁：推送前未精标则立即同步精标并复核，严防把规则误判的假利空/假利好直推到手机
+                StoredNewsRow verifiedRow = verifyWithAiBeforePush(candidate, verifiedRowsCache);
+                if (verifiedRow == null || verifiedRow.news() == null) continue;
+                if (aiRefiner != null && !verifiedRow.news().aiRefined()) {
+                    log.info("持仓 L1 突发推送拦截（尚未完成 AI 精标复核，防误报）：id={} title={}",
+                            verifiedRow.id(), verifiedRow.news().title());
+                    continue;
+                }
+                if (NewsRadarDTO.POLARITY_NEUTRAL.equals(verifiedRow.news().polarity())) {
+                    log.debug("持仓 L1 突发推送跳过（复核后为中性无需突发打扰）：id={} title={}",
+                            verifiedRow.id(), verifiedRow.news().title());
+                    continue;
+                }
+                if (!verifiedRow.news().aiRefined()
+                        && NewsRadarRuleEngine.isHighAmbiguityForUnrefinedPush(
+                                verifiedRow.news().title(), verifiedRow.news().content())) {
+                    continue;
+                }
+
+                NewsItemView view = NewsRadarRuleEngine.toView(verifiedRow.id(), verifiedRow.news(), now, holdingMap);
                 if (!view.hitsUserHolding()) continue;
 
                 if (sentKeys.add(dedupKey)) {
@@ -146,9 +180,9 @@ public class NewsRadarBreakingAlertService {
                     virtualReport.setCreatedAt(now);
 
                     int ok = 0;
-                    String fpShort = row.news().fingerprint() != null && row.news().fingerprint().length() > 16
-                            ? row.news().fingerprint().substring(0, 16)
-                            : String.valueOf(row.news().fingerprint());
+                    String fpShort = verifiedRow.news().fingerprint() != null && verifiedRow.news().fingerprint().length() > 16
+                            ? verifiedRow.news().fingerprint().substring(0, 16)
+                            : String.valueOf(verifiedRow.news().fingerprint());
                     for (PushChannel ch : channels) {
                         Long logId = null;
                         if (pushLogService != null) {
@@ -183,6 +217,29 @@ public class NewsRadarBreakingAlertService {
             }
         }
         return dispatchedTotal;
+    }
+
+    private StoredNewsRow verifyWithAiBeforePush(StoredNewsRow row, Map<Long, StoredNewsRow> cache) {
+        if (row == null || row.news() == null) return null;
+        if (row.news().aiRefined() || aiRefiner == null) {
+            return row;
+        }
+        if (row.id() != null && cache.containsKey(row.id())) {
+            return cache.get(row.id());
+        }
+        StoredNewsRow latest = row;
+        try {
+            aiRefiner.refineSpecificRows(List.of(row));
+            if (newsRadarRepository != null && row.id() != null) {
+                latest = newsRadarRepository.findById(row.id()).orElse(row);
+            }
+        } catch (Exception e) {
+            log.warn("突发推送前即时 AI 精标复核失败 id={}: {}", row.id(), e.getMessage());
+        }
+        if (row.id() != null) {
+            cache.put(row.id(), latest);
+        }
+        return latest;
     }
 
     private List<PushChannel> resolveChannels(Long userId, String channelIdsJson) {
