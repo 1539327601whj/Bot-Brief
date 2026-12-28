@@ -172,16 +172,26 @@ public class GlobalBenchmarkKlineService {
         });
     }
 
-    /** 工作日 08:30（美股收盘后）自动增量更新全部 12 项跨市场日 K。 */
+    /** 交易日 08:30（美股收盘后）自动增量更新全部 12 项跨市场日 K。 */
     @Scheduled(cron = "0 30 8 * * MON-FRI", zone = "Asia/Shanghai")
     public void scheduledMorningSync() {
+        LocalDate today = LocalDate.now(SHANGHAI);
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            log.debug("休市日跳过早盘前跨市场日 K 同步 date={}", today);
+            return;
+        }
         log.info("触发早盘前（08:30）全球跨市场日 K 自动增量同步");
         syncAll(false);
     }
 
-    /** 工作日 15:40（A 股/港股收盘后）自动增量更新全部 12 项跨市场日 K。 */
-    @Scheduled(cron = "0 40 15 * * MON-FRI", zone = "Asia/Shanghai")
+    /** 交易日 15:40（A 股/港股收盘后）自动增量更新全部 12 项跨市场日 K。 */
+    @Scheduled(cron = "0 33 15 * * MON-FRI", zone = "Asia/Shanghai")
     public void scheduledPostCloseSync() {
+        LocalDate today = LocalDate.now(SHANGHAI);
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            log.debug("休市日跳过盘后跨市场日 K 同步 date={}", today);
+            return;
+        }
         log.info("触发盘后（15:40）全球跨市场日 K 自动增量同步");
         syncAll(false);
     }

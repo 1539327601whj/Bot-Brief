@@ -216,9 +216,39 @@ def _daily_key(task: str, day: date) -> str:
     return f"{task}:{day.isoformat()}"
 
 
+# 与 Java ChinaTradingCalendar 对齐的 2025–2027 中国 A 股法定节假日（工作日休市集合）
+_CHINA_HOLIDAY_RANGES: tuple[tuple[str, str], ...] = (
+    ("2025-01-01", "2025-01-01"),
+    ("2025-01-28", "2025-02-04"),
+    ("2025-04-04", "2025-04-04"),
+    ("2025-05-01", "2025-05-05"),
+    ("2025-06-02", "2025-06-02"),
+    ("2025-10-01", "2025-10-08"),
+    ("2026-01-01", "2026-01-02"),
+    ("2026-02-16", "2026-02-23"),
+    ("2026-04-06", "2026-04-06"),
+    ("2026-05-01", "2026-05-05"),
+    ("2026-06-19", "2026-06-19"),
+    ("2026-09-25", "2026-09-25"),
+    ("2026-10-01", "2026-10-07"),
+    ("2027-01-01", "2027-01-01"),
+    ("2027-02-05", "2027-02-12"),
+    ("2027-04-05", "2027-04-05"),
+    ("2027-05-03", "2027-05-05"),
+    ("2027-06-09", "2027-06-09"),
+    ("2027-09-15", "2027-09-15"),
+    ("2027-10-01", "2027-10-07"),
+)
+
+
+def is_china_holiday(day: date) -> bool:
+    iso = day.isoformat()
+    return any(start <= iso <= end for start, end in _CHINA_HOLIDAY_RANGES)
+
+
 def is_weekend(day: date) -> bool:
-    """周六/周日一定休市，不产生新行情/新目录。"""
-    return day.weekday() >= 5
+    """周六/周日或中国 A 股法定节假日均休市，不产生新行情/新目录。"""
+    return day.weekday() >= 5 or is_china_holiday(day)
 
 
 def ensure_scheduled_jobs(db: WarehouseDb, config: Config, now: datetime) -> list[str]:

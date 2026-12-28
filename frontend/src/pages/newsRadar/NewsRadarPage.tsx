@@ -143,6 +143,7 @@ export default function NewsRadarPage() {
   const [appliedKeyword, setAppliedKeyword] = useState<string>('')
   const [targetSearch, setTargetSearch] = useState<string>('')
   const [activeGroupTab, setActiveGroupTab] = useState<string>('popular')
+  const [advancedFilterOpen, setAdvancedFilterOpen] = useState<boolean>(Boolean(initialTarget))
   const [stockResults, setStockResults] = useState<TargetCatalogItem[]>([])
   const [searchingStocks, setSearchingStocks] = useState<boolean>(false)
   const [extraTargetNames, setExtraTargetNames] = useState<Record<string, string>>({})
@@ -218,6 +219,19 @@ export default function NewsRadarPage() {
               if (!seen.has(item.fingerprint)) next.push(item)
             }
             return next
+          })
+        } else if (opts?.silent) {
+          // 静默轮询刷新时保留用户已展开的历史分页，仅将最新快讯合入顶部并更新对应指纹内容
+          setTimelineItems((prev) => {
+            if (prev.length <= pageSize) return res.timeline
+            const incomingMap = new Map(res.timeline.map((x) => [x.fingerprint, x]))
+            const mergedTop = [...res.timeline]
+            for (const oldItem of prev) {
+              if (!incomingMap.has(oldItem.fingerprint)) {
+                mergedTop.push(oldItem)
+              }
+            }
+            return mergedTop
           })
         } else {
           setTimelineItems(res.timeline)
@@ -313,17 +327,31 @@ export default function NewsRadarPage() {
     }
   }, [backfillTask?.status, backfillTask?.runId, loadFeed])
 
-  // 每 60 秒无感自动刷新最新资讯与未来财经日历（到期事件自动流转入已发生监督）
+  // 智能自动刷新：回看历史日期时暂停轮询；交易时段每 60 秒、休市时段每 3 分钟静默刷新
   useEffect(() => {
     if (!autoRefresh) return
+    const now = new Date()
+    const bj = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60_000)
+    const todayStr = `${bj.getFullYear()}-${String(bj.getMonth() + 1).padStart(2, '0')}-${String(bj.getDate()).padStart(2, '0')}`
+    if (exactDate && exactDate !== todayStr) return
+
+    const isTradingWindow = () => {
+      const d = new Date()
+      const b = new Date(d.getTime() + (d.getTimezoneOffset() + 480) * 60_000)
+      const dow = b.getDay()
+      if (dow === 0 || dow === 6) return false
+      const m = b.getHours() * 60 + b.getMinutes()
+      return m >= 8 * 60 + 30 && m <= 16 * 60
+    }
+    const intervalMs = isTradingWindow() ? 60_000 : 180_000
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadFeed({ silent: true })
         loadCalendar()
       }
-    }, 60_000)
+    }, intervalMs)
     return () => window.clearInterval(timer)
-  }, [autoRefresh, loadFeed, loadCalendar])
+  }, [autoRefresh, exactDate, loadFeed, loadCalendar])
 
   // Esc 关闭详情弹窗
   useEffect(() => {
@@ -771,12 +799,10 @@ export default function NewsRadarPage() {
         </section>
       )}
 
-      {/* 多维精准筛选控制台 */}
+      {/* 多维精准筛选控制台（精简主栏 1 行 + 可折叠高级筛选抽屉，把首屏空间留给快讯正文） */}
       <section className="nr-card nr-filter-panel" aria-label="多维资讯筛选">
-        {/* 第一行：时间 + 方向 + 级别 + 来源 + 关键词 */}
-        <div className="nr-filter-row">
+        <div className="nr-filter-row nr-filter-row-split">
           <div className="nr-filter-group">
-            <span className="nr-filter-label">时间范围</span>
             <div className="nr-seg-group">
               {RANGE_OPTIONS.map((opt) => (
                 <button
@@ -792,42 +818,6 @@ export default function NewsRadarPage() {
                 </button>
               ))}
             </div>
-            <div className="nr-date-picker-wrap">
-              <HistoryDatePicker
-                label="或指定某天："
-                size="sm"
-                align="left"
-                value={exactDate}
-                onChange={setExactDate}
-                availableDates={(catalog?.availableDates ?? []).map(d => ({
-                  date: d,
-                  summary: '有入库资讯记录',
-                }))}
-                emptyLabel="全部日期"
-                liveOptionLabel="清除指定日"
-                ariaLabel="指定某一天资讯日期"
-              />
-            </div>
-            {catalog && catalog.availableDates.length > 0 && (
-              <div className="nr-quick-dates">
-                {catalog.availableDates.slice(0, 5).map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    className={`nr-mini-date ${exactDate === d ? 'active' : ''}`}
-                    onClick={() => setExactDate(exactDate === d ? '' : d)}
-                  >
-                    {d.slice(5)}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="nr-filter-row nr-filter-row-split">
-          <div className="nr-filter-group">
-            <span className="nr-filter-label">多空方向</span>
             <div className="nr-seg-group">
               {POLARITY_OPTIONS.map((opt) => (
                 <button
@@ -840,10 +830,6 @@ export default function NewsRadarPage() {
                 </button>
               ))}
             </div>
-          </div>
-
-          <div className="nr-filter-group">
-            <span className="nr-filter-label">重要度</span>
             <div className="nr-seg-group">
               {TIER_OPTIONS.map((opt) => (
                 <button
@@ -856,231 +842,289 @@ export default function NewsRadarPage() {
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              className={`nr-holding-toggle ${onlyHoldings ? 'active' : ''}`}
+              onClick={() => setOnlyHoldings((v) => !v)}
+            >
+              仅看我持仓相关
+              {catalog && catalog.userHoldings.length > 0 && (
+                <span className="tabular-nums">（{catalog.userHoldings.length}）</span>
+              )}
+            </button>
           </div>
 
           <div className="nr-filter-group">
-            <span className="nr-filter-label">来源</span>
-            <select
-              className="nr-select"
-              value={source}
-              onChange={(e) => setSource(e.target.value)}
-              aria-label="资讯来源筛选"
-            >
-              <option value="ALL">全部来源</option>
-              {(catalog?.sources ?? []).map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <form className="nr-search-form" onSubmit={handleKeywordSubmit}>
-            <input
-              type="text"
-              className="nr-search-input"
-              placeholder="搜新闻关键词（如 降准 / 英伟达 / 猪价）…"
-              value={keywordInput}
-              onChange={(e) => {
-                setKeywordInput(e.target.value)
-                if (!e.target.value.trim()) setAppliedKeyword('')
-              }}
-            />
-            <button type="submit" className="nr-btn nr-btn-sm">
-              搜索
-            </button>
-          </form>
-        </div>
-
-        {/* 自定义主题关键词监控雷达（ADR-034 / ADR-042：命中即豁免入库过滤并优先进 AI 精标，不主动推送） */}
-        <div className="nr-kw-watch-row">
-          <span
-            className="nr-filter-label"
-            title="命中监控词的资讯会自动豁免噪音剪枝、提高重要度并优先进入 DeepSeek 精标（仅站内高亮展示，不额外推送）"
-          >
-            自定义主题雷达
-          </span>
-          <div className="nr-kw-watch-chips">
-            {keywordWatches.map((w) => {
-              const active = appliedKeyword === w.keyword
-              return (
-                <span key={`${w.id}-${w.keyword}`} className={`nr-kw-watch-chip ${active ? 'active' : ''}`}>
-                  <button
-                    type="button"
-                    className="nr-kw-watch-btn"
-                    onClick={() => {
-                      const next = active ? '' : w.keyword
-                      setKeywordInput(next)
-                      setAppliedKeyword(next)
-                    }}
-                    title={`点击一键聚焦近期的「${w.keyword}」相关资讯`}
-                  >
-                    <span>{w.keyword}</span>
-                    {w.recentHitCount > 0 && <em className="tabular-nums">{w.recentHitCount}</em>}
-                  </button>
-                  {!feed?.readOnlyDemo && w.id > 0 && (
-                    <button
-                      type="button"
-                      className="nr-kw-watch-del"
-                      onClick={() => void handleRemoveKwWatch(w.id)}
-                      title="移除此监控词"
-                    >
-                      ×
-                    </button>
-                  )}
-                </span>
-              )
-            })}
-            {!feed?.readOnlyDemo && (
-              <form className="nr-kw-watch-form" onSubmit={handleAddKwWatch}>
-                <input
-                  type="text"
-                  className="nr-kw-watch-input"
-                  placeholder="+ 新增关注词（如 固态电池 / 机器人）"
-                  value={newWatchKw}
-                  onChange={(e) => setNewWatchKw(e.target.value)}
-                  maxLength={30}
-                />
-                <button
-                  type="submit"
-                  className="nr-btn nr-btn-xs"
-                  disabled={savingKwWatch || newWatchKw.trim().length < 2}
-                >
-                  添加
-                </button>
-              </form>
-            )}
-          </div>
-        </div>
-
-        {/* 第二行：精准 ETF / 标的筛选器 + 持仓一键联动 */}
-        <div className="nr-target-filter-box">
-          <div className="nr-target-header">
-            <div className="nr-target-header-left">
-              <span className="nr-filter-label">按 ETF / 板块精准筛选</span>
-              <button
-                type="button"
-                className={`nr-holding-toggle ${onlyHoldings ? 'active' : ''}`}
-                onClick={() => setOnlyHoldings((v) => !v)}
-              >
-                仅看我持仓相关
-                {catalog && catalog.userHoldings.length > 0 && (
-                  <span className="tabular-nums">（{catalog.userHoldings.length}）</span>
-                )}
+            <form className="nr-search-form" onSubmit={handleKeywordSubmit}>
+              <input
+                type="text"
+                className="nr-search-input"
+                placeholder="搜关键词（降准 / 英伟达 / 猪价）…"
+                value={keywordInput}
+                onChange={(e) => {
+                  setKeywordInput(e.target.value)
+                  if (!e.target.value.trim()) setAppliedKeyword('')
+                }}
+              />
+              <button type="submit" className="nr-btn nr-btn-sm">
+                搜索
               </button>
-              {!feed?.readOnlyDemo && (
+            </form>
+            {(() => {
+              const advCount =
+                (exactDate ? 1 : 0) +
+                (source !== 'ALL' ? 1 : 0) +
+                selectedTargets.length +
+                (onlyHoldings && includeWatchlist ? 1 : 0)
+              return (
                 <button
                   type="button"
-                  className={`nr-holding-toggle ${onlyHoldings && includeWatchlist ? 'active' : ''}`}
-                  onClick={() => {
-                    if (!onlyHoldings) {
-                      setOnlyHoldings(true)
-                      setIncludeWatchlist(true)
-                    } else {
-                      setIncludeWatchlist((v) => !v)
-                    }
-                  }}
-                  title="把您在「我的持仓 -> 云端自选池」关注的标的与实盘持仓一并纳入资讯聚焦"
+                  className={`nr-chip ${advancedFilterOpen || advCount > 0 ? 'active' : ''}`}
+                  onClick={() => setAdvancedFilterOpen((v) => !v)}
+                  aria-expanded={advancedFilterOpen}
                 >
-                  含云端自选
+                  {advancedFilterOpen ? '收起高级筛选 ▲' : '高级筛选（日期/来源/标的/监控词）▼'}
+                  {advCount > 0 && <em className="nr-adv-count">{advCount}</em>}
                 </button>
-              )}
-              <div className="nr-group-tabs">
-                {GROUP_TABS.map((g) => (
-                  <button
-                    key={g.key}
-                    type="button"
-                    className={`nr-group-tab ${activeGroupTab === g.key && !targetSearch ? 'active' : ''}`}
-                    onClick={() => {
-                      setTargetSearch('')
-                      setActiveGroupTab(g.key)
-                    }}
-                  >
-                    {g.label}
-                  </button>
-                ))}
+              )
+            })()}
+          </div>
+        </div>
+
+        {/* 可折叠高级筛选抽屉 */}
+        {advancedFilterOpen && (
+          <div className="nr-adv-drawer">
+            <div className="nr-filter-row nr-filter-row-split">
+              <div className="nr-filter-group">
+                <div className="nr-date-picker-wrap">
+                  <HistoryDatePicker
+                    label="指定某天："
+                    size="sm"
+                    align="left"
+                    value={exactDate}
+                    onChange={setExactDate}
+                    availableDates={(catalog?.availableDates ?? []).map(d => ({
+                      date: d,
+                      summary: '有入库资讯记录',
+                    }))}
+                    emptyLabel="全部日期"
+                    liveOptionLabel="清除指定日"
+                    ariaLabel="指定某一天资讯日期"
+                  />
+                </div>
+                {catalog && catalog.availableDates.length > 0 && (
+                  <div className="nr-quick-dates">
+                    {catalog.availableDates.slice(0, 5).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className={`nr-mini-date ${exactDate === d ? 'active' : ''}`}
+                        onClick={() => setExactDate(exactDate === d ? '' : d)}
+                      >
+                        {d.slice(5)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="nr-filter-group">
+                <span className="nr-filter-label">来源</span>
+                <select
+                  className="nr-select"
+                  value={source}
+                  onChange={(e) => setSource(e.target.value)}
+                  aria-label="资讯来源筛选"
+                >
+                  <option value="ALL">全部来源</option>
+                  {(catalog?.sources ?? []).map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
-            <input
-              type="text"
-              className="nr-target-search"
-              placeholder="搜任意 A 股或 ETF（如 茅台 / 600519 / 沪深300）"
-              value={targetSearch}
-              onChange={(e) => setTargetSearch(e.target.value)}
-            />
-          </div>
 
-          {/* 若用户有实盘持仓，展示一行快捷持仓标的胶囊 */}
-          {catalog && catalog.userHoldings.length > 0 && (
-            <div className="nr-holding-chips-row">
-              <span className="nr-sub-label">我的持仓：</span>
-              {catalog.userHoldings.map((h) => {
-                const targetKey = h.canonicalCode || h.code
-                const active = selectedTargets.includes(targetKey)
-                return (
-                  <button
-                    key={h.code}
-                    type="button"
-                    className={`nr-etf-chip is-holding ${active ? 'active' : ''}`}
-                    onClick={() => toggleTarget(targetKey)}
-                    title={`点击精准筛选「${h.name}（${h.code}）」相关新闻`}
-                  >
-                    <span>{h.name}</span>
-                    <em className="tabular-nums">{h.code}</em>
-                  </button>
-                )
-              })}
+            {/* 自定义主题关键词监控雷达（ADR-034 / ADR-042） */}
+            <div className="nr-kw-watch-row">
+              <span
+                className="nr-filter-label"
+                title="命中监控词的资讯会自动豁免噪音剪枝、提高重要度并优先进入 DeepSeek 精标（仅站内高亮展示，不额外推送）"
+              >
+                自定义主题雷达
+              </span>
+              <div className="nr-kw-watch-chips">
+                {keywordWatches.map((w) => {
+                  const active = appliedKeyword === w.keyword
+                  return (
+                    <span key={`${w.id}-${w.keyword}`} className={`nr-kw-watch-chip ${active ? 'active' : ''}`}>
+                      <button
+                        type="button"
+                        className="nr-kw-watch-btn"
+                        onClick={() => {
+                          const next = active ? '' : w.keyword
+                          setKeywordInput(next)
+                          setAppliedKeyword(next)
+                        }}
+                        title={`点击一键聚焦近期的「${w.keyword}」相关资讯`}
+                      >
+                        <span>{w.keyword}</span>
+                        {w.recentHitCount > 0 && <em className="tabular-nums">{w.recentHitCount}</em>}
+                      </button>
+                      {!feed?.readOnlyDemo && w.id > 0 && (
+                        <button
+                          type="button"
+                          className="nr-kw-watch-del"
+                          onClick={() => void handleRemoveKwWatch(w.id)}
+                          title="移除此监控词"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  )
+                })}
+                {!feed?.readOnlyDemo && (
+                  <form className="nr-kw-watch-form" onSubmit={handleAddKwWatch}>
+                    <input
+                      type="text"
+                      className="nr-kw-watch-input"
+                      placeholder="+ 新增关注词（如 固态电池 / 机器人）"
+                      value={newWatchKw}
+                      onChange={(e) => setNewWatchKw(e.target.value)}
+                      maxLength={30}
+                    />
+                    <button
+                      type="submit"
+                      className="nr-btn nr-btn-xs"
+                      disabled={savingKwWatch || newWatchKw.trim().length < 2}
+                    >
+                      添加
+                    </button>
+                  </form>
+                )}
+              </div>
             </div>
-          )}
 
-          {/* 标准 ETF 池快选胶囊（默认沪深300ETF在首位） */}
-          <div className="nr-etf-chips-wrap">
-            {visibleCatalogTargets.map((t) => {
-              const active = selectedTargets.includes(t.code)
-              return (
-                <button
-                  key={t.code}
-                  type="button"
-                  className={`nr-etf-chip ${t.inUserPortfolio ? 'is-holding' : ''} ${active ? 'active' : ''}`}
-                  onClick={() => toggleTarget(t.code)}
-                  title={`点击切换筛选：${t.name}（${t.code}）`}
-                >
-                  <span>{t.name}</span>
-                  <em className="tabular-nums">{t.code}</em>
-                  {t.inUserPortfolio && <b className="nr-etf-hold-dot" title="已持有" />}
-                </button>
-              )
-            })}
-            {visibleCatalogTargets.length === 0 && stockResults.length === 0 && !searchingStocks && (
-              <span className="nr-empty-inline">未找到匹配标的，可直接用上方关键词框全文检索。</span>
-            )}
-          </div>
+            {/* 精准 ETF / 标的筛选器 + 持仓/自选联动 */}
+            <div className="nr-target-filter-box">
+              <div className="nr-target-header">
+                <div className="nr-target-header-left">
+                  <span className="nr-filter-label">按 ETF / 板块精准筛选</span>
+                  {!feed?.readOnlyDemo && (
+                    <button
+                      type="button"
+                      className={`nr-holding-toggle ${onlyHoldings && includeWatchlist ? 'active' : ''}`}
+                      onClick={() => {
+                        if (!onlyHoldings) {
+                          setOnlyHoldings(true)
+                          setIncludeWatchlist(true)
+                        } else {
+                          setIncludeWatchlist((v) => !v)
+                        }
+                      }}
+                      title="把您在「我的持仓 -> 云端自选池」关注的标的与实盘持仓一并纳入资讯聚焦"
+                    >
+                      含云端自选
+                    </button>
+                  )}
+                  <div className="nr-group-tabs">
+                    {GROUP_TABS.map((g) => (
+                      <button
+                        key={g.key}
+                        type="button"
+                        className={`nr-group-tab ${activeGroupTab === g.key && !targetSearch ? 'active' : ''}`}
+                        onClick={() => {
+                          setTargetSearch('')
+                          setActiveGroupTab(g.key)
+                        }}
+                      >
+                        {g.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  className="nr-target-search"
+                  placeholder="搜任意 A 股或 ETF（如 茅台 / 600519 / 沪深300）"
+                  value={targetSearch}
+                  onChange={(e) => setTargetSearch(e.target.value)}
+                />
+              </div>
 
-          {/* 任意 A 股全市场检索匹配行（输入个股名称/代码即时浮现） */}
-          {targetSearch.trim() && (searchingStocks || stockResults.length > 0) && (
-            <div className="nr-stock-results-row">
-              <span className="nr-sub-label">全市场 A 股个股：</span>
-              {searchingStocks && <span className="nr-empty-inline">正在检索 5,000+ 本地 A 股库…</span>}
-              {stockResults.map((st) => {
-                const active = selectedTargets.includes(st.code)
-                return (
-                  <button
-                    key={st.code}
-                    type="button"
-                    className={`nr-etf-chip is-stock ${active ? 'active' : ''}`}
-                    onClick={() => handleSelectStockResult(st)}
-                    title={`点击精准聚焦「${st.name}（${st.code} · ${st.groupLabel}）」相关新闻`}
-                  >
-                    <span>{st.name}</span>
-                    <em className="tabular-nums">{st.code}</em>
-                  </button>
-                )
-              })}
+              {catalog && catalog.userHoldings.length > 0 && (
+                <div className="nr-holding-chips-row">
+                  <span className="nr-sub-label">我的持仓：</span>
+                  {catalog.userHoldings.map((h) => {
+                    const targetKey = h.canonicalCode || h.code
+                    const active = selectedTargets.includes(targetKey)
+                    return (
+                      <button
+                        key={h.code}
+                        type="button"
+                        className={`nr-etf-chip is-holding ${active ? 'active' : ''}`}
+                        onClick={() => toggleTarget(targetKey)}
+                        title={`点击精准筛选「${h.name}（${h.code}）」相关新闻`}
+                      >
+                        <span>{h.name}</span>
+                        <em className="tabular-nums">{h.code}</em>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
+              <div className="nr-etf-chips-wrap">
+                {visibleCatalogTargets.map((t) => {
+                  const active = selectedTargets.includes(t.code)
+                  return (
+                    <button
+                      key={t.code}
+                      type="button"
+                      className={`nr-etf-chip ${t.inUserPortfolio ? 'is-holding' : ''} ${active ? 'active' : ''}`}
+                      onClick={() => toggleTarget(t.code)}
+                      title={`点击切换筛选：${t.name}（${t.code}）`}
+                    >
+                      <span>{t.name}</span>
+                      <em className="tabular-nums">{t.code}</em>
+                      {t.inUserPortfolio && <b className="nr-etf-hold-dot" title="已持有" />}
+                    </button>
+                  )
+                })}
+                {visibleCatalogTargets.length === 0 && stockResults.length === 0 && !searchingStocks && (
+                  <span className="nr-empty-inline">未找到匹配标的，可直接用上方关键词框全文检索。</span>
+                )}
+              </div>
+
+              {targetSearch.trim() && (searchingStocks || stockResults.length > 0) && (
+                <div className="nr-stock-results-row">
+                  <span className="nr-sub-label">全市场 A 股个股：</span>
+                  {searchingStocks && <span className="nr-empty-inline">正在检索 5,000+ 本地 A 股库…</span>}
+                  {stockResults.map((st) => {
+                    const active = selectedTargets.includes(st.code)
+                    return (
+                      <button
+                        key={st.code}
+                        type="button"
+                        className={`nr-etf-chip is-stock ${active ? 'active' : ''}`}
+                        onClick={() => handleSelectStockResult(st)}
+                        title={`点击精准聚焦「${st.name}（${st.code} · ${st.groupLabel}）」相关新闻`}
+                      >
+                        <span>{st.name}</span>
+                        <em className="tabular-nums">{st.code}</em>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
-          )}
+          </div>
+        )}
 
-          {/* 已激活筛选状态条 */}
-          {hasActiveFilters && (
+        {/* 已激活筛选状态条 */}
+        {hasActiveFilters && (
             <div className="nr-active-bar">
               <div className="nr-active-tags">
                 <span className="nr-active-title">当前精准聚焦：</span>
@@ -1121,7 +1165,6 @@ export default function NewsRadarPage() {
               </button>
             </div>
           )}
-        </div>
       </section>
 
       {/* 动态情绪雷达总览 + 当前受影响最热 ETF 榜单 */}

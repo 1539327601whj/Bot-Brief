@@ -350,6 +350,7 @@ def push_valuation_batch(payloads: list[dict[str, Any]]) -> bool:
                 f"{backend_url}/api/market-valuations/ingest-batch",
                 json=chunk,
                 headers={"X-Ingest-Token": token},
+                proxies={"http": None, "https": None},
                 timeout=(4, 20),
             )
             if report.backend_result(resp, "指数池估值批量入库") is None:

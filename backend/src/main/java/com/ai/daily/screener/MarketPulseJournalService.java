@@ -97,6 +97,13 @@ public class MarketPulseJournalService {
     public Map<String, SignalTrackRecordView> settleAndSummarize(
             List<String> etfCodes,
             Map<String, List<PricePositionCalculator.Bar>> seriesByEtfCode) {
+        return settleAndSummarize(etfCodes, seriesByEtfCode, true);
+    }
+
+    public Map<String, SignalTrackRecordView> settleAndSummarize(
+            List<String> etfCodes,
+            Map<String, List<PricePositionCalculator.Bar>> seriesByEtfCode,
+            boolean persistSettlements) {
         if (etfCodes == null || etfCodes.isEmpty()) return Map.of();
         if (jdbcTemplate == null) {
             return emptySummaries(etfCodes, "历史回测账本待数据库连接后自动累积");
@@ -132,7 +139,7 @@ public class MarketPulseJournalService {
             for (JournalRow r : rows) {
                 JournalRow settled = trySettleRow(
                         r, seriesByEtfCode == null ? List.of() : seriesByEtfCode.getOrDefault(r.etfCode(), List.of()));
-                if (settled != r) {
+                if (persistSettlements && settled != r) {
                     persistSettlement(settled);
                 }
                 byCode.computeIfAbsent(settled.etfCode(), k -> new ArrayList<>()).add(settled);

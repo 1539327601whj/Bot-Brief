@@ -72,6 +72,8 @@ public class PortfolioWeeklyReviewService {
     private final PushDispatcher pushDispatcher;
     @Nullable
     private final PushLogService pushLogService;
+    @Nullable
+    private final PortfolioDisciplineRepository disciplineRepository;
 
     @Value("${portfolio.monitor.enabled:true}")
     private boolean schedulerEnabled = true;
@@ -85,7 +87,8 @@ public class PortfolioWeeklyReviewService {
             @Nullable AiClientService aiClientService,
             PushChannelService pushChannelService,
             PushDispatcher pushDispatcher,
-            @Nullable PushLogService pushLogService) {
+            @Nullable PushLogService pushLogService,
+            @Nullable PortfolioDisciplineRepository disciplineRepository) {
         this.portfolioService = portfolioService;
         this.analyticsService = analyticsService;
         this.portfolioRepository = portfolioRepository;
@@ -94,6 +97,20 @@ public class PortfolioWeeklyReviewService {
         this.pushChannelService = pushChannelService;
         this.pushDispatcher = pushDispatcher;
         this.pushLogService = pushLogService;
+        this.disciplineRepository = disciplineRepository;
+    }
+
+    public PortfolioWeeklyReviewService(
+            PortfolioService portfolioService,
+            PortfolioAnalyticsService analyticsService,
+            PortfolioRepository portfolioRepository,
+            @Nullable MacroCalendarService macroCalendarService,
+            @Nullable AiClientService aiClientService,
+            PushChannelService pushChannelService,
+            PushDispatcher pushDispatcher,
+            @Nullable PushLogService pushLogService) {
+        this(portfolioService, analyticsService, portfolioRepository, macroCalendarService,
+                aiClientService, pushChannelService, pushDispatcher, pushLogService, null);
     }
 
     public WeeklyReviewView generateWeeklyReview(Long userId, boolean demoMode, boolean useAi) {
@@ -104,17 +121,11 @@ public class PortfolioWeeklyReviewService {
         String weekLabel = monday + " ~ " + (today.isBefore(friday) ? today : friday) + " 实盘周报";
 
         PortfolioOverviewView overview = demoMode ? portfolioService.demoOverview() : portfolioService.overview(userId);
-        PortfolioAnalyticsView analytics = analyticsService.getAnalytics(userId, demoMode, 14);
+        PortfolioAnalyticsView analytics = analyticsService.getAnalytics(userId, demoMode, 30);
 
-        // 提取本周（含上周五作为起点参照）净值点计算本周区间收益与超额
+        // 提取本周（含上周/节前最后一个收盘点作为周起点基准）净值点计算本周区间收益与超额，跨长假亦不丢失周一收益
         List<DailySnapshotPoint> allCurve = analytics.navCurve() == null ? List.of() : analytics.navCurve();
-        LocalDate windowStart = monday.minusDays(3);
-        List<DailySnapshotPoint> weekCurve = allCurve.stream()
-                .filter(p -> {
-                    LocalDate d = parseDate(p.tradeDate());
-                    return d != null && !d.isBefore(windowStart);
-                })
-                .toList();
+        List<DailySnapshotPoint> weekCurve = selectWeekCurve(allCurve, monday);
 
         BigDecimal weekRet = computePeriodDiff(weekCurve, true, null);
         BigDecimal csiWeekRet = computePeriodDiff(weekCurve, false, null);
@@ -144,10 +155,18 @@ public class PortfolioWeeklyReviewService {
                 .toList();
 
         List<String> upcomingMacro = loadUpcomingHoldingMacro(overview);
+        PortfolioDisciplineService.LedgerSummary ledgerSummary = null;
+        if (!demoMode && disciplineRepository != null && userId != null) {
+            try {
+                ledgerSummary = PortfolioDisciplineService.computeLedgerSummary(
+                        disciplineRepository.listCashflows(userId, 200), overview.totalPnl());
+            } catch (Exception ignored) {
+            }
+        }
 
         String fallbackMd = buildDeterministicMarkdown(
                 weekLabel, overview, weekCurve.size(), weekRet, csiWeekRet, excessRet, maxDd,
-                topWinners, topLosers, weekTrades, upcomingMacro);
+                topWinners, topLosers, weekTrades, upcomingMacro, ledgerSummary);
 
         String finalMd = fallbackMd;
         boolean aiGenerated = false;
@@ -304,6 +323,31 @@ public class PortfolioWeeklyReviewService {
         }
     }
 
+    /**
+     * 选取本周区间净值序列：自动向前追溯严格早于本周一的最后一个交易日快照作为基准点，
+     * 即使经过春节/国庆长假或上周五缺档，也不会丢掉周一的收益。
+     */
+    static List<DailySnapshotPoint> selectWeekCurve(List<DailySnapshotPoint> allCurve, LocalDate monday) {
+        if (allCurve == null || allCurve.isEmpty() || monday == null) return List.of();
+        DailySnapshotPoint baseline = null;
+        List<DailySnapshotPoint> inWeek = new ArrayList<>();
+        for (DailySnapshotPoint p : allCurve) {
+            LocalDate d = parseDate(p.tradeDate());
+            if (d == null) continue;
+            if (d.isBefore(monday)) {
+                baseline = p;
+            } else {
+                inWeek.add(p);
+            }
+        }
+        List<DailySnapshotPoint> result = new ArrayList<>(inWeek.size() + 1);
+        if (baseline != null) {
+            result.add(baseline);
+        }
+        result.addAll(inWeek);
+        return result;
+    }
+
     static BigDecimal computePeriodDiff(List<DailySnapshotPoint> points, boolean portfolio, BigDecimal fallback) {
         if (points == null || points.size() < 2) return fallback;
         DailySnapshotPoint first = points.get(0);
@@ -329,6 +373,23 @@ public class PortfolioWeeklyReviewService {
             List<PnlContributionItem> losers,
             List<TradeLogItem> trades,
             List<String> macroAlerts) {
+        return buildDeterministicMarkdown(weekLabel, ov, snapDays, weekRet, csiRet, excessRet, maxDd,
+                winners, losers, trades, macroAlerts, null);
+    }
+
+    static String buildDeterministicMarkdown(
+            String weekLabel,
+            PortfolioOverviewView ov,
+            int snapDays,
+            BigDecimal weekRet,
+            BigDecimal csiRet,
+            BigDecimal excessRet,
+            BigDecimal maxDd,
+            List<PnlContributionItem> winners,
+            List<PnlContributionItem> losers,
+            List<TradeLogItem> trades,
+            List<String> macroAlerts,
+            @Nullable PortfolioDisciplineService.LedgerSummary ledgerSummary) {
         StringBuilder md = new StringBuilder();
         md.append("### 一、").append(weekLabel).append("收益与大盘对照\n\n");
         md.append("- **时间加权（TWR）本周收益**：**").append(fmtSignedPct(weekRet))
@@ -338,7 +399,14 @@ public class PortfolioWeeklyReviewService {
         md.append("- **当前账户现状**：总资产 ").append(fmtMoney(ov.totalAssets()))
                 .append("，累计浮盈亏 ").append(fmtSignedMoney(ov.totalPnl()))
                 .append("（").append(fmtSignedPct(ov.totalPnlPct())).append("），组合健康分 **")
-                .append(ov.health() == null ? 0 : ov.health().score()).append(" / 100**。\n\n");
+                .append(ov.health() == null ? 0 : ov.health().score()).append(" / 100**。\n");
+        if (ledgerSummary != null && (ledgerSummary.totalRealizedPnl().signum() != 0 || ledgerSummary.totalDividend().signum() != 0)) {
+            md.append("- **含已实现与分红的真实综合收益**：已实现盈亏 ").append(fmtSignedMoney(ledgerSummary.totalRealizedPnl()))
+                    .append(" + 现金分红 ").append(fmtSignedMoney(ledgerSummary.totalDividend()))
+                    .append(" + 当前浮盈 ").append(fmtSignedMoney(ledgerSummary.currentUnrealizedPnl()))
+                    .append(" = **").append(fmtSignedMoney(ledgerSummary.trueTotalReturnYuan())).append("**。\n");
+        }
+        md.append("\n");
 
         md.append("### 二、持仓盈亏贡献与本周调仓复盘\n\n");
         if (!winners.isEmpty()) {

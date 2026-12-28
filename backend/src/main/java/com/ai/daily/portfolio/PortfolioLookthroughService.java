@@ -1,13 +1,16 @@
 package com.ai.daily.portfolio;
 
+import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.newsradar.NewsRadarRuleEngine;
 import com.ai.daily.portfolio.PortfolioDTO.HoldingView;
 import com.ai.daily.portfolio.PortfolioDTO.PortfolioOverviewView;
+import com.ai.daily.screener.EtfPriceSeriesSelector;
 import com.ai.daily.screener.GlobalBenchmarkKlineRepository;
 import com.ai.daily.screener.IndexFundPool;
 import com.ai.daily.screener.MarketQuotesEtfCatalog;
 import com.ai.daily.screener.MarketQuotesKlineRepository;
 import com.ai.daily.screener.PricePositionCalculator;
+import com.ai.daily.service.EtfPriceHistoryService;
 import com.ai.daily.warehouse.InstrumentCode;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
@@ -47,24 +50,36 @@ public class PortfolioLookthroughService {
     private final WarehouseRepository warehouseRepository;
     @Nullable
     private final MarketQuotesKlineRepository marketQuotesKlineRepository;
+    @Nullable
+    private final EtfPriceHistoryService etfPriceHistoryService;
 
     @Autowired
     public PortfolioLookthroughService(
             PortfolioService portfolioService,
             @Nullable IndexFundPool indexFundPool,
             @Nullable WarehouseRepository warehouseRepository,
-            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository) {
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository,
+            @Nullable EtfPriceHistoryService etfPriceHistoryService) {
         this.portfolioService = portfolioService;
         this.indexFundPool = indexFundPool;
         this.warehouseRepository = warehouseRepository;
         this.marketQuotesKlineRepository = marketQuotesKlineRepository;
+        this.etfPriceHistoryService = etfPriceHistoryService;
+    }
+
+    public PortfolioLookthroughService(
+            PortfolioService portfolioService,
+            @Nullable IndexFundPool indexFundPool,
+            @Nullable WarehouseRepository warehouseRepository,
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository) {
+        this(portfolioService, indexFundPool, warehouseRepository, marketQuotesKlineRepository, null);
     }
 
     public PortfolioLookthroughService(
             PortfolioService portfolioService,
             @Nullable IndexFundPool indexFundPool,
             @Nullable WarehouseRepository warehouseRepository) {
-        this(portfolioService, indexFundPool, warehouseRepository, null);
+        this(portfolioService, indexFundPool, warehouseRepository, null, null);
     }
 
     public record SourceContribution(
@@ -432,32 +447,79 @@ public class PortfolioLookthroughService {
     }
 
     private Map<String, List<PricePositionCalculator.Bar>> loadLocalBars(List<HoldingView> holdings) {
-        if (marketQuotesKlineRepository == null || holdings == null || holdings.isEmpty()) return Map.of();
-        Map<String, String> symToCode = new LinkedHashMap<>();
-        for (HoldingView h : holdings) {
-            if (h.rawCode() == null || !h.rawCode().matches("\\d{6}")) continue;
-            String m = (h.market() == null || h.market().isBlank())
-                    ? InstrumentCode.guessMarket(h.rawCode()) : h.market();
-            if (m != null) symToCode.put(m.toLowerCase(Locale.ROOT) + h.rawCode(), h.rawCode());
-        }
-        if (symToCode.isEmpty()) return Map.of();
-        try {
-            Map<String, List<GlobalBenchmarkKlineRepository.DailyBarRow>> persisted =
-                    marketQuotesKlineRepository.findFromBatchAsc(symToCode.keySet(), LocalDate.now().minusDays(140));
-            Map<String, List<PricePositionCalculator.Bar>> out = new LinkedHashMap<>();
-            persisted.forEach((sym, rows) -> {
-                String code = symToCode.get(sym);
-                if (code != null && rows != null && rows.size() >= 20) {
-                    out.put(code, rows.stream()
-                            .filter(r -> r.tradeDate() != null && r.closePrice() != null && r.closePrice().signum() > 0)
-                            .map(r -> new PricePositionCalculator.Bar(r.tradeDate(), r.closePrice()))
-                            .toList());
+        if (holdings == null || holdings.isEmpty()) return Map.of();
+        Map<String, List<PricePositionCalculator.Bar>> out = new LinkedHashMap<>();
+        LocalDate fromDate = LocalDate.now().minusDays(140);
+
+        // 1) 优先从全市场持久化日 K 表批量读取
+        if (marketQuotesKlineRepository != null) {
+            Map<String, String> symToCode = new LinkedHashMap<>();
+            for (HoldingView h : holdings) {
+                if (h.rawCode() == null || !h.rawCode().matches("\\d{6}")) continue;
+                String m = (h.market() == null || h.market().isBlank())
+                        ? InstrumentCode.guessMarket(h.rawCode()) : h.market();
+                if (m != null) symToCode.put(m.toLowerCase(Locale.ROOT) + h.rawCode(), h.rawCode());
+            }
+            if (!symToCode.isEmpty()) {
+                try {
+                    Map<String, List<GlobalBenchmarkKlineRepository.DailyBarRow>> persisted =
+                            marketQuotesKlineRepository.findFromBatchAsc(symToCode.keySet(), fromDate);
+                    persisted.forEach((sym, rows) -> {
+                        String code = symToCode.get(sym);
+                        if (code != null && rows != null && rows.size() >= 20) {
+                            out.put(code, rows.stream()
+                                    .filter(r -> r.tradeDate() != null && r.closePrice() != null && r.closePrice().signum() > 0)
+                                    .map(r -> new PricePositionCalculator.Bar(r.tradeDate(), r.closePrice()))
+                                    .toList());
+                        }
+                    });
+                } catch (Exception ignored) {
                 }
-            });
-            return out;
-        } catch (Exception e) {
-            return Map.of();
+            }
         }
+
+        // 2) 零外呼兜底：对未命中的持仓补读本地数仓 md_price_daily 与 etf_price_history
+        List<String> missingEtfCodes = new ArrayList<>();
+        for (HoldingView h : holdings) {
+            if (h.rawCode() == null || !h.rawCode().matches("\\d{6}") || out.containsKey(h.rawCode())) continue;
+            if (warehouseRepository != null) {
+                try {
+                    String prefix = "ETF".equalsIgnoreCase(h.assetType()) ? "ETF:" : "STOCK:";
+                    List<WarehouseRows.PriceBar> wBars = warehouseRepository.latestPrices(
+                            prefix + h.rawCode(), EtfPriceSeriesSelector.QFQ, 120);
+                    if (wBars != null && wBars.size() >= 20) {
+                        out.put(h.rawCode(), wBars.stream()
+                                .filter(b -> b.tradeDate() != null && b.closePrice() != null && b.closePrice().signum() > 0)
+                                .map(b -> new PricePositionCalculator.Bar(b.tradeDate(), b.closePrice()))
+                                .toList());
+                        continue;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if ("ETF".equalsIgnoreCase(h.assetType())) {
+                missingEtfCodes.add(h.rawCode());
+            }
+        }
+        if (!missingEtfCodes.isEmpty() && etfPriceHistoryService != null) {
+            try {
+                Map<String, List<EtfPriceSeriesSelector.Point>> grouped = new LinkedHashMap<>();
+                for (EtfPriceHistory row : etfPriceHistoryService.latestBatch(
+                        missingEtfCodes, fromDate, EtfPriceHistoryService.QFQ)) {
+                    grouped.computeIfAbsent(row.getFundCode(), k -> new ArrayList<>())
+                            .add(new EtfPriceSeriesSelector.Point(
+                                    row.getTradeDate(), row.getClose(), row.getSource(), row.getAdjustmentType()));
+                }
+                grouped.forEach((code, pts) -> {
+                    List<PricePositionCalculator.Bar> selected = EtfPriceSeriesSelector.select(pts, 120);
+                    if (selected.size() >= 20) {
+                        out.putIfAbsent(code, selected);
+                    }
+                });
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
     }
 
     private List<String> resolveCandidateIndexCodes(String rawCode, String name) {

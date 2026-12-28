@@ -244,10 +244,11 @@ public final class IntradayBriefingEngine {
                         ? "盘中新增消息与量价形成正向共振，可重点跟踪分时承接与持续性。"
                         : "盘中资金主动走强且暂无利空干扰，留意是否伴随持续放量。";
                 catalystUp++;
-            } else if (isLowVal && bears.isEmpty() && pct >= -0.8 && (!bulls.isEmpty() || pct >= 0.25)) {
+            } else if (isLowVal && bears.isEmpty() && pct >= -0.8 && (!bulls.isEmpty() || pct >= 0.25)
+                    && PreMarketEtfEngine.isLongTermEligible(in.code(), null, in.trendKey())) {
                 stance = IntradayBriefingDTO.STANCE_LOW_ABSORB;
                 stanceLabel = "低位承接观察";
-                actionHint = "当前估值/价格处于相对低位区间且盘中承接稳健，可结合个人仓位纪律分批跟踪。";
+                actionHint = "当前估值/价格处于相对低位区间且属长期优质赛道、盘中承接稳健，可结合个人仓位纪律分批跟踪。";
                 lowAbsorb++;
             } else {
                 stance = IntradayBriefingDTO.STANCE_NEUTRAL;

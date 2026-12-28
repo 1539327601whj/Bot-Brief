@@ -547,3 +547,27 @@
      - **日经 225 官方 10 年日频 PER（独立 `nikkei` 冷却桶）**：新增 `NikkeiValuationClient` 解析 `indexes.nikkei.co.jp` 官方月度 PER 表（固定单一口径 `Index Weight Basis`），首次打开即时同步当月 PE 并触发单飞后台温和补齐近 10 年历史落库 `md_valuation_daily`（`INDEX:N225` / `nikkei-official`），全面覆盖 `513000`、`513520` 与全球指标 `znb_NKY`；
      - **旗舰 ETF 目录扩至 138 只**：补录 `588710`（科创半导体设备）、`563530`（卫星）、`512810`（军工华宝）、`513000`（日经225易方达），并在 `MarketQuotesService` 与 `PortfolioService` 的预热/补齐入口同步纳入 `PE_CNINDEX` 与 `PE_NIKKEI`；其余 7 只客观无免费公开历史 PE 接口的恒生细分/纳指科技/标普红利子指数保持诚实降级，不编造不混拼。
 - 回退：零 DDL 变更、零推送改动；新增客户端均走 `@Nullable` 注入与独立 `MarketProviders` 冷却桶，单源故障自动降级不影响 K 线主链。
+
+## ADR-044 股票与 ETF 投研全链路 12 项系统性治理与实盘闭环升级（P0–P2）
+
+- 日期：2026-12-28
+- 状态：已采纳
+- 背景：对股票与 ETF 投研全链路（行情 K 线、资金流、市场观察、盘前/盘中作战简报、实时资讯、选股与代码查询 V2、实盘持仓与复盘、量化回测沙箱与模拟盘、Python 数仓及定时调度底座）完成只读深度审计后，识别出 12 类高价值问题：包括代码查询 V2 数学公式与前后端字段错位、资金流与市场观察历史污染与 Demo 隔离漏洞、Python 回测沙箱 `numpy` 逃逸面与模拟盘断链、东财自动重试与限流桶错配引发雪崩、AI 报错落库与无止境重试、盘后 15:00–16:00 定时任务撞车与内存缓存无界膨胀，以及缺少成长主线聚焦、K 线击球价一键闭环与实盘交易纪律/真实已实现盈亏账本。
+- 决策：
+  1. **P0 止损与底座加固（P0-1 ~ P0-5）**：
+     - 修正代码查询 V2（升级 `code-lookup-v2-p8`）：`BuyZoneCalculator` 上沿系数 `1.05`、个股估值日期排序与 ATR14 兜底；`DecisionEngine` 修复 `"scale"` 键与 `2.4–3.0` 年 `INSUFFICIENT` 长线口径；`ScenarioGenerator` 豁免海外 ETF 现金流误报；修复 `PriceBar` `turnoverRate/pctChange` 错位及前端 `ComparePanel` 维度映射；
+     - 止损数据污染与 Demo 越权：`MarketFlowRepository/Service` 14 天前驱锚点与 `COALESCE` 宽度回补；`PreMarketEtfService` 历史日期只读保护与 `09:20` 后现价口径修正；`MarketPulse` 收盘结算与实时分位隔离、Demo 只读隔离、`ai:/rule:` 缓存键拆分与早盘量比 `<10min` 护栏；
+     - 加固 Python 回测沙箱与模拟盘：`sandbox_ast.py` 禁用 `operator` 与危险 `numpy` 属性、`engine.py` 只读安全代理与 `SAME_CLOSE` 修正、`sandbox_runner.py` 内存/进程限额、`PythonSandboxExecutor` 并发信号量与单线程 BLAS；`BacktestDataService` 补齐第三数仓源与尾盘刷新，`PaperTradingService` 统一 `engine.py` 真实信号、连续净值链接、修正百分比缩放并迁至 `15:48`；
+     - 治理限流雪崩与控制面：`MarketHttpClientConfig` 禁用东财自动重试，细化 `cls-breadth`/`eastmoney-fund`/`eastmoney-datacenter`/`eastmoney-kline` 冷却桶；统一补齐交易日节假日门禁、推送失败封闭策略（`FAIL_CLOSED`）与普通正式用户推送设置读写权限；修复夜间免打扰 `0` 点判断与 Python 脚本禁用代理；
+     - 清理合规与入库死循环：`AiClientService.isErrorReply` 阻断报错文本落库与配额空转、`MacroCalendarRepository` 增加尝试态防死循环；替换 `/market-quotes` 违规字眼并补齐免责声明；补全 `init.sql` 核心表与 `backend/sql/README.md`。
+  2. **P1 体验跃迁与架构提速（P1-1 ~ P1-4）**：
+     - 贯通跨模块上下文（AI 对话持仓注入、盘前/盘中长线白名单与个股/ETF 官方 PE 冷却对齐）；
+     - 加固持仓净值连续性（调仓日结转股数连续口径、14:59+ 尾盘快照、单票停牌容错、30 天跨长假周报基准）、同花顺解析千分位/整手干扰/XLSX 多 Sheet 与注音过滤、支持北交所 `4xxxxx` 与手动校准免记流水、巨潮公告 HTTP/定时分离且保留异常波动与高风险担保；
+     - 收紧内存缓存上限（`ScreenerCache` 400 / `MarketQuotesService` 100，全部 `ConcurrentHashMap` 有界化）、消除慢 SQL `DATE()` 索引失效、前端 K 线/资金流双轴零点对齐与请求序号防竞态、rAF 节流及全站修改 CSS 零硬编码色值；
+     - 重排盘后 DAG 错峰时间表（`15:05 → 15:55` 无撞车），精简 `/portfolio` 三页签布局与 `/news-radar` 高级筛选抽屉，补齐持仓穿透本地兜底。
+  3. **P2 决策护城河闭环（P2-1 ~ P2-3）**：
+     - 补强成长主线聚焦与反夕阳细分：`EtfScreeningRules` 新增 `TURNAROUND_WATCH`（底部拐点观察）、行情/资金流新增 13 大成长主线筛选、`ScreenerAiCompareService` 扩展 ETF 横向排雷对比；
+     - 打通 K 线终端「心理击球位」虚线、静态 EPS 历史 PE 估值带开关（自动屏蔽亏损与高 PE 失真）及锚点一键设为击球价并建跌破提醒；
+     - 新增 V33 持久化表（`user_portfolio_holding_plan` 与 `user_portfolio_cashflow_ledger`，同步 `init.sql` 与 `PortfolioDisciplineSchemaRepair`），上线单标的买入逻辑/冷静期/补仓台阶预警及银证出入金、分红、已实现盈亏真实总收益账本并自动融入周度复盘。
+- 取舍：V33 采用独立 `PortfolioDisciplineSchemaRepair` 与既有 7 张持仓表隔离，保持历史契约测试零破坏；K 线 PE 估值带明确标注静态 EPS 口径并对亏损或 PE>300 标的隐藏，不误导成长股估值判断。
+- 回退：所有新表与新接口均向后兼容增量落地，不影响既有行情、筛选与持仓核心链路。

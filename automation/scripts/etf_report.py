@@ -132,7 +132,7 @@ EASTMONEY_FUND_HEADERS = {
     "User-Agent": "Mozilla/5.0",
     "Referer": "https://fundf10.eastmoney.com/",
 }
-RETRYABLE_STATUS_CODES = (408, 429, 500, 502, 503, 504)
+RETRYABLE_STATUS_CODES = (408, 500, 502, 503, 504)
 WECHAT_RETRYABLE_ERRCODES = (-1, 45009)
 
 
@@ -154,10 +154,16 @@ _EASTMONEY_NO_RETRY_PREFIXES = (
     "https://push2his.eastmoney.com/",
     "https://datacenter-web.eastmoney.com/",
     "https://api.fund.eastmoney.com/",
+    "https://fundf10.eastmoney.com/",
+    "https://search-api-web.eastmoney.com/",
+    "https://np-anotice-stock.eastmoney.com/",
     "http://push2.eastmoney.com/",
     "http://push2his.eastmoney.com/",
     "http://datacenter-web.eastmoney.com/",
     "http://api.fund.eastmoney.com/",
+    "http://fundf10.eastmoney.com/",
+    "http://search-api-web.eastmoney.com/",
+    "http://np-anotice-stock.eastmoney.com/",
 )
 
 DISCLAIMER = "数据说明：本报告汇总公开市场数据，仅用于核对数据、市场状态与风险；不同估值口径不可直接横向比较，不构成投资建议或买卖依据。"
@@ -198,12 +204,21 @@ def build_http_session() -> requests.Session:
 
 
 def http_get(url: str, **kwargs: Any) -> requests.Response:
-    """统一 GET（线程隔离 Session）；注入或 mock 本函数即可离线测试。"""
+    """统一 GET（线程隔离 Session，默认关闭系统代理）；注入或 mock 本函数即可离线测试。"""
     session = getattr(_HTTP_SESSION_LOCAL, "session", None)
     if session is None:
         session = build_http_session()
         _HTTP_SESSION_LOCAL.session = session
     return session.get(url, **kwargs)
+
+
+def http_post(url: str, **kwargs: Any) -> requests.Response:
+    """统一 POST（复用 trust_env=False 隔离 Session，避免国内/本地回环入库被系统代理 7890 劫持）。"""
+    session = getattr(_HTTP_SESSION_LOCAL, "session", None)
+    if session is None:
+        session = build_http_session()
+        _HTTP_SESSION_LOCAL.session = session
+    return session.post(url, **kwargs)
 
 
 def finite_positive(value: Any, maximum: Optional[float] = None) -> Optional[float]:

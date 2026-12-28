@@ -240,7 +240,7 @@ public class SeriesService {
                 out.add(new WarehouseRows.PriceBar(
                         instrument.key(), r.tradeDate(), OnDemandSyncService.ADJ_QFQ,
                         r.openPrice(), r.highPrice(), r.lowPrice(), r.closePrice(),
-                        r.volume(), null, r.pctChange(), null, r.source(), r.fetchedAt()));
+                        r.volume(), null, null, r.pctChange(), r.source(), r.fetchedAt()));
             }
             return out;
         } catch (RuntimeException e) {

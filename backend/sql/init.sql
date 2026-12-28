@@ -6,10 +6,66 @@ CREATE DATABASE IF NOT EXISTS ai_daily
 
 USE ai_daily;
 
+CREATE TABLE IF NOT EXISTS users (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
+    email VARCHAR(255) NOT NULL COMMENT '登录邮箱',
+    password_hash VARCHAR(255) NOT NULL COMMENT 'BCrypt 密码哈希',
+    display_name VARCHAR(100) DEFAULT NULL COMMENT '昵称',
+    role VARCHAR(20) NOT NULL DEFAULT 'USER' COMMENT '角色 ADMIN|USER',
+    account_type VARCHAR(20) NOT NULL DEFAULT 'NORMAL' COMMENT '账号类型 NORMAL|DEMO',
+    enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否启用',
+    invite_code_used VARCHAR(50) DEFAULT NULL COMMENT '使用的邀请码',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_email (email),
+    CONSTRAINT chk_users_account_type CHECK (account_type IN ('NORMAL', 'DEMO'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户表';
+
+CREATE TABLE IF NOT EXISTS invite_code (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    code VARCHAR(50) NOT NULL COMMENT '邀请码',
+    created_by BIGINT NOT NULL COMMENT '创建者 user_id',
+    used_by BIGINT DEFAULT NULL COMMENT '使用者 user_id',
+    used_at DATETIME DEFAULT NULL COMMENT '使用时间',
+    expires_at DATETIME DEFAULT NULL COMMENT '过期时间',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_code (code),
+    INDEX idx_created_by (created_by)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='邀请码表';
+
+CREATE TABLE IF NOT EXISTS push_channel (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    channel_type VARCHAR(20) NOT NULL COMMENT 'email|wechat|dingtalk|feishu',
+    display_name VARCHAR(100) DEFAULT NULL COMMENT '自定义昵称',
+    target VARCHAR(1000) NOT NULL COMMENT '邮箱地址 或 webhook URL',
+    secret VARCHAR(255) DEFAULT NULL COMMENT '钉钉/飞书签名密钥',
+    enabled TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_user_id (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='推送渠道表';
+
+CREATE TABLE IF NOT EXISTS push_log (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    report_id BIGINT DEFAULT NULL,
+    channel_id BIGINT NOT NULL,
+    channel_type VARCHAR(20) NOT NULL,
+    status VARCHAR(20) NOT NULL COMMENT 'pending|success|failed',
+    dispatch_key VARCHAR(160) DEFAULT NULL COMMENT '定时推送幂等键',
+    error_message VARCHAR(1000) DEFAULT NULL,
+    pushed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_user_pushed (user_id, pushed_at),
+    UNIQUE KEY uk_push_log_dispatch_key (dispatch_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='推送日志';
+
 CREATE TABLE IF NOT EXISTS reports (
     id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键 ID',
-    edition VARCHAR(40) NOT NULL COMMENT '版本：morning/evening/etf_morning/etf_evening/market_watch_morning/market_watch_evening',
+    user_id BIGINT NOT NULL DEFAULT 0 COMMENT '0=公共简报（Demo/行情），其他=用户拼装简报',
+    edition VARCHAR(40) NOT NULL COMMENT '版本：morning/evening/etf_morning/etf_evening/market_watch_morning/market_watch_evening/market_watch_pulse',
     report_date DATE DEFAULT NULL COMMENT '报告业务日期（北京时间）',
+    display_time TIME DEFAULT NULL COMMENT '用户选定的展示/推送时刻；公共报为固定展示时刻',
     title VARCHAR(255) NOT NULL COMMENT '简报标题',
     content LONGTEXT NOT NULL COMMENT '简报正文（Markdown）',
     summary VARCHAR(500) DEFAULT NULL COMMENT '摘要（列表展示用）',
@@ -18,9 +74,24 @@ CREATE TABLE IF NOT EXISTS reports (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     INDEX idx_edition (edition),
     INDEX idx_created_at (created_at),
+    INDEX idx_reports_user_created (user_id, created_at),
     UNIQUE KEY uk_reports_ingest_key (ingest_key),
-    UNIQUE KEY uk_reports_edition_report_date (edition, report_date)
+    UNIQUE KEY uk_reports_user_edition_date_time (user_id, edition, report_date, display_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 简报表';
+
+CREATE TABLE IF NOT EXISTS topic_sections (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    edition VARCHAR(32) NOT NULL COMMENT 'w06_12 / w12_18 / w18_24 / w00_06',
+    section_date DATE NOT NULL COMMENT '业务日期（北京时间）',
+    topic_key VARCHAR(64) NOT NULL COMMENT '兴趣主题，与订阅勾选项一致',
+    title VARCHAR(255) DEFAULT NULL,
+    content MEDIUMTEXT NOT NULL,
+    summary VARCHAR(512) DEFAULT NULL,
+    run_id VARCHAR(64) DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_topic_section (section_date, edition, topic_key),
+    KEY idx_topic_sections_lookup (edition, section_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='按主题生成的简报段落，多人勾选同一主题只存一份';
 
 CREATE TABLE IF NOT EXISTS market_valuation_history (
     id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键 ID',
@@ -1144,3 +1215,36 @@ CREATE TABLE IF NOT EXISTS market_watch_push_settings (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='市场观察盘前/盘中定时推送与突发哨兵用户级手动开关';
+
+
+-- ============================================================================
+-- V33: 个人实盘交易纪律计划 + 银证出入金/分红/已实现盈亏账本（ADR-044）
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS user_portfolio_holding_plan (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL COMMENT '所属用户ID',
+    raw_code VARCHAR(16) NOT NULL COMMENT '6位证券代码',
+    name VARCHAR(120) DEFAULT NULL COMMENT '证券简称',
+    thesis VARCHAR(300) DEFAULT NULL COMMENT '买入核心逻辑与退出条件',
+    add_step_pct DECIMAL(6, 2) NOT NULL DEFAULT 8.00 COMMENT '分批补仓最小跌幅台阶（%）',
+    min_add_interval_days INT NOT NULL DEFAULT 5 COMMENT '同一标的两次加仓最短冷静期（自然日）',
+    max_weight_pct DECIMAL(5, 2) DEFAULT NULL COMMENT '单标的个性化上限仓位（%）',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_pf_plan_user_code (user_id, raw_code),
+    INDEX idx_pf_plan_user_updated (user_id, updated_at DESC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='单标的实盘交易纪律与补仓冷静期计划';
+
+CREATE TABLE IF NOT EXISTS user_portfolio_cashflow_ledger (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL COMMENT '所属用户ID',
+    flow_date DATE NOT NULL COMMENT '发生日期（北京时间）',
+    flow_type VARCHAR(20) NOT NULL COMMENT '类型：DEPOSIT / WITHDRAW / DIVIDEND / REALIZED_PNL',
+    raw_code VARCHAR(16) DEFAULT NULL COMMENT '关联6位证券代码',
+    name VARCHAR(120) DEFAULT NULL COMMENT '关联证券简称或摘要',
+    amount DECIMAL(18, 2) NOT NULL COMMENT '金额（元）',
+    note VARCHAR(255) DEFAULT NULL COMMENT '备注说明',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_pf_cf_user_date (user_id, flow_date DESC, id DESC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='个人实盘银证出入金、分红与已实现盈亏账本';

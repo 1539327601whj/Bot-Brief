@@ -73,7 +73,7 @@ public class MarketQuotesService {
     private static final long QUOTE_INTRADAY_CACHE_SECONDS = 15;
     private static final long QUOTE_OFFHOURS_CACHE_SECONDS = 60;
     private static final long INCREMENTAL_ATTEMPT_COOLDOWN_MINUTES = 10;
-    private static final int KLINE_CACHE_MAX = 320;
+    private static final int KLINE_CACHE_MAX = 100;
     private static final int TENCENT_MAX_PAGES = 8; // 8 * 800 = 最多 6,400 个交易日（约 26 年）
     private static final int TENCENT_INCREMENTAL_ROWS = 60;
     private static final double QFQ_DRIFT_TOLERANCE = 0.001; // 重叠交易日收盘价偏差 >= 0.1% 判定发生除权除息
@@ -259,6 +259,7 @@ public class MarketQuotesService {
     private record CachedBars(List<DailyBarRow> bars, String source, LocalDate closedAsOf, LocalDateTime at) {}
 
     private volatile CachedBoard boardCache;
+    private final Object boardLock = new Object();
     private final Map<String, CachedQuote> quoteCache = new ConcurrentHashMap<>();
     private final Map<String, CachedBars> barsCache = new ConcurrentHashMap<>();
     private final Map<String, LocalDateTime> incrementalAttemptAt = new ConcurrentHashMap<>();
@@ -276,6 +277,17 @@ public class MarketQuotesService {
         if (hit != null && Duration.between(hit.at(), now).getSeconds() < BOARD_CACHE_SECONDS) {
             return hit.view();
         }
+        synchronized (boardLock) {
+            now = LocalDateTime.now(SHANGHAI);
+            hit = boardCache;
+            if (hit != null && Duration.between(hit.at(), now).getSeconds() < BOARD_CACHE_SECONDS) {
+                return hit.view();
+            }
+            return refreshBoard(now);
+        }
+    }
+
+    private MarketQuotesBoardView refreshBoard(LocalDateTime now) {
 
         // 分别批量拉取指数、ETF、龙头个股实时报价（指数单批避免 sh000001 与 sz000001 键碰撞）
         List<StaticSpec> etfSpecs = curatedEtfSpecs();
@@ -388,9 +400,9 @@ public class MarketQuotesService {
             log.debug("本地数仓标的检索跳过 q={}: {}", q, e.getMessage());
         }
 
-        // 5) 腾讯 smartbox 实时联想（支持代码、名称与拼音如 gzmt / ndsd，带冷却保护）
+        // 5) 腾讯 smartbox 实时联想（支持代码、名称与拼音如 gzmt / ndsd，过滤非 A 股/港美脏项，带冷却保护）
         if (dedup.size() < safeLimit) {
-            for (TencentInstrumentSearchClient.Hint h : searchClient.search(q, safeLimit)) {
+            for (TencentInstrumentSearchClient.Hint h : TencentInstrumentSearchClient.supported(searchClient.search(q, safeLimit))) {
                 String mkt = h.market() == null ? "" : h.market().toUpperCase(Locale.ROOT);
                 String rawType = h.type() == null ? "" : h.type().toUpperCase(Locale.ROOT);
                 String assetType;
@@ -750,7 +762,7 @@ public class MarketQuotesService {
                 }
                 MarketQuotesKlineRepository.SymbolStats st = existingStats.get(sym);
                 boolean hasEnoughHistory = st != null && st.barCount() >= 60;
-                boolean alreadyUpToDate = !forceFull && hasEnoughHistory
+                boolean alreadyUpToDate = !forceFull && st != null && st.barCount() > 0
                         && st.latestDate() != null && !st.latestDate().isBefore(expectedClosed);
                 if (alreadyUpToDate) {
                     skipped++;
@@ -952,32 +964,41 @@ public class MarketQuotesService {
                 return persisted;
             }
             // 已有完整历史，仅落后若干交易日：只增量拉 1 页（60 根）追平落库（带除权漂移自动全量修复）
-            if (persisted.size() >= 60 && canAttemptIncremental(tencentSym, now)) {
-                incrementalAttemptAt.put(tencentSym, now);
-                List<DailyBarRow> recent = closedBarsOnly(
-                        fetchTencentRecentBars(tencentSym, displaySymbol, TENCENT_INCREMENTAL_ROWS, now), now);
-                if (!recent.isEmpty()) {
-                    List<DailyBarRow> tailDesc = tailReversed(persisted, TENCENT_INCREMENTAL_ROWS);
-                    if (hasQfqDrift(tailDesc, recent)) {
-                        List<DailyBarRow> full = closedBarsOnly(fetchTencentFullHistory(tencentSym, displaySymbol, now), now);
-                        if (!full.isEmpty()) {
-                            replacePersistedSafe(tencentSym, full);
-                            LocalDate lastFull = full.get(full.size() - 1).tradeDate();
-                            if (!lastFull.isBefore(expectedClosed.minusDays(7))) {
-                                cacheBars(tencentSym, full, "tencent-qfq-kline", lastFull, now);
+            if (persisted.size() >= 60) {
+                if (canAttemptIncremental(tencentSym, now)) {
+                    if (incrementalAttemptAt.size() >= 400) {
+                        LocalDateTime cutoff = now.minusMinutes(INCREMENTAL_ATTEMPT_COOLDOWN_MINUTES);
+                        incrementalAttemptAt.entrySet().removeIf(e -> e.getValue().isBefore(cutoff));
+                        if (incrementalAttemptAt.size() >= 400) incrementalAttemptAt.clear();
+                    }
+                    incrementalAttemptAt.put(tencentSym, now);
+                    List<DailyBarRow> recent = closedBarsOnly(
+                            fetchTencentRecentBars(tencentSym, displaySymbol, TENCENT_INCREMENTAL_ROWS, now), now);
+                    if (!recent.isEmpty()) {
+                        List<DailyBarRow> tailDesc = tailReversed(persisted, TENCENT_INCREMENTAL_ROWS);
+                        if (hasQfqDrift(tailDesc, recent)) {
+                            List<DailyBarRow> full = closedBarsOnly(fetchTencentFullHistory(tencentSym, displaySymbol, now), now);
+                            if (!full.isEmpty()) {
+                                replacePersistedSafe(tencentSym, full);
+                                LocalDate lastFull = full.get(full.size() - 1).tradeDate();
+                                if (!lastFull.isBefore(expectedClosed.minusDays(7))) {
+                                    cacheBars(tencentSym, full, "tencent-qfq-kline", lastFull, now);
+                                }
+                                return full;
                             }
-                            return full;
+                        } else {
+                            upsertPersistedSafe(tencentSym, recent);
+                            List<DailyBarRow> merged = mergeBarsByDate(persisted, recent);
+                            LocalDate lastMerged = merged.get(merged.size() - 1).tradeDate();
+                            if (!lastMerged.isBefore(expectedClosed.minusDays(7))) {
+                                cacheBars(tencentSym, merged, "tencent-qfq-kline", lastMerged, now);
+                            }
+                            return merged;
                         }
-                    } else {
-                        upsertPersistedSafe(tencentSym, recent);
-                        List<DailyBarRow> merged = mergeBarsByDate(persisted, recent);
-                        LocalDate lastMerged = merged.get(merged.size() - 1).tradeDate();
-                        if (!lastMerged.isBefore(expectedClosed.minusDays(7))) {
-                            cacheBars(tencentSym, merged, "tencent-qfq-kline", lastMerged, now);
-                        }
-                        return merged;
                     }
                 }
+                // 处于增量冷却期或盘后腾讯尚未结算最新交易日：直接返回已持久化历史，绝不穿透触发 8 页全量雪崩外呼
+                return persisted;
             }
         }
 

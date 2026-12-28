@@ -170,6 +170,7 @@ export default function Chat() {
   }
 
   const formatEditionLabel = (edition: string) => {
+    if (edition === 'portfolio') return '实盘持仓'
     if (edition === 'code_lookup') return '数仓事实'
     if (edition === 'w00_06' || edition === 'w06_12') return '早间主题'
     if (edition === 'w12_18' || edition === 'w18_24') return '晚间主题'

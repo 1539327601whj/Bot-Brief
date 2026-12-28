@@ -21,10 +21,16 @@ import builtins
 import math
 import traceback
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 from . import indicators
-from .sandbox_ast import ALLOWED_IMPORT_ROOTS, SandboxSecurityError, validate_and_extract_meta
+from .sandbox_ast import (
+    ALLOWED_IMPORT_ROOTS,
+    FORBIDDEN_IMPORT_SUBMODULES,
+    SandboxSecurityError,
+    validate_and_extract_meta,
+)
 
 MAX_LOG_LINES = 500
 MAX_LOG_LINE_CHARS = 320
@@ -56,6 +62,7 @@ class OrderIntent:
     value: float = 0.0
     reason: str = ""
     signal_date: str = ""
+    replace_all: bool = False
 
 
 @dataclass
@@ -76,6 +83,28 @@ class SymbolFeed:
     dropped_non_positive_bars: int = 0
 
 
+_SAFE_NUMPY_EXPORTS = (
+    "array", "asarray", "asanyarray", "zeros", "ones", "full", "empty",
+    "zeros_like", "ones_like", "full_like", "arange", "linspace", "logspace",
+    "clip", "abs", "fabs", "sqrt", "exp", "log", "log2", "log10", "log1p", "expm1",
+    "power", "sign", "floor", "ceil", "round", "around", "trunc", "maximum", "minimum",
+    "sin", "cos", "tan", "tanh", "mean", "average", "median", "std", "var",
+    "min", "max", "amin", "amax", "argmin", "argmax", "argsort", "sort", "ptp",
+    "sum", "cumsum", "prod", "cumprod", "diff", "percentile", "quantile",
+    "corrcoef", "cov", "dot", "matmul", "polyfit", "polyval", "where", "select",
+    "isnan", "isfinite", "isinf", "nan_to_num", "nanmean", "nanstd", "nanmedian",
+    "nanmin", "nanmax", "nansum", "nanpercentile", "nanquantile", "all", "any",
+    "concatenate", "stack", "vstack", "hstack", "reshape", "transpose", "diag", "eye",
+    "ndarray", "float64", "float32", "int64", "int32", "bool_", "pi", "e", "inf", "nan",
+)
+
+
+def _build_safe_numpy_proxy() -> SimpleNamespace:
+    real_np = builtins.__import__("numpy")
+    attrs = {k: getattr(real_np, k) for k in _SAFE_NUMPY_EXPORTS if hasattr(real_np, k)}
+    return SimpleNamespace(**attrs)
+
+
 def _safe_import(
     name: str,
     globals_dict: dict[str, Any] | None = None,
@@ -86,8 +115,17 @@ def _safe_import(
     if level and level > 0:
         raise ImportError("安全沙箱禁止相对路径导入")
     root = (name or "").split(".", 1)[0]
-    if root not in ALLOWED_IMPORT_ROOTS:
+    if root not in ALLOWED_IMPORT_ROOTS or name in FORBIDDEN_IMPORT_SUBMODULES:
         raise ImportError(f"安全沙箱禁止导入模块 '{name}'")
+    if root == "numpy":
+        if name != "numpy":
+            raise ImportError(f"安全沙箱禁止导入 numpy 子模块 '{name}'")
+        proxy = _build_safe_numpy_proxy()
+        if fromlist:
+            for item in fromlist:
+                if not hasattr(proxy, item):
+                    raise ImportError(f"安全沙箱禁止从 numpy 导入受限成员 '{item}'")
+        return proxy
     return builtins.__import__(name, globals_dict, locals_dict, fromlist, level)
 
 
@@ -499,6 +537,7 @@ class StrategyContext:
                         value=target_w,
                         reason=str(reason or "")[:160],
                         signal_date=self._today,
+                        replace_all=True,
                     )
                 )
 
@@ -1027,14 +1066,15 @@ def run_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             ) from exc
 
         if execution_mode == "SAME_CLOSE":
-            if ctx._day_intents:
+            if pending_intents or ctx._day_intents:
                 pending_intents = _execute_intents(day, pending_intents + ctx._day_intents, use_open_price=False)
                 ctx._day_intents = []
         else:
             if ctx._day_intents:
-                # 新指令覆盖先前尚未执行的顺延指令（保留未在本次覆盖到的停牌顺延平仓单）
+                # 仅全组合 order_weights(replace_all=True) 才整体替换待执行顺延指令；
+                # 单标的 order_target_percent 仅替换同标的顺延单，避免误清他标停牌/跌停顺延平仓单。
                 new_codes = {it.code for it in ctx._day_intents}
-                has_global = any(it.kind == "TARGET_WEIGHT" for it in ctx._day_intents)
+                has_global = any(it.replace_all for it in ctx._day_intents)
                 kept = [] if has_global else [it for it in pending_intents if it.code not in new_codes]
                 pending_intents = kept + list(ctx._day_intents)
 

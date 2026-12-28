@@ -239,6 +239,25 @@ class EtfScreeningRulesTest {
     }
 
     @Test
+    void growthEtfWithDeepPriceDrawdownButSupportedEarningsEntersTurnaroundWatch() {
+        // 科技成长赛道虽近 3/5 年价格偏弱，但最新成分股盈利已正向支撑且非持续收缩 -> 归入「底部拐点观察」，不与真夕阳混为一谈
+        var turnaround = new EtfScreeningRules.Input(
+                "SH000688", "科创50", "broad", true,
+                new BigDecimal("38.0"), new BigDecimal("28.0"), new BigDecimal("30.0"),
+                new BigDecimal("35.0"), new BigDecimal("-4.0"),
+                new BigDecimal("-8.0"), new BigDecimal("-3.0"),
+                new BigDecimal("50.0"), false,
+                new BigDecimal("850.0"), new BigDecimal("35.0"),
+                supportedEarnings(true));
+
+        var result = EtfScreeningRules.assess(turnaround);
+
+        assertThat(result.stage()).isEqualTo("TURNAROUND_WATCH");
+        assertThat(result.sunsetFlag()).isFalse();
+        assertNoBannedWords(result);
+    }
+
+    @Test
     void allRolesAndStagesNeverEmitForbiddenWords() {
         List<EtfScreeningRules.Input> samples = List.of(
                 new EtfScreeningRules.Input("SH000300", "沪深300", "broad", true,

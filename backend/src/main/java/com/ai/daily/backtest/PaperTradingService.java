@@ -183,9 +183,9 @@ public class PaperTradingService {
     }
 
     /**
-     * 每个中国 A 股交易日 15:25 自动核算所有已开启模拟盘的策略，触发调仓信号即推送提醒。
+     * 每个中国 A 股交易日 15:48（在 15:15 日线同步与盘后数据落定之后）自动核算所有已开启模拟盘的策略，触发调仓信号即推送提醒。
      */
-    @Scheduled(cron = "0 25 15 * * MON-FRI", zone = "Asia/Shanghai")
+    @Scheduled(cron = "0 48 15 * * MON-FRI", zone = "Asia/Shanghai")
     public void scheduledDailyPaperTracking() {
         if (!schedulerEnabled) return;
         LocalDate today = LocalDate.now(SHANGHAI);
@@ -210,7 +210,17 @@ public class PaperTradingService {
     PaperTradingStateView executeAndPersistPaperStep(StrategyRow row, boolean forcePush) {
         LocalDateTime now = LocalDateTime.now(SHANGHAI);
         LocalDate today = now.toLocalDate();
-        LocalDate startDate = today.minusDays(PAPER_LOOKBACK_CALENDAR_DAYS);
+        // 锚定稳定起点（优先按策略创建日前推 180 天，且保证不早于 540 天、不晚于 270 天前），
+        // 避免每日滑动 today.minusDays(270) 导致 bar_index 与调仓周期漂移。
+        LocalDate fallbackStart = today.minusDays(PAPER_LOOKBACK_CALENDAR_DAYS);
+        LocalDate anchoredStart = row.createdAt() == null
+                ? fallbackStart
+                : row.createdAt().toLocalDate().minusDays(180);
+        if (anchoredStart.isAfter(fallbackStart)) {
+            anchoredStart = fallbackStart;
+        }
+        LocalDate minStart = today.minusDays(540);
+        LocalDate startDate = anchoredStart.isBefore(minStart) ? minStart : anchoredStart;
 
         PaperSandboxResult res = backtestService.executeForPaperTracking(row, startDate, today);
         if (!res.ok()) {
@@ -328,20 +338,56 @@ public class PaperTradingService {
             double dayRetPct = 0.0;
 
             Object curveObj = report.get("equityCurve");
+            double rawLastNav = navVal;
+            Double rawPrevNav = null;
+            Double rawLastBench = null;
+            Double rawPrevBench = null;
             if (curveObj instanceof List<?> list && !list.isEmpty()) {
                 Object lastObj = list.get(list.size() - 1);
                 if (lastObj instanceof Map<?, ?> lastMap) {
-                    navVal = toDouble(lastMap.get("nav"), navVal);
+                    // engine.py 输出字段为 strategyNav / totalValue / benchmarkNav（同时兼容旧测试 nav / equity）
+                    Object navField = lastMap.containsKey("strategyNav") ? lastMap.get("strategyNav") : lastMap.get("nav");
+                    Object eqField = lastMap.containsKey("totalValue") ? lastMap.get("totalValue") : lastMap.get("equity");
+                    rawLastNav = toDouble(navField, navVal);
                     if (lastMap.get("benchmarkNav") != null) {
-                        benchNavVal = toDouble(lastMap.get("benchmarkNav"), 1.0);
+                        rawLastBench = toDouble(lastMap.get("benchmarkNav"), 1.0);
                     }
-                    equityVal = toDouble(lastMap.get("equity"), equityVal);
+                    equityVal = toDouble(eqField, rawLastNav * 100_000.0);
                     if (list.size() >= 2 && list.get(list.size() - 2) instanceof Map<?, ?> prevMap) {
-                        double prevNav = toDouble(prevMap.get("nav"), navVal);
-                        if (prevNav > 0) {
-                            dayRetPct = (navVal - prevNav) / prevNav * 100.0;
+                        Object prevNavField = prevMap.containsKey("strategyNav") ? prevMap.get("strategyNav") : prevMap.get("nav");
+                        double pn = toDouble(prevNavField, 0.0);
+                        if (pn > 0) {
+                            rawPrevNav = pn;
+                            dayRetPct = (rawLastNav - pn) / pn * 100.0;
+                        }
+                        if (prevMap.get("benchmarkNav") != null) {
+                            double pb = toDouble(prevMap.get("benchmarkNav"), 0.0);
+                            if (pb > 0) rawPrevBench = pb;
                         }
                     }
+                }
+            }
+
+            // 以已落库的上一样本外交易日净值为基线按当日真实日收益率连续递推，免疫窗口起止变化带来的跳变
+            java.util.Optional<PaperNavRepository.PaperNavRow> prevSaved =
+                    paperNavRepository.findLatestBefore(row.id(), tradeDate);
+            if (prevSaved.isPresent() && prevSaved.get().nav() != null && prevSaved.get().nav().signum() > 0) {
+                double prevOosNav = prevSaved.get().nav().doubleValue();
+                navVal = prevOosNav * (1.0 + dayRetPct / 100.0);
+                if (rawLastBench != null && rawPrevBench != null && rawPrevBench > 0
+                        && prevSaved.get().benchmarkNav() != null && prevSaved.get().benchmarkNav().signum() > 0) {
+                    double benchDayRet = (rawLastBench - rawPrevBench) / rawPrevBench;
+                    benchNavVal = prevSaved.get().benchmarkNav().doubleValue() * (1.0 + benchDayRet);
+                } else {
+                    benchNavVal = rawLastBench;
+                }
+            } else {
+                // 首个样本外点以 1.0 起步（若已有当日涨跌则按 1 + dayRet 起步）
+                navVal = 1.0 + dayRetPct / 100.0;
+                if (rawLastBench != null && rawPrevBench != null && rawPrevBench > 0) {
+                    benchNavVal = 1.0 + (rawLastBench - rawPrevBench) / rawPrevBench;
+                } else if (rawLastBench != null) {
+                    benchNavVal = 1.0;
                 }
             }
             String posSummary = state.targetPositions() == null || state.targetPositions().isEmpty()
@@ -526,7 +572,8 @@ public class PaperTradingService {
             double weight = toDouble(m.get("weight"), 0.0);
             double weightPct = weight <= 1.01 ? round2(weight * 100.0) : round2(weight);
             double uPct = toDouble(m.get("unrealized_pnl_pct"), 0.0);
-            double uPctDisplay = Math.abs(uPct) <= 2.0 ? round2(uPct * 100.0) : round2(uPct);
+            // engine.py 恒定输出小数比例（如 0.064 = 6.4%、2.5 = 250%），直接乘 100 杜绝浮盈超 200% 时误判单位
+            double uPctDisplay = round2(uPct * 100.0);
             out.add(new PaperPositionItem(
                     code,
                     strOr(m.get("name"), code),
@@ -547,17 +594,26 @@ public class PaperTradingService {
             if (!(item instanceof Map<?, ?> m)) continue;
             String code = str(m.get("code"));
             if (code.isBlank()) continue;
-            String kind = str(m.get("kind"));
+            String kind = str(m.get("kind")).toUpperCase(java.util.Locale.ROOT);
             double val = toDouble(m.get("value"), 0.0);
             String actionLabel = switch (kind) {
-                case "ORDER_TARGET_PERCENT" -> val <= 0.001 ? "次日计划清仓" : "次日目标调仓";
+                case "TARGET_WEIGHT", "ORDER_TARGET_PERCENT" -> val <= 0.001 ? "次日计划清仓" : "次日目标调仓";
+                case "CLOSE" -> "次日计划清仓";
+                case "TARGET_VALUE" -> val <= 0.01 ? "次日计划清仓" : "次日目标市值调仓";
+                case "DELTA_VALUE", "DELTA_SHARES" -> val >= 0 ? "次日计划买入" : "次日计划卖出";
                 case "BUY" -> "次日计划买入";
                 case "SELL" -> "次日计划卖出";
                 default -> "次日待执行信号";
             };
-            String targetInfo = "ORDER_TARGET_PERCENT".equals(kind)
-                    ? "目标仓位 " + round2(val * 100.0) + "%"
-                    : "目标值 " + round2(val);
+            String targetInfo = switch (kind) {
+                case "TARGET_WEIGHT", "ORDER_TARGET_PERCENT" ->
+                        val <= 0.001 ? "目标仓位 0%（清仓）" : "目标仓位 " + round2(val * 100.0) + "%";
+                case "CLOSE" -> "目标仓位 0%（清仓）";
+                case "TARGET_VALUE" -> "目标市值 " + round2(val) + " 元";
+                case "DELTA_VALUE" -> (val >= 0 ? "买入约 " : "卖出约 ") + round2(Math.abs(val)) + " 元";
+                case "DELTA_SHARES" -> (val >= 0 ? "买入 " : "卖出 ") + Math.round(Math.abs(val)) + " 份";
+                default -> "目标值 " + round2(val);
+            };
             out.add(new PaperSignalAction(
                     code,
                     strOr(m.get("name"), code),

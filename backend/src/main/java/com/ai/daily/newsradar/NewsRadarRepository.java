@@ -309,13 +309,14 @@ public class NewsRadarRepository {
                 id);
     }
 
-    /** 统计今日已消耗的 DeepSeek 精标条数（持久化口径，容器重启不重置）。 */
+    /** 统计今日已消耗的 DeepSeek 精标条数（持久化口径，容器重启不重置；使用范围谓词走索引）。 */
     public int countAiRefinedOnDate(LocalDate date) {
         if (date == null) return 0;
         Integer cnt = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM market_news_item WHERE ai_refined IN (1, 2) AND DATE(updated_at) = ?",
+                "SELECT COUNT(*) FROM market_news_item WHERE ai_refined IN (1, 2) AND updated_at >= ? AND updated_at < ?",
                 Integer.class,
-                Date.valueOf(date));
+                Timestamp.valueOf(date.atStartOfDay()),
+                Timestamp.valueOf(date.plusDays(1).atStartOfDay()));
         return cnt == null ? 0 : cnt;
     }
 

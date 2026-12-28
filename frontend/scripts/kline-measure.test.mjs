@@ -15,6 +15,7 @@ const {
   signedSqrtTransform,
   invertSignedSqrt,
   computeTightFlowAxisBounds,
+  alignDualFlowAxisBounds,
 } = await import(
   'data:text/javascript;base64,' + Buffer.from(js).toString('base64')
 )
@@ -188,4 +189,13 @@ test('computeHorizonRangeStats 按 1/2/3/5年/全部联动独立极值，120根�
   assert.equal(hf.lowAfterHigh, true)
   assert.equal(hf.low, 2.17)
   assert.equal(hf.high, 4.395)
+})
+
+test('alignDualFlowAxisBounds 严格对齐左右资金流双纵轴的 0 刻度线且完整覆盖数据极值', () => {
+  const { left, right } = alignDualFlowAxisBounds(-10e8, 5e8, -2e8, 25e8, 'linear')
+  const leftZeroRatio = -left.min / (left.max - left.min)
+  const rightZeroRatio = -right.min / (right.max - right.min)
+  assert.ok(Math.abs(leftZeroRatio - rightZeroRatio) < 1e-9, '左右双轴 0 线比例必须严格一致')
+  assert.ok(left.min <= -10e8 && left.max >= 5e8)
+  assert.ok(right.min <= -2e8 && right.max >= 25e8)
 })

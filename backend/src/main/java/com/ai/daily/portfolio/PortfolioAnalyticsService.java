@@ -49,6 +49,7 @@ import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -58,6 +59,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Map;
 import java.util.Set;
 
@@ -186,6 +188,16 @@ public class PortfolioAnalyticsService {
             List<HoldingRow> beforeList,
             List<HoldingRow> afterList,
             String syncSource) {
+        return computeTradeDiffs(userId, tradeDate, beforeList, afterList, syncSource, null);
+    }
+
+    public static List<TradeLogRow> computeTradeDiffs(
+            Long userId,
+            LocalDate tradeDate,
+            List<HoldingRow> beforeList,
+            List<HoldingRow> afterList,
+            String syncSource,
+            @Nullable Map<String, BigDecimal> livePricesByCode) {
         Map<String, HoldingRow> before = new LinkedHashMap<>();
         if (beforeList != null) {
             for (HoldingRow h : beforeList) before.put(h.rawCode(), h);
@@ -214,12 +226,32 @@ public class PortfolioAnalyticsService {
                 long delta = a.shares() - b.shares();
                 String action = delta > 0 ? "ADD" : "REDUCE";
                 BigDecimal refPrice = a.avgCost();
+                if (delta > 0) {
+                    // 加仓隐含买入价 = (新总成本 - 旧总成本) / 新增份额（更准确反映本次买入价而非摊薄后均价）
+                    BigDecimal aCost = a.totalCost() != null ? a.totalCost()
+                            : a.avgCost().multiply(BigDecimal.valueOf(a.shares()));
+                    BigDecimal bCost = b.totalCost() != null ? b.totalCost()
+                            : b.avgCost().multiply(BigDecimal.valueOf(b.shares()));
+                    BigDecimal diffCost = aCost.subtract(bCost);
+                    if (diffCost.signum() > 0) {
+                        BigDecimal implied = diffCost.divide(BigDecimal.valueOf(delta), 4, RoundingMode.HALF_UP);
+                        if (implied.signum() > 0) {
+                            refPrice = implied;
+                        }
+                    }
+                } else {
+                    // 减仓优先使用当日实盘/收盘现价估算卖出成交价，缺失时回退原持仓成本价
+                    BigDecimal lp = livePricesByCode == null ? null : livePricesByCode.get(a.rawCode());
+                    if (lp != null && lp.signum() > 0) {
+                        refPrice = lp.setScale(4, RoundingMode.HALF_UP);
+                    }
+                }
                 BigDecimal estAmt = refPrice.multiply(BigDecimal.valueOf(Math.abs(delta))).setScale(2, RoundingMode.HALF_UP);
                 String note = delta > 0
-                        ? String.format("加仓 +%d 份（%d → %d），均价 %.3f → %.3f",
-                                delta, b.shares(), a.shares(), b.avgCost().doubleValue(), a.avgCost().doubleValue())
-                        : String.format("减仓 %d 份（%d → %d），均价 %.3f → %.3f",
-                                delta, b.shares(), a.shares(), b.avgCost().doubleValue(), a.avgCost().doubleValue());
+                        ? String.format("加仓 +%d 份（%d → %d），估算买入价 %.3f，均价 %.3f → %.3f",
+                                delta, b.shares(), a.shares(), refPrice.doubleValue(), b.avgCost().doubleValue(), a.avgCost().doubleValue())
+                        : String.format("减仓 %d 份（%d → %d），参考价 %.3f，均价 %.3f → %.3f",
+                                delta, b.shares(), a.shares(), refPrice.doubleValue(), b.avgCost().doubleValue(), a.avgCost().doubleValue());
                 diffs.add(new TradeLogRow(
                         null, userId, tradeDate, a.instrumentCode(), a.rawCode(), a.assetType(), a.name(),
                         action, delta, b.shares(), a.shares(), refPrice, estAmt,
@@ -230,13 +262,15 @@ public class PortfolioAnalyticsService {
         // 2. 清仓
         for (HoldingRow b : before.values()) {
             if (!after.containsKey(b.rawCode())) {
-                BigDecimal amt = b.totalCost() != null ? b.totalCost()
-                        : b.avgCost().multiply(BigDecimal.valueOf(b.shares())).setScale(2, RoundingMode.HALF_UP);
+                BigDecimal lp = livePricesByCode == null ? null : livePricesByCode.get(b.rawCode());
+                BigDecimal refPrice = (lp != null && lp.signum() > 0) ? lp.setScale(4, RoundingMode.HALF_UP) : b.avgCost();
+                BigDecimal amt = refPrice.multiply(BigDecimal.valueOf(b.shares())).setScale(2, RoundingMode.HALF_UP);
                 diffs.add(new TradeLogRow(
                         null, userId, tradeDate, b.instrumentCode(), b.rawCode(), b.assetType(), b.name(),
-                        "SELL_ALL", -b.shares(), b.shares(), 0L, b.avgCost(), amt,
+                        "SELL_ALL", -b.shares(), b.shares(), 0L, refPrice, amt,
                         b.avgCost(), null, src,
-                        String.format("清仓卖出 %d 份（原成本 %.3f 元）", b.shares(), b.avgCost().doubleValue()),
+                        String.format("清仓卖出 %d 份（参考价 %.3f 元，原成本 %.3f 元）",
+                                b.shares(), refPrice.doubleValue(), b.avgCost().doubleValue()),
                         null));
             }
         }
@@ -249,14 +283,18 @@ public class PortfolioAnalyticsService {
 
     public boolean recordDailySnapshot(Long userId, PortfolioOverviewView overview) {
         if (overview == null || overview.totalCount() == 0 || overview.totalAssets() == null) return false;
-        LocalDate today = LocalDate.now(clock);
-        if (!ChinaTradingCalendar.isTradingDay(today) || overview.pricedCount() != overview.totalCount()
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDate today = now.toLocalDate();
+        if (!ChinaTradingCalendar.isTradingDay(today) || overview.pricedCount() <= 0
                 || overview.quoteAsOf() == null) return false;
         LocalDateTime stamp = LocalDateTime.parse(overview.quoteAsOf(), TIME_FMT);
-        if (!stamp.toLocalDate().equals(today) || stamp.getHour() < 15) return false;
-        // 当日调仓缺少逐笔成交价，不能把全天涨幅归到收盘持仓。留空并从该日重建基线。
-        boolean incomplete = analyticsRepository.hasTradesOn(userId, today)
-                || overview.holdings().stream().anyMatch(h -> h.todayPnl() == null);
+        // 收盘确认：行情时点达到 15:00+，或当前已收盘且最新行情在 14:59+（兼容冷门 ETF 最后一笔 14:59 成交）
+        boolean closedStamp = stamp.toLocalDate().equals(today)
+                && (stamp.getHour() >= 15
+                || (stamp.getHour() == 14 && stamp.getMinute() >= 59 && !now.toLocalTime().isBefore(LocalTime.of(15, 0))));
+        if (!closedStamp) return false;
+
+        BigDecimal dayPnl = computeContinuityDayPnl(userId, today, overview);
         BigDecimal csi300 = fetchCsi300Price(today);
         DailySnapshotRow row = new DailySnapshotRow(
                 null,
@@ -268,12 +306,71 @@ public class PortfolioAnalyticsService {
                 overview.totalCost(),
                 overview.totalPnl(),
                 overview.totalPnlPct(),
-                incomplete ? null : overview.todayPnl(),
+                dayPnl,
                 csi300,
                 overview.totalCount(),
                 overview.health() == null ? 0 : overview.health().score());
         analyticsRepository.upsertDailySnapshot(row);
         return true;
+    }
+
+    /**
+     * 计算当日连续可衔接的保守日盈亏：
+     * - 停牌个股按 0 日盈亏计入，避免单只停牌股导致整账户快照断档；
+     * - 当日有常规调仓时，仅按存量份额 min(盘前份额, 收盘份额) 核算日盈亏，避免虚增新买仓位收益，同时保持历史净值曲线连续不断档。
+     */
+    @Nullable
+    private BigDecimal computeContinuityDayPnl(Long userId, LocalDate today, PortfolioOverviewView overview) {
+        List<HoldingView> holdings = overview.holdings() == null ? List.of() : overview.holdings();
+        if (holdings.isEmpty()) return null;
+        long withPnl = holdings.stream().filter(h -> h.todayPnl() != null).count();
+        if (withPnl == 0) return null;
+
+        boolean hasTrades = analyticsRepository != null && analyticsRepository.hasTradesOn(userId, today);
+        if (!hasTrades) {
+            if (withPnl == holdings.size()) {
+                return overview.todayPnl();
+            }
+            // 个别标的停牌（有最新价但无日盈亏）时按已计价标的汇总（覆盖率不足 70% 则留空）
+            if (withPnl * 10 >= holdings.size() * 7) {
+                return holdings.stream()
+                        .map(HoldingView::todayPnl)
+                        .filter(Objects::nonNull)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add)
+                        .setScale(2, RoundingMode.HALF_UP);
+            }
+            return null;
+        }
+
+        // 当日有调仓：反查今日各标的盘前原始份额，仅对存量共享份额核算当日价格变动
+        Map<String, Long> earliestBeforeShares = new LinkedHashMap<>();
+        try {
+            List<TradeLogRow> recentLogs = analyticsRepository.listTradeLogs(userId, 80);
+            if (recentLogs != null) {
+                for (int i = recentLogs.size() - 1; i >= 0; i--) {
+                    TradeLogRow t = recentLogs.get(i);
+                    if (t != null && today.equals(t.tradeDate()) && t.rawCode() != null) {
+                        earliestBeforeShares.putIfAbsent(t.rawCode(), Math.max(0L, t.beforeShares()));
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        BigDecimal sum = BigDecimal.ZERO;
+        for (HoldingView h : holdings) {
+            if (h.todayPnl() == null) continue;
+            Long beforeShares = earliestBeforeShares.get(h.rawCode());
+            if (beforeShares == null) {
+                sum = sum.add(h.todayPnl());
+            } else {
+                long carryShares = Math.min(beforeShares, Math.max(0L, h.shares()));
+                if (carryShares > 0 && h.livePrice() != null && h.prevClose() != null) {
+                    sum = sum.add(h.livePrice().subtract(h.prevClose()).multiply(BigDecimal.valueOf(carryShares)));
+                }
+            }
+        }
+        return sum.setScale(2, RoundingMode.HALF_UP);
     }
 
     public int recordAllUsersDailySnapshots() {
@@ -424,55 +521,57 @@ public class PortfolioAnalyticsService {
                 if (triggered.isEmpty()) continue;
 
                 AccountRow acc = portfolioRepository.findAccount(userId).orElse(null);
-                List<PushChannel> channels = resolveChannels(userId, acc == null ? null : acc.pushChannelIdsJson());
+                // 严格尊重用户持仓总推送开关：关闭总开关时不再外推条件预警
+                if (acc == null || !acc.pushEnabled()) continue;
+                List<PushChannel> channels = resolveChannels(userId, acc.pushChannelIdsJson());
                 if (channels.isEmpty()) continue;
 
-                String title = "⏰【持仓条件预警触发】命中 " + triggered.size() + " 条纪律提醒";
-                StringBuilder md = new StringBuilder("### 个人持仓单标的条件预警触发\n\n");
+                // 按单条 alertId + channelId 独立 CAS 幂等，避免并发或同日新增命中导致旧预警被二次推送
+                boolean anyUserSent = false;
                 for (PriceAlertView t : triggered) {
+                    String title = "⏰【持仓条件预警触发】" + t.name() + "（" + t.rawCode() + "）";
+                    StringBuilder md = new StringBuilder("### 个人持仓单标的条件预警触发\n\n");
                     md.append("- **").append(t.name()).append("（").append(t.rawCode()).append("）**：")
                             .append(t.conditionLabel()).append(" **").append(t.thresholdValue().stripTrailingZeros().toPlainString())
                             .append("** → ").append(t.statusText());
                     if (t.note() != null && !t.note().isBlank()) {
                         md.append("（备注：").append(t.note()).append("）");
                     }
-                    md.append("\n");
-                }
-                md.append("\n> ").append(PortfolioDTO.DISCLAIMER);
+                    md.append("\n\n> ").append(PortfolioDTO.DISCLAIMER);
 
-                Report virtualReport = new Report();
-                virtualReport.setId(0L);
-                virtualReport.setEdition("portfolio_price_alert");
-                virtualReport.setReportDate(today);
-                virtualReport.setDisplayTime(now.toLocalTime().withSecond(0).withNano(0));
-                virtualReport.setTitle(title);
-                virtualReport.setSummary(title);
-                virtualReport.setContent(md.toString());
-                virtualReport.setCreatedAt(now);
+                    Report virtualReport = new Report();
+                    virtualReport.setId(0L);
+                    virtualReport.setEdition("portfolio_price_alert");
+                    virtualReport.setReportDate(today);
+                    virtualReport.setDisplayTime(now.toLocalTime().withSecond(0).withNano(0));
+                    virtualReport.setTitle(title);
+                    virtualReport.setSummary(title);
+                    virtualReport.setContent(md.toString());
+                    virtualReport.setCreatedAt(now);
 
-                int ok = 0;
-                String alertKeyIds = triggered.stream().map(t -> String.valueOf(t.id())).sorted()
-                        .collect(java.util.stream.Collectors.joining("-"));
-                for (PushChannel ch : channels) {
-                    Long logId = null;
-                    if (pushLogService != null) {
-                        String dispatchKey = "pf-alert:" + today + ":" + userId + ":" + alertKeyIds + ":" + ch.getId();
-                        logId = pushLogService.claimScheduled(
-                                userId, null, ch.getId(), ch.getChannelType(), dispatchKey);
-                        if (logId == null) continue;
+                    int ok = 0;
+                    for (PushChannel ch : channels) {
+                        Long logId = null;
+                        if (pushLogService != null) {
+                            String dispatchKey = "pf-alert:" + today + ":" + userId + ":" + t.id() + ":" + ch.getId();
+                            logId = pushLogService.claimScheduled(
+                                    userId, null, ch.getId(), ch.getChannelType(), dispatchKey);
+                            if (logId == null) continue;
+                        }
+                        try {
+                            pushDispatcher.sendOne(ch, virtualReport);
+                            if (pushLogService != null && logId != null) pushLogService.markSuccess(logId);
+                            ok++;
+                        } catch (Exception e) {
+                            if (pushLogService != null && logId != null) pushLogService.markFailed(logId, e.getMessage());
+                        }
                     }
-                    try {
-                        pushDispatcher.sendOne(ch, virtualReport);
-                        if (pushLogService != null && logId != null) pushLogService.markSuccess(logId);
-                        ok++;
-                    } catch (Exception e) {
-                        if (pushLogService != null && logId != null) pushLogService.markFailed(logId, e.getMessage());
-                    }
-                }
-                if (ok > 0) {
-                    for (PriceAlertView t : triggered) {
+                    if (ok > 0) {
                         analyticsRepository.markAlertTriggered(t.id(), today);
+                        anyUserSent = true;
                     }
+                }
+                if (anyUserSent) {
                     pushedUsers++;
                 }
             } catch (Exception e) {

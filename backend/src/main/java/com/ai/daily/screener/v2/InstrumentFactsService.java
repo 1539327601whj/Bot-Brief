@@ -7,8 +7,10 @@ import com.ai.daily.screener.PricePositionCalculator;
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
+import com.ai.daily.screener.GlobalBenchmarkKlineDTO;
 import com.ai.daily.screener.GlobalBenchmarkKlineRepository;
 import com.ai.daily.screener.IndexFundPool;
+import com.ai.daily.screener.KlinePeValuationResolver;
 import com.ai.daily.screener.MarketQuotesKlineRepository;
 import com.ai.daily.screener.OffPoolIndexClient;
 import com.ai.daily.screener.OffPoolIndexResolver;
@@ -91,6 +93,8 @@ public class InstrumentFactsService {
     private final ScreenerPrefetchService prefetchService;
     @Nullable
     private final MarketQuotesKlineRepository marketQuotesKlineRepository;
+    @Nullable
+    private final KlinePeValuationResolver klinePeValuationResolver;
 
     @Autowired
     public InstrumentFactsService(
@@ -108,7 +112,8 @@ public class InstrumentFactsService {
             EtfResearch etfResearch,
             FredRates fredRates,
             @Nullable ScreenerPrefetchService prefetchService,
-            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository) {
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository,
+            @Nullable KlinePeValuationResolver klinePeValuationResolver) {
         this.resolver = resolver;
         this.onDemandSyncService = onDemandSyncService;
         this.repository = repository;
@@ -124,6 +129,30 @@ public class InstrumentFactsService {
         this.fredRates = fredRates;
         this.prefetchService = prefetchService;
         this.marketQuotesKlineRepository = marketQuotesKlineRepository;
+        this.klinePeValuationResolver = klinePeValuationResolver;
+    }
+
+    /** 兼容既有 15 参构造器（历史单测零修改）。 */
+    public InstrumentFactsService(
+            InstrumentResolver resolver,
+            OnDemandSyncService onDemandSyncService,
+            WarehouseRepository repository,
+            MarketValuationHistoryService valuationHistoryService,
+            IndexFundPool indexFundPool,
+            EtfPriceHistoryService etfPriceHistoryService,
+            OffPoolIndexClient offPoolIndexClient,
+            EtfLiveKlineService etfLiveKlineService,
+            FundProfileClient fundProfileClient,
+            ScreenerCache screenerCache,
+            WarehouseProperties properties,
+            EtfResearch etfResearch,
+            FredRates fredRates,
+            @Nullable ScreenerPrefetchService prefetchService,
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository) {
+        this(resolver, onDemandSyncService, repository, valuationHistoryService, indexFundPool,
+                etfPriceHistoryService, offPoolIndexClient, etfLiveKlineService, fundProfileClient,
+                screenerCache, properties, etfResearch, fredRates, prefetchService,
+                marketQuotesKlineRepository, null);
     }
 
     /** 兼容既有 14 参构造器（历史单测零修改）。 */
@@ -177,6 +206,33 @@ public class InstrumentFactsService {
 
     private record LiveValuation(FactsSnapshot.Domain<FactsSnapshot.IndexValuation> domain,
                                  long expiresAt) {
+    }
+
+    private record CachedIndustryRadar(LocalDate snapDate, int rowCount,
+                                       Map<String, IndustryMomentumRules.IndustryRow> byKey) {
+    }
+
+    private volatile CachedIndustryRadar cachedIndustryRadar;
+
+    private Map<String, IndustryMomentumRules.IndustryRow> industryRadarByKey(
+            MarketDataClient.UniverseSnapshot snap) {
+        if (snap == null || snap.rows() == null || snap.rows().isEmpty()) {
+            return Map.of();
+        }
+        CachedIndustryRadar hit = cachedIndustryRadar;
+        if (hit != null && java.util.Objects.equals(hit.snapDate(), snap.tradeDate())
+                && hit.rowCount() == snap.rows().size()) {
+            return hit.byKey();
+        }
+        IndustryMomentumRules.RadarView radar = IndustryMomentumRules.evaluate(
+                snap.tradeDate(), snap.rows(), null, List.of());
+        Map<String, IndustryMomentumRules.IndustryRow> byKey = new LinkedHashMap<>();
+        for (IndustryMomentumRules.IndustryRow r : radar.industries()) {
+            byKey.put(normalizeIndustryKey(r.industry()), r);
+        }
+        Map<String, IndustryMomentumRules.IndustryRow> frozen = Map.copyOf(byKey);
+        cachedIndustryRadar = new CachedIndustryRadar(snap.tradeDate(), snap.rows().size(), frozen);
+        return frozen;
     }
 
     public FactsSnapshot snapshot(String rawCode) {
@@ -545,12 +601,7 @@ public class InstrumentFactsService {
             MarketDataClient.UniverseSnapshot snap = loadLocalUniverseSnapshot(today);
             if (snap != null && snap.rows() != null && !snap.rows().isEmpty()) {
                 snapDate = snap.tradeDate();
-                IndustryMomentumRules.RadarView radar = IndustryMomentumRules.evaluate(
-                        snapDate, snap.rows(), null, List.of());
-                Map<String, IndustryMomentumRules.IndustryRow> byKey = new LinkedHashMap<>();
-                for (IndustryMomentumRules.IndustryRow r : radar.industries()) {
-                    byKey.put(normalizeIndustryKey(r.industry()), r);
-                }
+                Map<String, IndustryMomentumRules.IndustryRow> byKey = industryRadarByKey(snap);
                 BigDecimal momSum = BigDecimal.ZERO;
                 BigDecimal momW = BigDecimal.ZERO;
                 BigDecimal expSum = BigDecimal.ZERO;
@@ -912,6 +963,86 @@ public class InstrumentFactsService {
         }
     }
 
+    /**
+     * 复用市场行情 K 线终端的 138 旗舰 ETF PE 估值解析器（涵盖国证官网 1,483 只指数、日经 225 官方 PER、
+     * 中证官网动态匹配及蛋卷目录），消除「行情页有官方 PE、代码查询页报未覆盖」的跨页割裂。
+     */
+    @Nullable
+    private FactsSnapshot.Domain<FactsSnapshot.IndexValuation> resolveViaKlinePeResolver(
+            InstrumentCode instrument, LocalDate today) {
+        if (klinePeValuationResolver == null || instrument == null || instrument.isStock()) {
+            return null;
+        }
+        try {
+            GlobalBenchmarkKlineDTO.PeValuationSummary pe =
+                    klinePeValuationResolver.resolveForInstrument(instrument, null, null);
+            if (pe == null || !pe.available() || pe.currentPe() == null || pe.currentPe().signum() <= 0) {
+                return null;
+            }
+            GlobalBenchmarkKlineDTO.PeHorizonWindow chosenWin = null;
+            if (pe.windows() != null) {
+                for (int years : new int[]{10, 5, 3, 1}) {
+                    for (GlobalBenchmarkKlineDTO.PeHorizonWindow w : pe.windows()) {
+                        if (w.years() == years && w.covered() && w.percentile() != null) {
+                            chosenWin = w;
+                            break;
+                        }
+                    }
+                    if (chosenWin != null) break;
+                }
+                if (chosenWin == null) {
+                    for (int years : new int[]{10, 5, 3, 1}) {
+                        for (GlobalBenchmarkKlineDTO.PeHorizonWindow w : pe.windows()) {
+                            if (w.years() == years && w.percentile() != null) {
+                                chosenWin = w;
+                                break;
+                            }
+                        }
+                        if (chosenWin != null) break;
+                    }
+                }
+            }
+            BigDecimal pct = chosenWin != null ? chosenWin.percentile() : null;
+            BigDecimal median = chosenWin != null ? chosenWin.medianPe() : null;
+            LocalDate tradeDate = parseIsoDateQuiet(pe.asOfDate(), today);
+            LocalDate fromDate = parseIsoDateQuiet(pe.historyFromDate(), null);
+            LocalDate toDate = parseIsoDateQuiet(pe.historyToDate(), tradeDate);
+            String method = (pe.source() == null ? "kline-pe" : pe.source())
+                    + (chosenWin != null ? ("-" + chosenWin.years() + "y") : "-snapshot");
+            FactsSnapshot.IndexValuation val = new FactsSnapshot.IndexValuation(
+                    pe.source(),
+                    pe.sourceLabel(),
+                    method,
+                    pe.currentPe(),
+                    pct,
+                    null,
+                    null,
+                    median,
+                    null,
+                    tradeDate,
+                    pe.historyCount() > 0 ? pe.historyCount() : null,
+                    fromDate,
+                    toDate);
+            DataStatus status = pct != null ? DataStatus.OK : DataStatus.PARTIAL;
+            String note = pct != null ? null
+                    : (pe.note() != null && !pe.note().isBlank() ? pe.note() : "已接入官方实时 PE，历史分位持续累积中");
+            return FactsSnapshot.Domain.of(val, status, note, tradeDate == null ? null : tradeDate.toString());
+        } catch (Exception e) {
+            log.debug("代码查询复用旗舰 PE 解析跳过 code={}: {}", instrument.rawCode(), e.getMessage());
+            return null;
+        }
+    }
+
+    @Nullable
+    private static LocalDate parseIsoDateQuiet(@Nullable String text, @Nullable LocalDate fallback) {
+        if (text == null || text.isBlank()) return fallback;
+        try {
+            return LocalDate.parse(text.trim().substring(0, Math.min(10, text.trim().length())));
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
     private static LocalDate lastDate(List<WarehouseRows.PriceBar> bars) {
         return bars == null || bars.isEmpty() ? null : bars.get(bars.size() - 1).tradeDate();
     }
@@ -941,7 +1072,7 @@ public class InstrumentFactsService {
                 out.add(new WarehouseRows.PriceBar(
                         instrument.key(), r.tradeDate(), OnDemandSyncService.ADJ_QFQ,
                         r.openPrice(), r.highPrice(), r.lowPrice(), r.closePrice(),
-                        r.volume(), null, r.pctChange(), null, r.source(), r.fetchedAt()));
+                        r.volume(), null, null, r.pctChange(), r.source(), r.fetchedAt()));
             }
             return out;
         } catch (RuntimeException e) {
@@ -984,11 +1115,21 @@ public class InstrumentFactsService {
     private FactsSnapshot.Domain<FactsSnapshot.IndexValuation> indexValuation(
             InstrumentCode instrument, String indexCode, LocalDate today) {
         if (indexCode == null) {
+            FactsSnapshot.Domain<FactsSnapshot.IndexValuation> flagship =
+                    resolveViaKlinePeResolver(instrument, today);
+            if (flagship != null) {
+                return flagship;
+            }
             return FactsSnapshot.Domain.notApplicable(
                     instrument.isEtf() ? "这只 ETF 没有匹配到跟踪指数" : "该指数没有配置估值来源");
         }
         IndexFundPool.Fund fund = indexFundPool.byIndexCode(indexCode);
         if (fund == null || fund.percentileMethod() == null) {
+            FactsSnapshot.Domain<FactsSnapshot.IndexValuation> flagship =
+                    resolveViaKlinePeResolver(instrument, today);
+            if (flagship != null) {
+                return flagship;
+            }
             return FactsSnapshot.Domain.of(null, DataStatus.EMPTY,
                     "指数池没有为 " + indexCode + " 配置 PE 分位口径（免费源未覆盖）", null);
         }
@@ -1083,6 +1224,10 @@ public class InstrumentFactsService {
         }
         if (domain != null) {
             boolean usable = domain.status() != null && domain.status().usable();
+            if (liveValuations.size() >= 200) {
+                liveValuations.entrySet().removeIf(e -> e.getValue().expiresAt() <= now);
+                if (liveValuations.size() >= 200) liveValuations.clear();
+            }
             liveValuations.put(cacheKey, new LiveValuation(domain,
                     now + (usable ? 10 * 60_000L : 60_000L)));
         }

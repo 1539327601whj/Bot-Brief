@@ -611,11 +611,12 @@ public class NewsRadarService {
         LocalDateTime now = LocalDateTime.now(clock);
         boolean autoBootstrapped = false;
 
-        // 首次部署或库中尚无任何数据/距离上次爬取超过当前时段节流窗口时，自动预热一次
+        // 首次部署或库中尚无任何数据/距离上次爬取超过当前时段节流窗口时，仅正式登录态自动预热；Demo 严格只读库不写库不耗 AI
         long totalStored = repository.countTotal();
         LocalDateTime latestCrawled = resolveLastCrawledAt();
         int autoBootstrapGapMin = Math.max(10, resolveMinCrawlIntervalMinutes(now));
-        if (totalStored == 0 || (latestCrawled == null) || latestCrawled.plusMinutes(autoBootstrapGapMin).isBefore(now)) {
+        if (!demoReadOnly
+                && (totalStored == 0 || (latestCrawled == null) || latestCrawled.plusMinutes(autoBootstrapGapMin).isBefore(now))) {
             try {
                 crawlNow(null, totalStored == 0, false);
                 autoBootstrapped = totalStored == 0;
@@ -752,9 +753,8 @@ public class NewsRadarService {
                 String reply = aiClientService.chat(
                         List.of(new AiMessage("system", sysPrompt), new AiMessage("user", facts.toString())),
                         0.25, 1300, aiTimeoutMs);
-                if (reply != null && reply.length() >= 80
-                        && !reply.startsWith("AI 服务暂未配置")
-                        && !reply.startsWith("AI 调用失败")
+                if (!AiClientService.isErrorReply(reply)
+                        && reply.length() >= 80
                         && !NewsRadarRuleEngine.containsBannedAdviceWord(reply)) {
                     return new AiSummaryResponse(
                             scopeLabel, filtered.size(), true, reply.trim(),
@@ -878,7 +878,7 @@ public class NewsRadarService {
         }
         try {
             for (HoldingRow h : portfolioRepository.listHoldings(userId)) {
-                if (h.rawCode() != null && !h.rawCode().isBlank()) {
+                if (h.shares() > 0 && h.rawCode() != null && !h.rawCode().isBlank()) {
                     map.put(h.rawCode().trim(), h.name() == null ? h.rawCode() : h.name().trim());
                 }
             }

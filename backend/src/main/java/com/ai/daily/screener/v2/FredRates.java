@@ -24,8 +24,10 @@ public class FredRates {
     private static final String DOLLAR = "DTWEXBGS";
     private static final String USD_CNY = "DEXCHUS";
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
-    private Cache cache;
-    private GoldCache goldCache;
+    private volatile Cache cache;
+    private volatile GoldCache goldCache;
+    private final java.util.concurrent.atomic.AtomicBoolean refreshingRates = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicBoolean refreshingGold = new java.util.concurrent.atomic.AtomicBoolean(false);
 
     public record RateChange(LocalDate from, LocalDate to, BigDecimal basisPoints) {}
     public record Comparison(LocalDate etfFrom, LocalDate etfTo, BigDecimal etfReturnPct,
@@ -56,34 +58,55 @@ public class FredRates {
                 fx(macro.dollar(), first, last), fx(macro.usdCny(), first, last));
     }
 
-    private synchronized GoldCache loadGold(LocalDate today) {
+    private GoldCache loadGold(LocalDate today) {
         Instant now = Instant.now();
-        if (goldCache != null && today.equals(goldCache.date()) && now.isBefore(goldCache.expiresAt())) {
-            return goldCache;
+        GoldCache cur = goldCache;
+        if (cur != null && today.equals(cur.date()) && now.isBefore(cur.expiresAt())) {
+            return cur;
         }
-        var realRequest = fetch(REAL_TREASURY, today);
-        var dollarRequest = fetch(DOLLAR, today);
-        var yuanRequest = fetch(USD_CNY, today);
-        var real = realRequest.join();
-        var dollar = dollarRequest.join();
-        var yuan = yuanRequest.join();
-        boolean complete = !real.isEmpty() && !dollar.isEmpty() && !yuan.isEmpty();
-        goldCache = new GoldCache(today, now.plus(complete ? Duration.ofHours(6) : Duration.ofMinutes(15)),
-                real, dollar, yuan);
-        return goldCache;
+        // 非阻塞单飞刷新：绝不在请求线程里 synchronized 阻塞等待海外 FRED 超时
+        if (refreshingGold.compareAndSet(false, true)) {
+            CompletableFuture.runAsync(() -> {
+                try {
+                    var realRequest = fetch(REAL_TREASURY, today);
+                    var dollarRequest = fetch(DOLLAR, today);
+                    var yuanRequest = fetch(USD_CNY, today);
+                    var real = realRequest.join();
+                    var dollar = dollarRequest.join();
+                    var yuan = yuanRequest.join();
+                    boolean complete = !real.isEmpty() && !dollar.isEmpty() && !yuan.isEmpty();
+                    goldCache = new GoldCache(today, Instant.now().plus(complete ? Duration.ofHours(6) : Duration.ofMinutes(15)),
+                            real, dollar, yuan);
+                } finally {
+                    refreshingGold.set(false);
+                }
+            });
+        }
+        return cur != null ? cur : new GoldCache(today, now, new TreeMap<>(), new TreeMap<>(), new TreeMap<>());
     }
 
-    private synchronized Cache load(LocalDate today) {
+    private Cache load(LocalDate today) {
         Instant now = Instant.now();
-        if (cache != null && today.equals(cache.date()) && now.isBefore(cache.expiresAt())) return cache;
-        var policyRequest = fetch(POLICY, today);
-        var treasuryRequest = fetch(TREASURY, today);
-        var policy = policyRequest.join();
-        var treasury = treasuryRequest.join();
-        boolean complete = !policy.isEmpty() && !treasury.isEmpty();
-        cache = new Cache(today, now.plus(complete ? Duration.ofHours(6) : Duration.ofMinutes(15)),
-                policy, treasury);
-        return cache;
+        Cache cur = cache;
+        if (cur != null && today.equals(cur.date()) && now.isBefore(cur.expiresAt())) {
+            return cur;
+        }
+        if (refreshingRates.compareAndSet(false, true)) {
+            CompletableFuture.runAsync(() -> {
+                try {
+                    var policyRequest = fetch(POLICY, today);
+                    var treasuryRequest = fetch(TREASURY, today);
+                    var policy = policyRequest.join();
+                    var treasury = treasuryRequest.join();
+                    boolean complete = !policy.isEmpty() && !treasury.isEmpty();
+                    cache = new Cache(today, Instant.now().plus(complete ? Duration.ofHours(6) : Duration.ofMinutes(15)),
+                            policy, treasury);
+                } finally {
+                    refreshingRates.set(false);
+                }
+            });
+        }
+        return cur != null ? cur : new Cache(today, now, new TreeMap<>(), new TreeMap<>());
     }
 
     private CompletableFuture<NavigableMap<LocalDate, BigDecimal>> fetch(String series, LocalDate today) {

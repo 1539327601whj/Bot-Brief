@@ -181,11 +181,12 @@ export default function PreMarketBriefingPanel({
     setCheckingAuction(true)
     setLocalHint('')
     try {
-      const res = await runPreMarketAuctionCheck(briefing?.tradeDate || undefined)
+      // 集合竞价核验始终只针对今日盘前归档执行，绝不传历史日期覆写历史归档
+      const res = await runPreMarketAuctionCheck(undefined)
       if (res.code === 200 && res.data) {
         setLocalHint(res.data.summary)
         onNotify?.(res.data.summary)
-        await loadBriefing(briefing?.tradeDate || undefined)
+        await loadBriefing(undefined)
       } else {
         onError?.(res.message || '集合竞价核验失败')
       }

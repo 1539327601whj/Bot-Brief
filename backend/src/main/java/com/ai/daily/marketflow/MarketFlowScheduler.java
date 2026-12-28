@@ -106,7 +106,7 @@ public class MarketFlowScheduler implements ApplicationRunner {
         }
     }
 
-    @Scheduled(cron = "${market-flow.scheduler.close-cron:0 40 15 * * MON-FRI}", zone = "Asia/Shanghai")
+    @Scheduled(cron = "${market-flow.scheduler.close-cron:0 25 15 * * MON-FRI}", zone = "Asia/Shanghai")
     public void runCloseMarketSync() {
         if (!enabled || !ChinaTradingCalendar.isTradingDay(LocalDate.now(CN))) return;
         try {

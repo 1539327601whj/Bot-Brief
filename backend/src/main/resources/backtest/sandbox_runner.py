@@ -39,16 +39,22 @@ def _apply_posix_rlimits() -> None:
     except Exception:  # noqa: BLE001
         pass
 
-    # 禁止 fork 派生新进程（注意：若加载了 OpenBLAS/NumPy 线程，在此之前尚未导入 numpy；
-    # 故先预热导入 numpy（如存在）或仅限制文件大小防止写大文件）
+    # 限制文件写入大小上限（防止写大文件）
     try:
         resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
     except Exception:  # noqa: BLE001
         pass
 
-    # 虚拟地址空间上限（768 MB，兼容 OpenBLAS 映射同时拦截恶意内存爆炸）
+    # 限制子进程派生（配合 OPENBLAS_NUM_THREADS=1，防止 fork 炸弹）
+    if hasattr(resource, "RLIMIT_NPROC"):
+        try:
+            resource.setrlimit(resource.RLIMIT_NPROC, (32, 32))
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 虚拟地址空间上限（384 MB，兼容单线程 OpenBLAS 映射同时防止多并发击穿 1280m 容器）
     try:
-        mem_bytes = 768 * 1024 * 1024
+        mem_bytes = 384 * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
     except Exception:  # noqa: BLE001
         pass

@@ -46,6 +46,8 @@ final class MarketProviders {
             // 说明封禁面并不总是同一片。
             case "np-anotice-stock.eastmoney.com" -> StockNoticeClient.ORIGIN;
             case "search-api-web.eastmoney.com" -> EastMoneyNewsClient.ORIGIN;
+            case "fundf10.eastmoney.com", "api.fund.eastmoney.com" -> "eastmoney-fund";
+            case "x-quote.cls.cn" -> MarketPulseClient.PROVIDER_CLS_BREADTH;
             case "news.google.com" -> PolicyNewsClient.ORIGIN;
             // 主域名与 proxy 是同一家公司、同一份封禁面：主域名对机房 IP 回 WAF 页时，
             // proxy 往往还能用，但两边共用额度，冷却必须落在同一个桶里。

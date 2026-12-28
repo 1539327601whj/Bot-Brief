@@ -119,6 +119,11 @@ public class WatchlistService {
     }
 
     public List<WatchlistItemView> upsert(Long userId, UpsertWatchlistRequest req) {
+        upsertInternal(userId, req);
+        return listWithLiveQuotes(userId, false);
+    }
+
+    private void upsertInternal(Long userId, UpsertWatchlistRequest req) {
         if (req == null || req.rawCode() == null || !req.rawCode().trim().matches("^[01345689]\\d{5}$")) {
             throw new IllegalArgumentException("请输入 6 位有效 A 股或 ETF 代码");
         }
@@ -155,7 +160,6 @@ public class WatchlistService {
                 log.debug("自选观察池自动建到价闹钟跳过 code={}: {}", code, e.getMessage());
             }
         }
-        return listWithLiveQuotes(userId, false);
     }
 
     public List<WatchlistItemView> batchSync(Long userId, List<UpsertWatchlistRequest> items) {
@@ -165,7 +169,7 @@ public class WatchlistService {
                     continue;
                 }
                 try {
-                    upsert(userId, item);
+                    upsertInternal(userId, item);
                 } catch (RuntimeException ignored) {}
             }
         }

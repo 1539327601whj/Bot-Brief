@@ -69,6 +69,17 @@ public class PaperNavRepository {
         return desc;
     }
 
+    public java.util.Optional<PaperNavRow> findLatestBefore(Long strategyId, LocalDate tradeDate) {
+        if (strategyId == null || tradeDate == null) return java.util.Optional.empty();
+        List<PaperNavRow> list = jdbcTemplate.query(
+                "SELECT id, strategy_id, user_id, trade_date, nav, benchmark_nav, equity, daily_return_pct, position_summary "
+                        + "FROM quant_paper_nav_daily WHERE strategy_id = ? AND trade_date < ? "
+                        + "ORDER BY trade_date DESC LIMIT 1",
+                (rs, i) -> mapRow(rs),
+                strategyId, Date.valueOf(tradeDate));
+        return list.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(list.get(0));
+    }
+
     private static PaperNavRow mapRow(ResultSet rs) throws SQLException {
         Date d = rs.getDate("trade_date");
         return new PaperNavRow(

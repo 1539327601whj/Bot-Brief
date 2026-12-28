@@ -76,6 +76,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -320,7 +321,9 @@ public class IntradayBriefingService {
                                 new AiMessage("system", IntradayBriefingEngine.buildAiSystemPrompt()),
                                 new AiMessage("user", IntradayBriefingEngine.buildAiUserPrompt(computed, cpLabel))),
                         0.3, 1400, 35_000);
-                if (reply != null && reply.trim().length() >= 80 && !IntradayBriefingEngine.containsBannedWord(reply)) {
+                if (!AiClientService.isErrorReply(reply)
+                        && reply.trim().length() >= 80
+                        && !IntradayBriefingEngine.containsBannedWord(reply)) {
                     aiGenerated = true;
                     summaryMd = reply.trim();
                 }
@@ -362,6 +365,7 @@ public class IntradayBriefingService {
                 null,
                 now);
         repository.upsert(row);
+        invalidateHistorySlotsCache();
 
         UserMarkers markers = loadUserMarkers(userId);
         List<IntradayHistorySlot> history = listHistorySlots();
@@ -427,22 +431,26 @@ public class IntradayBriefingService {
         Report virtualReport = buildVirtualReport(today, now, title, view.marketSummary(), md);
 
         int pushedUsers = 0;
+        String dispatchEdition = "intraday_etf_" + checkpoint.toLowerCase(Locale.ROOT);
         for (Long uid : targetUsers) {
             if (!isIntradayPushEnabledForUser(uid, checkpoint)) {
                 log.info("用户 {} 已手动关闭盘中简报（{}）定时推送，跳过外发", uid, checkpoint);
                 continue;
             }
             List<PushChannel> channels = resolveChannelsForUser(uid);
-            boolean anySent = false;
-            for (PushChannel ch : channels) {
-                try {
-                    pushDispatcher.sendOne(ch, virtualReport);
-                    anySent = true;
-                } catch (Exception e) {
-                    log.warn("定时推送盘中简报失败 user={} channel={}: {}", uid, ch.getId(), e.getMessage());
+            if (channels.isEmpty()) continue;
+            try {
+                Map<Long, Report> byChannel = new LinkedHashMap<>();
+                for (PushChannel ch : channels) {
+                    byChannel.put(ch.getId(), virtualReport);
                 }
+                // 走统一 CAS 调度分发链路，自动落 push_log 审计并防止多副本重复推送
+                PushDispatcher.DispatchResult res = pushDispatcher.dispatchScheduledByChannel(
+                        uid, byChannel, dispatchEdition, today);
+                if (res.ok() > 0) pushedUsers++;
+            } catch (Exception e) {
+                log.warn("定时推送盘中简报失败 user={}: {}", uid, e.getMessage());
             }
-            if (anySent) pushedUsers++;
         }
         if (pushedUsers > 0) {
             repository.markPushed(today, now);
@@ -503,14 +511,14 @@ public class IntradayBriefingService {
                 ? cachedPulse.overview().globalBenchmarks()
                 : fetchGlobalsFallback();
 
-        // 3. 零外呼读取今早盘前决策，供盘中逐只对照兑现/分化情况
+        // 3. 零外呼读取今早真实归档盘前决策（绝不混入 Demo 假数据），供盘中逐只对照兑现/分化情况
         List<PreMarketEtfDecision> preDecisions = List.of();
         Map<String, PreMarketEtfDecision> preByCode = new HashMap<>();
         if (preMarketEtfService != null) {
             try {
-                PreMarketBriefingView preView = preMarketEtfService.getBriefing(null, tradeDate, true);
-                if (preView != null && preView.available() && preView.etfDecisions() != null) {
-                    preDecisions = preView.etfDecisions();
+                List<PreMarketEtfDecision> archived = preMarketEtfService.findDecisionsByDate(tradeDate);
+                if (archived != null && !archived.isEmpty()) {
+                    preDecisions = archived;
                     for (PreMarketEtfDecision d : preDecisions) {
                         preByCode.put(d.code(), d);
                     }
@@ -772,7 +780,20 @@ public class IntradayBriefingService {
         return out;
     }
 
+    private volatile List<IntradayHistorySlot> historySlotsCache;
+    private volatile long historySlotsCachedAtMs;
+
+    private void invalidateHistorySlotsCache() {
+        historySlotsCache = null;
+        historySlotsCachedAtMs = 0L;
+    }
+
     private List<IntradayHistorySlot> listHistorySlots() {
+        long nowMs = System.currentTimeMillis();
+        List<IntradayHistorySlot> hit = historySlotsCache;
+        if (hit != null && nowMs - historySlotsCachedAtMs < 60_000L) {
+            return hit;
+        }
         try {
             List<IntradayRow> rows = repository.findRecent(365);
             List<IntradayHistorySlot> out = new ArrayList<>(rows.size());
@@ -788,9 +809,12 @@ public class IntradayBriefingService {
                         r.tradeDate().toString(), r.sessionPhase(), r.aiGenerated(), r.aiCheckpoint(),
                         r.pushed(), r.newsCount(), up, warn, def, r.generatedAt().format(DT_FMT)));
             }
-            return out;
+            List<IntradayHistorySlot> frozen = List.copyOf(out);
+            historySlotsCache = frozen;
+            historySlotsCachedAtMs = nowMs;
+            return frozen;
         } catch (Exception e) {
-            return List.of();
+            return hit != null ? hit : List.of();
         }
     }
 

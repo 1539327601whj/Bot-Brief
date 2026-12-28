@@ -55,4 +55,25 @@ class PortfolioWeeklyReviewServiceTest {
         assertTrue(md.contains("美联储利率决议"));
         assertFalse(NewsRadarRuleEngine.containsBannedAdviceWord(md), "实盘周报不得包含任何违规投资承诺词");
     }
+
+    @Test
+    void selectWeekCurveFindsPreHolidayBaselineAcrossLongHoliday() {
+        // 模拟国庆长假：9月30日（节前最后交易日）-> 10月8日（节后首个交易日，周四），本周一为 10月5日
+        List<DailySnapshotPoint> curve = List.of(
+                new DailySnapshotPoint("2026-09-29", new BigDecimal("100000"), new BigDecimal("90000"), new BigDecimal("10000"),
+                        new BigDecimal("90000"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                        new BigDecimal("0.00"), new BigDecimal("0.00"), new BigDecimal("0.00"), 2, 85),
+                new DailySnapshotPoint("2026-09-30", new BigDecimal("101000"), new BigDecimal("91000"), new BigDecimal("10000"),
+                        new BigDecimal("90000"), new BigDecimal("1000"), new BigDecimal("1.11"), new BigDecimal("1000"),
+                        new BigDecimal("1.00"), new BigDecimal("0.50"), new BigDecimal("0.50"), 2, 85),
+                new DailySnapshotPoint("2026-10-08", new BigDecimal("103020"), new BigDecimal("93020"), new BigDecimal("10000"),
+                        new BigDecimal("90000"), new BigDecimal("3020"), new BigDecimal("3.36"), new BigDecimal("2020"),
+                        new BigDecimal("3.02"), new BigDecimal("1.505"), new BigDecimal("1.515"), 2, 86)
+        );
+        List<DailySnapshotPoint> week = PortfolioWeeklyReviewService.selectWeekCurve(curve, java.time.LocalDate.of(2026, 10, 5));
+        assertEquals(2, week.size());
+        assertEquals("2026-09-30", week.get(0).tradeDate());
+        assertEquals("2026-10-08", week.get(1).tradeDate());
+        assertEquals(new BigDecimal("2.00"), PortfolioWeeklyReviewService.computePeriodDiff(week, true, null));
+    }
 }

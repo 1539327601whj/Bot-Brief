@@ -679,8 +679,8 @@ public class MarketFlowClient {
     public List<WarehouseRows.MoneyFlow> fetchStockMoneyFlow(
             String stockCode, int limit, List<String> notes) {
         if (stockCode == null || !stockCode.trim().matches("[0-9]{6}")) return List.of();
-        if (screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)) {
-            notes.add("东财个股主力资金流源处于冷却期，本次跳过");
+        if (screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_KLINE)) {
+            notes.add("东财个股主力资金流源（push2his）处于冷却期，本次跳过");
             return List.of();
         }
         String code = stockCode.trim();
@@ -695,7 +695,7 @@ public class MarketFlowClient {
             String body = getString(URI.create(url), "https://quote.eastmoney.com/", false);
             return parseEastmoneyStockMoneyFlow(code, body, java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")));
         } catch (RuntimeException e) {
-            handleException(MarketDataClient.PROVIDER_EASTMONEY, "东财个股资金流(" + code + ")", e, notes);
+            handleException(MarketDataClient.PROVIDER_EASTMONEY_KLINE, "东财个股资金流(" + code + ")", e, notes);
             return List.of();
         }
     }

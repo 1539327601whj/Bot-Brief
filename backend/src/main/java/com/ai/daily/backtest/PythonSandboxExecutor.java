@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -47,10 +48,13 @@ public class PythonSandboxExecutor {
     );
 
     private static final int MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+    /** 限制并发 Python 沙箱子进程数量，避免多并发叠加 JVM 击穿 1280m 容器内存。 */
+    private static final int MAX_CONCURRENT_RUNS = 2;
 
     private final ObjectMapper objectMapper;
     private final String configuredPythonBin;
     private final int timeoutSeconds;
+    private final Semaphore runSemaphore = new Semaphore(MAX_CONCURRENT_RUNS, true);
 
     private volatile Path unpackedRunner;
     private volatile Path sandboxWorkDir;
@@ -86,6 +90,29 @@ public class PythonSandboxExecutor {
     }
 
     private SandboxResponse invoke(String mode, Map<String, Object> stdinPayload) {
+        boolean limited = "run".equals(mode);
+        if (limited) {
+            try {
+                if (!runSemaphore.tryAcquire(10, TimeUnit.SECONDS)) {
+                    return new SandboxResponse(
+                            false, null, "BUSY",
+                            "当前回测引擎并发已满，请数秒后再试", null);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("等待回测并发槽位被中断", e);
+            }
+        }
+        try {
+            return invokeInternal(mode, stdinPayload);
+        } finally {
+            if (limited) {
+                runSemaphore.release();
+            }
+        }
+    }
+
+    private SandboxResponse invokeInternal(String mode, Map<String, Object> stdinPayload) {
         Path runner = ensureUnpacked();
         String python = resolvePython();
         ProcessBuilder pb = new ProcessBuilder(
@@ -103,6 +130,10 @@ public class PythonSandboxExecutor {
         env.put("PYTHONIOENCODING", "UTF-8");
         env.put("PYTHONUNBUFFERED", "1");
         env.put("PYTHONDONTWRITEBYTECODE", "1");
+        env.put("OPENBLAS_NUM_THREADS", "1");
+        env.put("OMP_NUM_THREADS", "1");
+        env.put("MKL_NUM_THREADS", "1");
+        env.put("NUMEXPR_NUM_THREADS", "1");
         env.put("TEMP", tempDir);
         env.put("TMP", tempDir);
         if (isWindows()) {

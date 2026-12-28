@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import EChart from '../../components/EChart'
+import EChart, { type ChartColors } from '../../components/EChart'
 import TaskStatusBanner from '../../components/TaskStatusBanner'
 import { useAuth } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
+import { instrumentDetailPath } from '../../utils/navigation'
 import {
   fetchEtfFlowHistory,
   fetchMarketFlowDashboard,
@@ -157,6 +158,7 @@ export default function MarketFlowPage() {
   const { user } = useAuth()
   const { theme } = useTheme()
   const isAdmin = user?.role === 'ADMIN'
+  const canSeeCodeLookup = isAdmin || user?.accountType === 'DEMO'
 
   const cached = getPageStateCache<{ days: number; data: LedgerDashboard }>(CACHE_KEY)
   const [days, setDays] = useState<number>(cached?.days ?? 120)
@@ -183,12 +185,17 @@ export default function MarketFlowPage() {
   const [sectorTrendLoading, setSectorTrendLoading] = useState(false)
 
   const syncTask = useBackgroundTask<SyncReport>(SYNC_TASK_KEY)
+  const dashReqSeqRef = useRef(0)
+  const etfReqSeqRef = useRef(0)
+  const sectorReqSeqRef = useRef(0)
 
   const loadDashboard = useCallback(async (rangeDays: number) => {
+    const seq = ++dashReqSeqRef.current
     setLoading(true)
     setError('')
     try {
       const next = await fetchMarketFlowDashboard(rangeDays)
+      if (seq !== dashReqSeqRef.current) return
       setData(next)
       setPageStateCache(CACHE_KEY, { days: rangeDays, data: next })
       // 如果 A 股行业快照尚为空但 ETF 赛道已有历史，自动切换到 ETF 赛道避免空视图
@@ -196,9 +203,10 @@ export default function MarketFlowPage() {
         setSectorScope('ETF_CATEGORY')
       }
     } catch (e) {
+      if (seq !== dashReqSeqRef.current) return
       setError(extractErrorInfo(e, '读取成交与资金流账本失败').message)
     } finally {
-      setLoading(false)
+      if (seq === dashReqSeqRef.current) setLoading(false)
     }
   }, [])
 
@@ -228,29 +236,33 @@ export default function MarketFlowPage() {
   }
 
   const openEtfHistory = useCallback(async (code: string) => {
+    const seq = ++etfReqSeqRef.current
     setSelectedEtf(code)
     setEtfHistoryLoading(true)
     try {
       const h = await fetchEtfFlowHistory(code, 90)
+      if (seq !== etfReqSeqRef.current) return
       setEtfHistory(h)
     } catch {
-      setEtfHistory(null)
+      if (seq === etfReqSeqRef.current) setEtfHistory(null)
     } finally {
-      setEtfHistoryLoading(false)
+      if (seq === etfReqSeqRef.current) setEtfHistoryLoading(false)
     }
   }, [])
 
   const openSectorTrend = useCallback(
     async (scope: SectorScope, name: string) => {
+      const seq = ++sectorReqSeqRef.current
       setSelectedSector(name)
       setSectorTrendLoading(true)
       try {
         const t = await fetchSectorCrowdingTrend(scope, name, 120)
+        if (seq !== sectorReqSeqRef.current) return
         setSectorTrend(t)
       } catch {
-        setSectorTrend(null)
+        if (seq === sectorReqSeqRef.current) setSectorTrend(null)
       } finally {
-        setSectorTrendLoading(false)
+        if (seq === sectorReqSeqRef.current) setSectorTrendLoading(false)
       }
     },
     [],
@@ -295,6 +307,384 @@ export default function MarketFlowPage() {
 
   const market = data?.market
   const etfFlows = data?.etfFlows
+  const marketSeries = market?.series
+
+  const buildTurnoverOption = useCallback(
+    (c: ChartColors) => {
+      const series = marketSeries ?? []
+      const dates = series.map((p) => p.tradeDate)
+      const amtData = series.map((p) => ({
+        value: p.totalAmount == null ? null : Number((p.totalAmount / 1e8).toFixed(2)),
+        itemStyle: {
+          color: p.shPctChange == null ? c.accent : p.shPctChange >= 0 ? c.up : c.down,
+        },
+      }))
+      const ma20Data = series.map((p) =>
+        p.totalAmountMa20 == null ? null : Number((p.totalAmountMa20 / 1e8).toFixed(2)),
+      )
+      const shCloseData = series.map((p) => p.shClose)
+      return {
+        tooltip: { trigger: 'axis' as const },
+        legend: {
+          data: ['两市成交额(亿)', '20日均量(亿)', '上证指数'],
+          textStyle: { color: c.muted },
+          top: 0,
+        },
+        grid: { left: 62, right: 62, top: 36, bottom: 56 },
+        dataZoom: [
+          { type: 'inside' as const, start: 0, end: 100 },
+          { type: 'slider' as const, height: 18, bottom: 8 },
+        ],
+        xAxis: {
+          type: 'category' as const,
+          data: dates,
+          axisLabel: { color: c.muted },
+          axisLine: { lineStyle: { color: c.border } },
+        },
+        yAxis: [
+          {
+            type: 'value' as const,
+            name: '成交额(亿)',
+            nameTextStyle: { color: c.muted },
+            axisLabel: { color: c.muted },
+            splitLine: { lineStyle: { color: c.border } },
+          },
+          {
+            type: 'value' as const,
+            name: '上证点位',
+            scale: true,
+            nameTextStyle: { color: c.muted },
+            axisLabel: { color: c.muted },
+            splitLine: { show: false },
+          },
+        ],
+        series: [
+          { name: '两市成交额(亿)', type: 'bar' as const, data: amtData, barMaxWidth: 14 },
+          {
+            name: '20日均量(亿)',
+            type: 'line' as const,
+            data: ma20Data,
+            showSymbol: false,
+            lineStyle: { color: c.warning, width: 2, type: 'dashed' as const },
+            itemStyle: { color: c.warning },
+          },
+          {
+            name: '上证指数',
+            type: 'line' as const,
+            yAxisIndex: 1,
+            data: shCloseData,
+            showSymbol: false,
+            lineStyle: { color: c.accent, width: 2 },
+            itemStyle: { color: c.accent },
+          },
+        ],
+      }
+    },
+    [marketSeries],
+  )
+
+  const buildVolumeBjOption = useCallback(
+    (c: ChartColors) => {
+      const series = marketSeries ?? []
+      return {
+        tooltip: { trigger: 'axis' as const },
+        legend: {
+          data: ['两市成交量(亿手)', '北证50成交额(亿)'],
+          textStyle: { color: c.muted },
+          top: 0,
+        },
+        grid: { left: 58, right: 58, top: 34, bottom: 28 },
+        xAxis: {
+          type: 'category' as const,
+          data: series.map((p) => p.tradeDate),
+          axisLabel: { color: c.muted },
+        },
+        yAxis: [
+          {
+            type: 'value' as const,
+            name: '亿手',
+            nameTextStyle: { color: c.muted },
+            axisLabel: { color: c.muted },
+            splitLine: { lineStyle: { color: c.border } },
+          },
+          {
+            type: 'value' as const,
+            name: '北证50(亿)',
+            nameTextStyle: { color: c.muted },
+            axisLabel: { color: c.muted },
+            splitLine: { show: false },
+          },
+        ],
+        series: [
+          {
+            name: '两市成交量(亿手)',
+            type: 'bar' as const,
+            data: series.map((p) =>
+              p.totalVolume == null ? null : Number((p.totalVolume / 1e8).toFixed(2)),
+            ),
+            itemStyle: { color: c.teal },
+            barMaxWidth: 12,
+          },
+          {
+            name: '北证50成交额(亿)',
+            type: 'line' as const,
+            yAxisIndex: 1,
+            showSymbol: false,
+            data: series.map((p) =>
+              p.bjAmount == null ? null : Number((p.bjAmount / 1e8).toFixed(2)),
+            ),
+            lineStyle: { color: c.warning, width: 2 },
+            itemStyle: { color: c.warning },
+          },
+        ],
+      }
+    },
+    [marketSeries],
+  )
+
+  const buildEtfHistoryOption = useCallback(
+    (c: ChartColors) => {
+      const pts = etfHistory?.points ?? []
+      return {
+        tooltip: { trigger: 'axis' as const },
+        legend: {
+          data: ['估算净申赎(亿)', '官方总份额(亿份)'],
+          textStyle: { color: c.muted },
+          top: 0,
+        },
+        grid: { left: 60, right: 64, top: 34, bottom: 30 },
+        xAxis: {
+          type: 'category' as const,
+          data: pts.map((p) => p.tradeDate),
+          axisLabel: { color: c.muted },
+        },
+        yAxis: [
+          {
+            type: 'value' as const,
+            name: '净申赎(亿)',
+            nameTextStyle: { color: c.muted },
+            axisLabel: { color: c.muted },
+            splitLine: { lineStyle: { color: c.border } },
+          },
+          {
+            type: 'value' as const,
+            name: '总份额(亿份)',
+            scale: true,
+            nameTextStyle: { color: c.muted },
+            axisLabel: { color: c.muted },
+            splitLine: { show: false },
+          },
+        ],
+        series: [
+          {
+            name: '估算净申赎(亿)',
+            type: 'bar' as const,
+            barMaxWidth: 18,
+            data: pts.map((p) => ({
+              value: p.estNetFlow == null ? null : Number((p.estNetFlow / 1e8).toFixed(2)),
+              itemStyle: { color: (p.estNetFlow ?? 0) >= 0 ? c.up : c.down },
+            })),
+          },
+          {
+            name: '官方总份额(亿份)',
+            type: 'line' as const,
+            yAxisIndex: 1,
+            data: pts.map((p) => Number((p.totalUnits / 1e8).toFixed(2))),
+            lineStyle: { color: c.accent, width: 2 },
+            itemStyle: { color: c.accent },
+          },
+        ],
+      }
+    },
+    [etfHistory],
+  )
+
+  const buildSectorTrendOption = useCallback(
+    (c: ChartColors) => {
+      const pts = sectorTrend?.points ?? []
+      return {
+        tooltip: { trigger: 'axis' as const },
+        legend: {
+          data: ['成交额占比(%)', '板块成交额(亿)'],
+          textStyle: { color: c.muted },
+          top: 0,
+        },
+        grid: { left: 56, right: 56, top: 34, bottom: 28 },
+        xAxis: {
+          type: 'category' as const,
+          data: pts.map((p) => p.tradeDate),
+          axisLabel: { color: c.muted },
+        },
+        yAxis: [
+          {
+            type: 'value' as const,
+            name: '占比(%)',
+            nameTextStyle: { color: c.muted },
+            axisLabel: { color: c.muted, formatter: '{value}%' },
+            splitLine: { lineStyle: { color: c.border } },
+          },
+          {
+            type: 'value' as const,
+            name: '成交额(亿)',
+            nameTextStyle: { color: c.muted },
+            axisLabel: { color: c.muted },
+            splitLine: { show: false },
+          },
+        ],
+        series: [
+          {
+            name: '板块成交额(亿)',
+            type: 'bar' as const,
+            yAxisIndex: 1,
+            barMaxWidth: 16,
+            data: pts.map((p) => Number((p.totalAmount / 1e8).toFixed(2))),
+            itemStyle: { color: c.accentSoft, borderColor: c.accent },
+          },
+          {
+            name: '成交额占比(%)',
+            type: 'line' as const,
+            showSymbol: false,
+            data: pts.map((p) => p.amountSharePct),
+            lineStyle: { color: c.warning, width: 2 },
+            itemStyle: { color: c.warning },
+          },
+        ],
+      }
+    },
+    [sectorTrend],
+  )
+
+  const buildMarginOption = useCallback(
+    (c: ChartColors) => {
+      const valid = (marketSeries ?? []).filter(
+        (p) => p.marginBalance != null || p.marginNetBuy != null,
+      )
+      return {
+        tooltip: { trigger: 'axis' as const },
+        legend: {
+          data: ['当日融资净流入(亿)', '两融余额(万亿)'],
+          textStyle: { color: c.muted },
+          top: 0,
+        },
+        grid: { left: 60, right: 64, top: 36, bottom: 52 },
+        dataZoom: [
+          { type: 'inside' as const, start: 0, end: 100 },
+          { type: 'slider' as const, height: 18, bottom: 6 },
+        ],
+        xAxis: {
+          type: 'category' as const,
+          data: valid.map((p) => p.tradeDate),
+          axisLabel: { color: c.muted },
+        },
+        yAxis: [
+          {
+            type: 'value' as const,
+            name: '净流入(亿)',
+            nameTextStyle: { color: c.muted },
+            axisLabel: { color: c.muted },
+            splitLine: { lineStyle: { color: c.border } },
+          },
+          {
+            type: 'value' as const,
+            name: '余额(万亿)',
+            scale: true,
+            nameTextStyle: { color: c.muted },
+            axisLabel: { color: c.muted },
+            splitLine: { show: false },
+          },
+        ],
+        series: [
+          {
+            name: '当日融资净流入(亿)',
+            type: 'bar' as const,
+            barMaxWidth: 14,
+            data: valid.map((p) => ({
+              value: p.marginNetBuy == null ? null : Number((p.marginNetBuy / 1e8).toFixed(2)),
+              itemStyle: { color: (p.marginNetBuy ?? 0) >= 0 ? c.up : c.down },
+            })),
+          },
+          {
+            name: '两融余额(万亿)',
+            type: 'line' as const,
+            yAxisIndex: 1,
+            showSymbol: false,
+            data: valid.map((p) =>
+              p.marginBalance == null ? null : Number((p.marginBalance / 1e12).toFixed(4)),
+            ),
+            lineStyle: { color: c.accent, width: 2 },
+            itemStyle: { color: c.accent },
+          },
+        ],
+      }
+    },
+    [marketSeries],
+  )
+
+  const buildSouthboundOption = useCallback(
+    (c: ChartColors) => {
+      const valid = (marketSeries ?? []).filter((p) => p.southboundNetInflow != null)
+      return {
+        tooltip: { trigger: 'axis' as const },
+        legend: {
+          data: ['南向合计(亿港元)', '沪市港股通', '深市港股通'],
+          textStyle: { color: c.muted },
+          top: 0,
+        },
+        grid: { left: 60, right: 32, top: 36, bottom: 52 },
+        dataZoom: [
+          { type: 'inside' as const, start: 0, end: 100 },
+          { type: 'slider' as const, height: 18, bottom: 6 },
+        ],
+        xAxis: {
+          type: 'category' as const,
+          data: valid.map((p) => p.tradeDate),
+          axisLabel: { color: c.muted },
+        },
+        yAxis: {
+          type: 'value' as const,
+          name: '亿港元',
+          nameTextStyle: { color: c.muted },
+          axisLabel: { color: c.muted },
+          splitLine: { lineStyle: { color: c.border } },
+        },
+        series: [
+          {
+            name: '南向合计(亿港元)',
+            type: 'bar' as const,
+            barMaxWidth: 14,
+            data: valid.map((p) => ({
+              value:
+                p.southboundNetInflow == null
+                  ? null
+                  : Number((p.southboundNetInflow / 1e8).toFixed(2)),
+              itemStyle: { color: (p.southboundNetInflow ?? 0) >= 0 ? c.up : c.down },
+            })),
+          },
+          {
+            name: '沪市港股通',
+            type: 'line' as const,
+            showSymbol: false,
+            data: valid.map((p) =>
+              p.southboundShNet == null ? null : Number((p.southboundShNet / 1e8).toFixed(2)),
+            ),
+            lineStyle: { color: c.accent, width: 1.5 },
+            itemStyle: { color: c.accent },
+          },
+          {
+            name: '深市港股通',
+            type: 'line' as const,
+            showSymbol: false,
+            data: valid.map((p) =>
+              p.southboundSzNet == null ? null : Number((p.southboundSzNet / 1e8).toFixed(2)),
+            ),
+            lineStyle: { color: c.teal, width: 1.5 },
+            itemStyle: { color: c.teal },
+          },
+        ],
+      }
+    },
+    [marketSeries],
+  )
 
   return (
     <div className="mf-page">
@@ -548,80 +938,7 @@ export default function MarketFlowPage() {
                     theme={theme}
                     height={330}
                     ariaLabel="沪深两市每日成交额与上证指数走势"
-                    buildOption={(c) => {
-                      const dates = market.series.map((p) => p.tradeDate)
-                      const amtData = market.series.map((p) => ({
-                        value: p.totalAmount == null ? null : Number((p.totalAmount / 1e8).toFixed(2)),
-                        itemStyle: {
-                          color:
-                            p.shPctChange == null
-                              ? c.accent
-                              : p.shPctChange >= 0
-                                ? c.up
-                                : c.down,
-                        },
-                      }))
-                      const ma20Data = market.series.map((p) =>
-                        p.totalAmountMa20 == null ? null : Number((p.totalAmountMa20 / 1e8).toFixed(2)),
-                      )
-                      const shCloseData = market.series.map((p) => p.shClose)
-                      return {
-                        tooltip: { trigger: 'axis' },
-                        legend: {
-                          data: ['两市成交额(亿)', '20日均量(亿)', '上证指数'],
-                          textStyle: { color: c.muted },
-                          top: 0,
-                        },
-                        grid: { left: 62, right: 62, top: 36, bottom: 56 },
-                        dataZoom: [
-                          { type: 'inside', start: 0, end: 100 },
-                          { type: 'slider', height: 18, bottom: 8 },
-                        ],
-                        xAxis: {
-                          type: 'category',
-                          data: dates,
-                          axisLabel: { color: c.muted },
-                          axisLine: { lineStyle: { color: c.border } },
-                        },
-                        yAxis: [
-                          {
-                            type: 'value',
-                            name: '成交额(亿)',
-                            nameTextStyle: { color: c.muted },
-                            axisLabel: { color: c.muted },
-                            splitLine: { lineStyle: { color: c.border } },
-                          },
-                          {
-                            type: 'value',
-                            name: '上证点位',
-                            scale: true,
-                            nameTextStyle: { color: c.muted },
-                            axisLabel: { color: c.muted },
-                            splitLine: { show: false },
-                          },
-                        ],
-                        series: [
-                          { name: '两市成交额(亿)', type: 'bar', data: amtData, barMaxWidth: 14 },
-                          {
-                            name: '20日均量(亿)',
-                            type: 'line',
-                            data: ma20Data,
-                            showSymbol: false,
-                            lineStyle: { color: c.warning, width: 2, type: 'dashed' },
-                            itemStyle: { color: c.warning },
-                          },
-                          {
-                            name: '上证指数',
-                            type: 'line',
-                            yAxisIndex: 1,
-                            data: shCloseData,
-                            showSymbol: false,
-                            lineStyle: { color: c.accent, width: 2 },
-                            itemStyle: { color: c.accent },
-                          },
-                        ],
-                      }
-                    }}
+                    buildOption={buildTurnoverOption}
                   />
                 ) : (
                   <div className="mf-empty">
@@ -644,58 +961,7 @@ export default function MarketFlowPage() {
                     theme={theme}
                     height={230}
                     ariaLabel="沪深成交量与北证50成交额"
-                    buildOption={(c) => ({
-                      tooltip: { trigger: 'axis' },
-                      legend: {
-                        data: ['两市成交量(亿手)', '北证50成交额(亿)'],
-                        textStyle: { color: c.muted },
-                        top: 0,
-                      },
-                      grid: { left: 58, right: 58, top: 34, bottom: 28 },
-                      xAxis: {
-                        type: 'category',
-                        data: market.series.map((p) => p.tradeDate),
-                        axisLabel: { color: c.muted },
-                      },
-                      yAxis: [
-                        {
-                          type: 'value',
-                          name: '亿手',
-                          nameTextStyle: { color: c.muted },
-                          axisLabel: { color: c.muted },
-                          splitLine: { lineStyle: { color: c.border } },
-                        },
-                        {
-                          type: 'value',
-                          name: '北证50(亿)',
-                          nameTextStyle: { color: c.muted },
-                          axisLabel: { color: c.muted },
-                          splitLine: { show: false },
-                        },
-                      ],
-                      series: [
-                        {
-                          name: '两市成交量(亿手)',
-                          type: 'bar',
-                          data: market.series.map((p) =>
-                            p.totalVolume == null ? null : Number((p.totalVolume / 1e8).toFixed(2)),
-                          ),
-                          itemStyle: { color: c.teal },
-                          barMaxWidth: 12,
-                        },
-                        {
-                          name: '北证50成交额(亿)',
-                          type: 'line',
-                          yAxisIndex: 1,
-                          showSymbol: false,
-                          data: market.series.map((p) =>
-                            p.bjAmount == null ? null : Number((p.bjAmount / 1e8).toFixed(2)),
-                          ),
-                          lineStyle: { color: c.warning, width: 2 },
-                          itemStyle: { color: c.warning },
-                        },
-                      ],
-                    })}
+                    buildOption={buildVolumeBjOption}
                   />
                 </div>
               )}
@@ -910,56 +1176,7 @@ export default function MarketFlowPage() {
                       theme={theme}
                       height={270}
                       ariaLabel={`${selectedEtf} 每日份额与净申赎走势`}
-                      buildOption={(c) => ({
-                        tooltip: { trigger: 'axis' },
-                        legend: {
-                          data: ['估算净申赎(亿)', '官方总份额(亿份)'],
-                          textStyle: { color: c.muted },
-                          top: 0,
-                        },
-                        grid: { left: 60, right: 64, top: 34, bottom: 30 },
-                        xAxis: {
-                          type: 'category',
-                          data: etfHistory.points.map((p) => p.tradeDate),
-                          axisLabel: { color: c.muted },
-                        },
-                        yAxis: [
-                          {
-                            type: 'value',
-                            name: '净申赎(亿)',
-                            nameTextStyle: { color: c.muted },
-                            axisLabel: { color: c.muted },
-                            splitLine: { lineStyle: { color: c.border } },
-                          },
-                          {
-                            type: 'value',
-                            name: '总份额(亿份)',
-                            scale: true,
-                            nameTextStyle: { color: c.muted },
-                            axisLabel: { color: c.muted },
-                            splitLine: { show: false },
-                          },
-                        ],
-                        series: [
-                          {
-                            name: '估算净申赎(亿)',
-                            type: 'bar',
-                            barMaxWidth: 18,
-                            data: etfHistory.points.map((p) => ({
-                              value: p.estNetFlow == null ? null : Number((p.estNetFlow / 1e8).toFixed(2)),
-                              itemStyle: { color: (p.estNetFlow ?? 0) >= 0 ? c.up : c.down },
-                            })),
-                          },
-                          {
-                            name: '官方总份额(亿份)',
-                            type: 'line',
-                            yAxisIndex: 1,
-                            data: etfHistory.points.map((p) => Number((p.totalUnits / 1e8).toFixed(2))),
-                            lineStyle: { color: c.accent, width: 2 },
-                            itemStyle: { color: c.accent },
-                          },
-                        ],
-                      })}
+                      buildOption={buildEtfHistoryOption}
                     />
                   ) : (
                     <div className="mf-empty">
@@ -1043,7 +1260,7 @@ export default function MarketFlowPage() {
                             className={selectedEtf === item.etfCode ? 'is-selected' : ''}
                           >
                             <td>
-                              <Link className="mf-link" to={`/code-lookup?code=${item.etfCode}`}>
+                              <Link className="mf-link" to={instrumentDetailPath(item.etfCode, canSeeCodeLookup)}>
                                 {item.etfName || item.etfCode}
                               </Link>
                               <span className="mf-code-sub">
@@ -1059,13 +1276,18 @@ export default function MarketFlowPage() {
                             <td className={signClass(item.streakDays)}>{streakText(item.streakDays)}</td>
                             <td>{item.tradeDate}</td>
                             <td>
-                              <button
-                                type="button"
-                                className="mf-btn mf-btn-sm"
-                                onClick={() => openEtfHistory(item.etfCode)}
-                              >
-                                走势
-                              </button>
+                              <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                                <button
+                                  type="button"
+                                  className="mf-btn mf-btn-sm"
+                                  onClick={() => openEtfHistory(item.etfCode)}
+                                >
+                                  走势
+                                </button>
+                                <Link className="mf-btn mf-btn-sm" to={`/market-quotes?code=${item.etfCode}`}>
+                                  看K线
+                                </Link>
+                              </div>
                             </td>
                           </tr>
                         ))}
@@ -1206,54 +1428,7 @@ export default function MarketFlowPage() {
                             theme={theme}
                             height={250}
                             ariaLabel={`${selectedSector} 成交额占比走势`}
-                            buildOption={(c) => ({
-                              tooltip: { trigger: 'axis' },
-                              legend: {
-                                data: ['成交额占比(%)', '板块成交额(亿)'],
-                                textStyle: { color: c.muted },
-                                top: 0,
-                              },
-                              grid: { left: 56, right: 56, top: 34, bottom: 28 },
-                              xAxis: {
-                                type: 'category',
-                                data: sectorTrend.points.map((p) => p.tradeDate),
-                                axisLabel: { color: c.muted },
-                              },
-                              yAxis: [
-                                {
-                                  type: 'value',
-                                  name: '占比(%)',
-                                  nameTextStyle: { color: c.muted },
-                                  axisLabel: { color: c.muted, formatter: '{value}%' },
-                                  splitLine: { lineStyle: { color: c.border } },
-                                },
-                                {
-                                  type: 'value',
-                                  name: '成交额(亿)',
-                                  nameTextStyle: { color: c.muted },
-                                  axisLabel: { color: c.muted },
-                                  splitLine: { show: false },
-                                },
-                              ],
-                              series: [
-                                {
-                                  name: '板块成交额(亿)',
-                                  type: 'bar',
-                                  yAxisIndex: 1,
-                                  barMaxWidth: 16,
-                                  data: sectorTrend.points.map((p) => Number((p.totalAmount / 1e8).toFixed(2))),
-                                  itemStyle: { color: c.accentSoft, borderColor: c.accent },
-                                },
-                                {
-                                  name: '成交额占比(%)',
-                                  type: 'line',
-                                  showSymbol: false,
-                                  data: sectorTrend.points.map((p) => p.amountSharePct),
-                                  lineStyle: { color: c.warning, width: 2 },
-                                  itemStyle: { color: c.warning },
-                                },
-                              ],
-                            })}
+                            buildOption={buildSectorTrendOption}
                           />
                         ) : (
                           <div className="mf-empty">该行业/赛道仅有 {sectorTrend?.points.length ?? 0} 个交易日样本</div>
@@ -1339,66 +1514,7 @@ export default function MarketFlowPage() {
                     theme={theme}
                     height={300}
                     ariaLabel="沪深两融余额与当日融资净流入"
-                    buildOption={(c) => {
-                      const valid = market.series.filter((p) => p.marginBalance != null || p.marginNetBuy != null)
-                      return {
-                        tooltip: { trigger: 'axis' },
-                        legend: {
-                          data: ['当日融资净流入(亿)', '两融余额(万亿)'],
-                          textStyle: { color: c.muted },
-                          top: 0,
-                        },
-                        grid: { left: 60, right: 64, top: 36, bottom: 52 },
-                        dataZoom: [
-                          { type: 'inside', start: 0, end: 100 },
-                          { type: 'slider', height: 18, bottom: 6 },
-                        ],
-                        xAxis: {
-                          type: 'category',
-                          data: valid.map((p) => p.tradeDate),
-                          axisLabel: { color: c.muted },
-                        },
-                        yAxis: [
-                          {
-                            type: 'value',
-                            name: '净流入(亿)',
-                            nameTextStyle: { color: c.muted },
-                            axisLabel: { color: c.muted },
-                            splitLine: { lineStyle: { color: c.border } },
-                          },
-                          {
-                            type: 'value',
-                            name: '余额(万亿)',
-                            scale: true,
-                            nameTextStyle: { color: c.muted },
-                            axisLabel: { color: c.muted },
-                            splitLine: { show: false },
-                          },
-                        ],
-                        series: [
-                          {
-                            name: '当日融资净流入(亿)',
-                            type: 'bar',
-                            barMaxWidth: 14,
-                            data: valid.map((p) => ({
-                              value: p.marginNetBuy == null ? null : Number((p.marginNetBuy / 1e8).toFixed(2)),
-                              itemStyle: { color: (p.marginNetBuy ?? 0) >= 0 ? c.up : c.down },
-                            })),
-                          },
-                          {
-                            name: '两融余额(万亿)',
-                            type: 'line',
-                            yAxisIndex: 1,
-                            showSymbol: false,
-                            data: valid.map((p) =>
-                              p.marginBalance == null ? null : Number((p.marginBalance / 1e12).toFixed(4)),
-                            ),
-                            lineStyle: { color: c.accent, width: 2 },
-                            itemStyle: { color: c.accent },
-                          },
-                        ],
-                      }
-                    }}
+                    buildOption={buildMarginOption}
                   />
                 ) : (
                   <div className="mf-empty">暂无沪深两融历史记录，请点击同步/回补历史。</div>
@@ -1419,68 +1535,7 @@ export default function MarketFlowPage() {
                     theme={theme}
                     height={280}
                     ariaLabel="港股通南向资金每日净流入"
-                    buildOption={(c) => {
-                      const valid = market.series.filter((p) => p.southboundNetInflow != null)
-                      return {
-                        tooltip: { trigger: 'axis' },
-                        legend: {
-                          data: ['南向合计(亿港元)', '沪市港股通', '深市港股通'],
-                          textStyle: { color: c.muted },
-                          top: 0,
-                        },
-                        grid: { left: 60, right: 32, top: 36, bottom: 52 },
-                        dataZoom: [
-                          { type: 'inside', start: 0, end: 100 },
-                          { type: 'slider', height: 18, bottom: 6 },
-                        ],
-                        xAxis: {
-                          type: 'category',
-                          data: valid.map((p) => p.tradeDate),
-                          axisLabel: { color: c.muted },
-                        },
-                        yAxis: {
-                          type: 'value',
-                          name: '亿港元',
-                          nameTextStyle: { color: c.muted },
-                          axisLabel: { color: c.muted },
-                          splitLine: { lineStyle: { color: c.border } },
-                        },
-                        series: [
-                          {
-                            name: '南向合计(亿港元)',
-                            type: 'bar',
-                            barMaxWidth: 14,
-                            data: valid.map((p) => ({
-                              value:
-                                p.southboundNetInflow == null
-                                  ? null
-                                  : Number((p.southboundNetInflow / 1e8).toFixed(2)),
-                              itemStyle: { color: (p.southboundNetInflow ?? 0) >= 0 ? c.up : c.down },
-                            })),
-                          },
-                          {
-                            name: '沪市港股通',
-                            type: 'line',
-                            showSymbol: false,
-                            data: valid.map((p) =>
-                              p.southboundShNet == null ? null : Number((p.southboundShNet / 1e8).toFixed(2)),
-                            ),
-                            lineStyle: { color: c.accent, width: 1.5 },
-                            itemStyle: { color: c.accent },
-                          },
-                          {
-                            name: '深市港股通',
-                            type: 'line',
-                            showSymbol: false,
-                            data: valid.map((p) =>
-                              p.southboundSzNet == null ? null : Number((p.southboundSzNet / 1e8).toFixed(2)),
-                            ),
-                            lineStyle: { color: c.teal, width: 1.5 },
-                            itemStyle: { color: c.teal },
-                          },
-                        ],
-                      }
-                    }}
+                    buildOption={buildSouthboundOption}
                   />
                 ) : (
                   <div className="mf-empty">暂无港股通南向资金记录，请点击同步/回补历史。</div>

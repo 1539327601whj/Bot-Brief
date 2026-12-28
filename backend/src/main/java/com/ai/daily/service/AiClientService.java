@@ -27,6 +27,21 @@ public interface AiClientService {
         return chat(messages, temperature, maxTokens, DEFAULT_TIMEOUT_MS);
     }
 
+    /**
+     * 统一识别 {@link com.ai.daily.service.impl.AiClientServiceImpl} 在未配置/超时/截断/异常时返回的降级提示文本，
+     * 防止调用方仅按长度判非空把错误原文当成正常 AI 策略落库或外发推送。
+     */
+    static boolean isErrorReply(String reply) {
+        if (reply == null || reply.isBlank()) return true;
+        String trimmed = reply.trim();
+        return trimmed.startsWith("AI 服务暂未配置")
+                || trimmed.startsWith("AI 调用失败")
+                || trimmed.startsWith("AI 返回里没有 choices")
+                || trimmed.startsWith("AI 输出被 max_tokens")
+                || trimmed.startsWith("AI 只返回了思考过程")
+                || trimmed.startsWith("AI 暂未返回内容");
+    }
+
     record AiMessage(String role, String content) {
     }
 }

@@ -25,8 +25,10 @@ import {
   type QuoteAssetType,
   type QuoteSearchHit,
 } from '../api/marketQuotes'
+import { upsertPortfolioWatchlist, type WatchlistItemView } from '../api/portfolio'
 import {
   buildTerminalBars,
+  alignDualFlowAxisBounds,
   computeBetweenBarsStats,
   computeHorizonRangeStats,
   computePriceDistance,
@@ -71,6 +73,7 @@ export interface KlineSidebarItem {
   pctChange?: number | null
   priceScale?: number
   costPrice?: number | null
+  targetBuyPrice?: number | null
   badge?: string
 }
 
@@ -93,6 +96,7 @@ interface Props {
   focusedCodes?: ReadonlySet<string>
   focusPendingCode?: string | null
   onToggleFocus?: (item: FocusTogglePayload) => void
+  onStrikeSaved?: (updatedWatchlist: WatchlistItemView[]) => void
   onSelectCode: (code: string, extraItem?: KlineSidebarItem) => void
   onClose?: () => void
 }
@@ -279,6 +283,7 @@ export default function MarketKlineTerminal({
   focusedCodes,
   focusPendingCode = null,
   onToggleFocus,
+  onStrikeSaved,
   onSelectCode,
   onClose,
 }: Props) {
@@ -308,6 +313,10 @@ export default function MarketKlineTerminal({
   const [showFlowPane, setShowFlowPane] = useState(true)
   const [flowScaleMode, setFlowScaleMode] = useState<FlowScaleMode>('compress')
   const [showCostLine, setShowCostLine] = useState(true)
+  const [showStrikeLine, setShowStrikeLine] = useState(true)
+  const [showPeBand, setShowPeBand] = useState(false)
+  const [localStrikeByCode, setLocalStrikeByCode] = useState<Record<string, number>>({})
+  const [savingStrike, setSavingStrike] = useState(false)
 
   const [loading, setLoading] = useState(false)
   const [syncing, setSyncing] = useState(false)
@@ -323,6 +332,9 @@ export default function MarketKlineTerminal({
   } | null>(null)
 
   const cacheRef = useRef<Map<string, { data: GlobalBenchmarkKlineView; fetchedAt: number }>>(new Map())
+  const loadReqSeqRef = useRef<number>(0)
+  const hoverMoveRafRef = useRef<number | null>(null)
+  const pendingHoverPriceRef = useRef<number | null>(null)
   const flowRetrySetRef = useRef<Set<string>>(new Set())
   const shellRef = useRef<HTMLDivElement | null>(null)
   const chartHostRef = useRef<HTMLDivElement | null>(null)
@@ -394,6 +406,7 @@ export default function MarketKlineTerminal({
   }, [isVisible, enableRemoteSearch, searchQuery, filteredItems])
 
   const loadCode = useCallback(async (code: string, bypassCache = false, silent = false) => {
+    const reqSeq = ++loadReqSeqRef.current
     const ttlMs = isChinaIntradayNow() ? 20_000 : 5 * 60_000
     if (!bypassCache) {
       const hit = cacheRef.current.get(code)
@@ -410,6 +423,7 @@ export default function MarketKlineTerminal({
     }
     try {
       const res = await fetchUniversalKline(code, 'all')
+      if (reqSeq !== loadReqSeqRef.current) return
       if (res.code === 200 && res.data) {
         cacheRef.current.set(code, { data: res.data, fetchedAt: Date.now() })
         setData(res.data)
@@ -418,9 +432,10 @@ export default function MarketKlineTerminal({
         setError(res.message || '加载标的 K 线失败')
       }
     } catch (e) {
+      if (reqSeq !== loadReqSeqRef.current) return
       if (!silent) setError(e instanceof Error ? e.message : '加载标的 K 线失败')
     } finally {
-      if (!silent) setLoading(false)
+      if (!silent && reqSeq === loadReqSeqRef.current) setLoading(false)
     }
   }, [])
 
@@ -490,6 +505,48 @@ export default function MarketKlineTerminal({
   )
   const scale = guessPriceScale(activeItem, data)
   const costPrice = activeItem?.costPrice != null && activeItem.costPrice > 0 ? activeItem.costPrice : null
+  const activeCodeUpper = (activeCode ?? '').trim().toUpperCase()
+  const strikePrice = useMemo(() => {
+    const localVal = activeCodeUpper ? localStrikeByCode[activeCodeUpper] : undefined
+    if (localVal != null && localVal > 0) return localVal
+    return activeItem?.targetBuyPrice != null && activeItem.targetBuyPrice > 0 ? activeItem.targetBuyPrice : null
+  }, [activeCodeUpper, localStrikeByCode, activeItem?.targetBuyPrice])
+
+  // 静态 EPS 反推 PE 估值参考价格带（优先取近 5 年/10 年覆盖窗口，亏损/极端高 PE 自动隐藏）
+  const peBandLines = useMemo(() => {
+    const pv = data?.peValuation
+    const curPrice = bars.length > 0 ? bars[bars.length - 1]?.close : data?.latestPrice
+    if (!pv || !pv.available || !pv.hasHistory || !pv.currentPe || pv.currentPe <= 0 || pv.currentPe > 300) {
+      return null
+    }
+    if (!curPrice || !Number.isFinite(curPrice) || curPrice <= 0) return null
+    const windows = pv.windows ?? []
+    const win =
+      windows.find(w => w.years === 5 && w.covered && w.medianPe && w.minPe) ??
+      windows.find(w => w.years === 10 && w.covered && w.medianPe && w.minPe) ??
+      windows.find(w => w.covered && w.medianPe && w.minPe)
+    if (!win || !win.medianPe || !win.minPe || win.medianPe <= 0 || win.minPe <= 0) return null
+    const medianPrice = curPrice * (win.medianPe / pv.currentPe)
+    const lowPe = win.minPe + (win.medianPe - win.minPe) * 0.45
+    const lowPrice = curPrice * (lowPe / pv.currentPe)
+    if (
+      !Number.isFinite(medianPrice) ||
+      !Number.isFinite(lowPrice) ||
+      medianPrice < curPrice * 0.25 ||
+      medianPrice > curPrice * 3.0 ||
+      lowPrice < curPrice * 0.2
+    ) {
+      return null
+    }
+    return {
+      windowLabel: win.label || `${win.years}年`,
+      medianPe: win.medianPe,
+      lowPe,
+      medianPrice,
+      lowPrice,
+    }
+  }, [data?.peValuation, data?.latestPrice, bars])
+
   const latestBar: TerminalBar | null = bars.length > 0 ? bars[bars.length - 1] : null
   const pinnedIndex: number | null =
     pinnedAnchor !== null && pinnedAnchor.index >= 0 && pinnedAnchor.index < bars.length
@@ -507,6 +564,42 @@ export default function MarketKlineTerminal({
   const activeTfMeta = TIMEFRAMES.find(t => t.key === timeframe) ?? TIMEFRAMES[0]
   const pinnedBar: TerminalBar | null =
     pinnedIndex !== null ? bars[pinnedIndex] : null
+
+  const handleSetPinnedAsStrike = useCallback(async () => {
+    if (!activeCode || !pinnedAnchor || savingStrike) return
+    const clean = activeCode.trim()
+    if (!isFocusableEquityCode(clean, activeItem?.assetType)) return
+    const target = Number(pinnedAnchor.price.toFixed(scale >= 3 ? 4 : 2))
+    if (!Number.isFinite(target) || target <= 0) return
+    setSavingStrike(true)
+    setError('')
+    try {
+      const assetType =
+        activeItem?.assetType === 'ETF' ||
+        clean.startsWith('51') ||
+        clean.startsWith('56') ||
+        clean.startsWith('58') ||
+        clean.startsWith('159')
+          ? 'ETF'
+          : 'STOCK'
+      const updated = await upsertPortfolioWatchlist({
+        rawCode: clean,
+        assetType,
+        name: data?.name || activeItem?.name || clean,
+        targetBuyPrice: target,
+        createPriceAlert: true,
+        note: `K线锚定击球位（${pinnedBar?.tradeDate ?? ''}）`,
+      })
+      setLocalStrikeByCode(prev => ({ ...prev, [clean.toUpperCase()]: target }))
+      setShowStrikeLine(true)
+      onStrikeSaved?.(updated)
+      setSyncNotice(`已将 ${formatPrice(target, scale)} 设为「心理击球位」并同步建立跌破到价预警闹钟 ✓`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '设置击球位失败（请确认已登录正式账号）')
+    } finally {
+      setSavingStrike(false)
+    }
+  }, [activeCode, activeItem?.assetType, activeItem?.name, data?.name, pinnedAnchor, pinnedBar?.tradeDate, scale, savingStrike, onStrikeSaved])
   // 与主图最右侧现价虚线标签 100% 统一使用最新一根 K 线收盘/实时价，杜绝测距分母与图上现价错位
   const latestChartPrice: number | null =
     latestBar && Number.isFinite(latestBar.close) && latestBar.close > 0
@@ -835,11 +928,24 @@ export default function MarketKlineTerminal({
     }
     const onMouseMove = (evt: { offsetX: number; offsetY: number }) => {
       const p = readMainPanePrice(evt.offsetX, evt.offsetY)
-      if (p !== hoverPriceRef.current) {
-        setHoverPrice(p)
+      if (p === hoverPriceRef.current && p === pendingHoverPriceRef.current) return
+      pendingHoverPriceRef.current = p
+      if (hoverMoveRafRef.current === null) {
+        hoverMoveRafRef.current = requestAnimationFrame(() => {
+          hoverMoveRafRef.current = null
+          const next = pendingHoverPriceRef.current
+          if (next !== hoverPriceRef.current) {
+            setHoverPrice(next)
+          }
+        })
       }
     }
     const onGlobalOut = () => {
+      if (hoverMoveRafRef.current !== null) {
+        cancelAnimationFrame(hoverMoveRafRef.current)
+        hoverMoveRafRef.current = null
+      }
+      pendingHoverPriceRef.current = null
       setHoverIndex(null)
       setHoverPrice(null)
     }
@@ -898,6 +1004,10 @@ export default function MarketKlineTerminal({
     ro.observe(host)
 
     return () => {
+      if (hoverMoveRafRef.current !== null) {
+        cancelAnimationFrame(hoverMoveRafRef.current)
+        hoverMoveRafRef.current = null
+      }
       zr.off('mousemove', onMouseMove)
       zr.off('globalout', onGlobalOut)
       zr.off('mousedown', onMouseDown)
@@ -1098,20 +1208,43 @@ export default function MarketKlineTerminal({
       let flowBarYAxisIdx = -1
       let flowCumYAxisIdx = -1
       if (flowGridIdx >= 0) {
+        // 基于当前初始可视区间计算左右双纵轴对齐后的 0 线上下限，消除单日柱与 5 日累计线 0 轴错位
+        let visStart = startIndex
+        let visEnd = endIndex
+        if (manualZoomRef.current && bars.length > 0) {
+          visStart = Math.max(0, Math.floor((manualZoomRef.current.start / 100) * (bars.length - 1)))
+          visEnd = Math.min(bars.length - 1, Math.ceil((manualZoomRef.current.end / 100) * (bars.length - 1)))
+        }
+        let lMin = 0
+        let lMax = 0
+        let rMin = 0
+        let rMax = 0
+        for (let i = visStart; i <= visEnd; i++) {
+          const b = bars[i]
+          if (!b) continue
+          if (b.netFlowYuan !== null) {
+            const v = toFlowPlotVal(b.netFlowYuan)
+            if (v < lMin) lMin = v
+            if (v > lMax) lMax = v
+          }
+          if (b.flowCum5 !== null) {
+            const v = toFlowPlotVal(b.flowCum5)
+            if (v < rMin) rMin = v
+            if (v > rMax) rMax = v
+          }
+        }
+        const alignedFlow = hasCapitalFlow
+          ? alignDualFlowAxisBounds(lMin, lMax, rMin, rMax, flowScaleMode)
+          : { left: { min: -1, max: 1 }, right: { min: -1, max: 1 } }
+
         flowBarYAxisIdx = yAxes.length
         yAxes.push({
           type: 'value' as const,
           gridIndex: flowGridIdx,
           scale: true,
           splitNumber: 3,
-          ...(hasCapitalFlow
-            ? {
-                min: (v: { min: number; max: number }) =>
-                  computeTightFlowAxisBounds(v.min, v.max, flowScaleMode).min,
-                max: (v: { min: number; max: number }) =>
-                  computeTightFlowAxisBounds(v.min, v.max, flowScaleMode).max,
-              }
-            : { min: -1, max: 1 }),
+          min: alignedFlow.left.min,
+          max: alignedFlow.left.max,
           position: 'left' as const,
           axisLine: { show: false },
           axisTick: { show: false },
@@ -1137,14 +1270,8 @@ export default function MarketKlineTerminal({
           gridIndex: flowGridIdx,
           scale: true,
           splitNumber: 3,
-          ...(hasCapitalFlow
-            ? {
-                min: (v: { min: number; max: number }) =>
-                  computeTightFlowAxisBounds(v.min, v.max, flowScaleMode).min,
-                max: (v: { min: number; max: number }) =>
-                  computeTightFlowAxisBounds(v.min, v.max, flowScaleMode).max,
-              }
-            : { min: -1, max: 1 }),
+          min: alignedFlow.right.min,
+          max: alignedFlow.right.max,
           position: 'right' as const,
           axisLine: { show: false },
           axisTick: { show: false },
@@ -1190,6 +1317,48 @@ export default function MarketKlineTerminal({
             fontWeight: 700,
           },
         })
+      }
+
+      if (strikePrice !== null && showStrikeLine) {
+        markLineData.push({
+          yAxis: strikePrice,
+          lineStyle: { color: p.down, type: 'dashed', width: 1.5, opacity: 0.92 },
+          label: {
+            show: true,
+            position: 'insideStartTop',
+            formatter: `击球位 ${formatPrice(strikePrice, scale)}`,
+            color: p.down,
+            fontSize: 10.5,
+            fontWeight: 700,
+          },
+        })
+      }
+
+      if (peBandLines && showPeBand) {
+        markLineData.push(
+          {
+            yAxis: peBandLines.medianPrice,
+            lineStyle: { color: p.ma20, type: 'dotted', width: 1.2, opacity: 0.78 },
+            label: {
+              show: true,
+              position: 'insideEndBottom',
+              formatter: `中位PE(${peBandLines.medianPe.toFixed(1)}x · 静态EPS) ${formatPrice(peBandLines.medianPrice, scale)}`,
+              color: p.ma20,
+              fontSize: 10,
+            },
+          },
+          {
+            yAxis: peBandLines.lowPrice,
+            lineStyle: { color: p.ma60, type: 'dotted', width: 1.2, opacity: 0.78 },
+            label: {
+              show: true,
+              position: 'insideEndBottom',
+              formatter: `偏低PE(${peBandLines.lowPe.toFixed(1)}x · 静态EPS) ${formatPrice(peBandLines.lowPrice, scale)}`,
+              color: p.ma60,
+              fontSize: 10,
+            },
+          },
+        )
       }
 
       if (pinnedBar && pinnedAnchor) {
@@ -1446,6 +1615,10 @@ export default function MarketKlineTerminal({
     scale,
     costPrice,
     showCostLine,
+    strikePrice,
+    showStrikeLine,
+    peBandLines,
+    showPeBand,
     timeframe,
     windowPreset,
     visibleMa,
@@ -1918,6 +2091,31 @@ export default function MarketKlineTerminal({
                 <span>成本线</span>
               </label>
             )}
+            {strikePrice !== null && (
+              <label className="mp-kterm-ma-check" title={`显示心理击球位参考线：${formatPrice(strikePrice, scale)}`}>
+                <input
+                  type="checkbox"
+                  checked={showStrikeLine}
+                  onChange={e => setShowStrikeLine(e.target.checked)}
+                />
+                <span className="mp-kterm-ma-swatch is-ma10" />
+                <span>击球位</span>
+              </label>
+            )}
+            {peBandLines && (
+              <label
+                className="mp-kterm-ma-check"
+                title={`按当前静态 EPS 与${peBandLines.windowLabel}历史中位/低位 PE 推算参考价格带（仅作静态估值锚，盈利变化时参考价会同步变化）`}
+              >
+                <input
+                  type="checkbox"
+                  checked={showPeBand}
+                  onChange={e => setShowPeBand(e.target.checked)}
+                />
+                <span className="mp-kterm-ma-swatch is-ma60" />
+                <span>PE估值带</span>
+              </label>
+            )}
           </div>
         </div>
 
@@ -2057,6 +2255,18 @@ export default function MarketKlineTerminal({
                 {pinnedBar && pinnedAnchor && (
                   <span className="mp-kterm-hud-pin">
                     锚定 {pinnedBar.tradeDate.slice(5)} {pinnedAnchor.sourceLabel} {formatPrice(pinnedAnchor.price, scale)}
+                    {activeCode && isFocusableEquityCode(activeCode, activeItem?.assetType) && (
+                      <button
+                        type="button"
+                        className="mp-kterm-hud-ohlc-btn"
+                        style={{ marginLeft: 6 }}
+                        disabled={savingStrike}
+                        onClick={() => void handleSetPinnedAsStrike()}
+                        title="将该锚定价位写入云端自选心理击球位，并自动建立跌破到价预警闹钟"
+                      >
+                        {savingStrike ? '保存中…' : '🎯 设为击球价并建提醒'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="mp-kterm-hud-pin-clear"

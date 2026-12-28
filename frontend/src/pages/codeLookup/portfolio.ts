@@ -116,7 +116,7 @@ export function suggestedEntry(core: CoreView, group: AssetGroup, hasFloor: bool
     }
   } else if (group === 'overseas') {
     const lowEnough = action === 'BUILD_GRADUALLY' || research?.lowPrice === true
-    if (!lowEnough || core.decision?.longTerm?.key === 'DOWN') {
+    if (!lowEnough || core.decision?.longTerm?.key === 'FLAT_OR_DOWN') {
       return { tranches: 0, reason: '海外 ETF 需低位或进场时机确认且非长期下行；日常定投请优先核对场内溢价与场外联接' }
     }
   } else {

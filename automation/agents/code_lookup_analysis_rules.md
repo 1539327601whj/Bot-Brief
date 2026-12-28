@@ -268,7 +268,7 @@ H = min(Vhigh, Thigh)
 - `L > H` 且 `L - H <= 0.05P`：桥接为 `[H, L]`，注明「估值锚与支撑锚接近」。
 - `L > H` 且差距 >5%：`WITHHELD`（估值与技术支持位不重合）。
 - `H - L > 0.12P`：`WITHHELD`（区间过宽，精度不足）。
-- 钳制：`H = min(H, P * 0.98)`；`L = max(L, P * 0.75)`。
+- 钳制：`H = min(H, P * 1.05)`（防止参考区间上沿大幅高出现价，但保留 `L <= P <= H` 落入 `IN_ZONE` 与 `P < L` 落入 `BELOW_ZONE` 的可达性）；`L = max(L, P * 0.75)`。
 - `P < L` → `BELOW_ZONE`，仍展示区间，但不写「等待回调」。
 - `L <= P <= H` → `IN_ZONE`。
 - `P > H` → `ABOVE_ZONE`，显示「距区间上沿 X%」。
@@ -380,3 +380,9 @@ detail 发现快照变化时返回 `snapshotChanged=true`，前端重拉 core，
    - 指数第 5 维 `earnings`（10%）与第 6 维 `industry`（5%）零外呼接入成分股同报告期盈利与加权行业经营截面。
 5. **前复权（QFQ）除权断点保护**：
    - `OnDemandSyncService` 与 `EtfLiveKlineService` 增量追平前比对本地同源重叠交易日收盘价；偏差 `>= 0.1%` 即判定除权除息导致复权基准变动，自动升级全量覆盖重写，禁止制造区间边界假缺口。
+
+## 14. 口径修复补充（`code-lookup-v2-p8`）
+
+1. **参考区间上沿钳制修正（`BuyZoneCalculator`）**：原 `H = min(H, P * 0.98)` 在数学上恒使 `H < P`，导致 `IN_ZONE` 与 `BELOW_ZONE` 不可达；修正为 `H = min(H, P * 1.05)`（且当无候选均线/低点支撑且 `ATR14 > 0` 时按 §8.3 执行 `Thigh = P - 1.0*ATR14, Tlow = P - 2.5*ATR14` 回退）。
+2. **长期趋势边界收紧（`DecisionEngine.longTerm`）**：日线跨度处于 2.4–3.0 年（仅算出近 3 年回撤但尚未满 3 年年化）时保持 `INSUFFICIENT`（附回撤参考），禁止在 `c3 == null && c5 == null` 时跌入 `UP` 误判。
+3. **指数周期权重与海外 ETF 情景对齐**：`DecisionEngine` 指数长期/短期权重键修正为 `scale`（对齐 `InvestmentScoreModel`）；`ScenarioGenerator` 对海外跨境 ETF 同步豁免 A 股成分股财报门槛。

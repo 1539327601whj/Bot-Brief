@@ -446,7 +446,8 @@ class KlinePeValuationResolverTest {
                 null, null, new BigDecimal("17.10"), new BigDecimal("6.2"), null,
                 null, null, AltQuoteSource.PROVIDER_TENCENT, LocalDateTime.now());
         PeValuationSummary cpo = resolver.resolveForInstrument(InstrumentCode.stock("300308", "SZ"), null, tcQuote);
-        assertThat(cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)).isTrue();
+        assertThat(cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER)).isTrue();
+        assertThat(cache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)).isFalse();
         assertThat(cpo.available()).isTrue();
         assertThat(cpo.hasHistory()).isFalse();
         assertThat(cpo.currentPe()).isEqualByComparingTo("17.10");

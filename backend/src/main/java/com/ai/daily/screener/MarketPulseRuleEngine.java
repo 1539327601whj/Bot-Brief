@@ -1461,23 +1461,36 @@ public final class MarketPulseRuleEngine {
         }
         BigDecimal totalYi = toYi(totalYuan, 0);
 
-        if (totalYi == null || history == null || history.prevShSzAmountYuan() == null
-                || history.prevShSzAmountYuan().signum() <= 0) {
+        // 搜狐日线在盘中尚不含当日，此时 history.latestDate < marketDate，昨日(T-1)全天成交额是 latest 而非 prev(T-2)
+        BigDecimal prevDayFullYuan = null;
+        if (history != null) {
+            if (history.latestDate() != null && marketDate != null && history.latestDate().isBefore(marketDate)
+                    && history.latestShSzAmountYuan() != null && history.latestShSzAmountYuan().signum() > 0) {
+                prevDayFullYuan = history.latestShSzAmountYuan();
+            } else {
+                prevDayFullYuan = history.prevShSzAmountYuan();
+            }
+        }
+
+        if (totalYi == null || prevDayFullYuan == null || prevDayFullYuan.signum() <= 0) {
             return new TurnoverView(totalYi, null, null, "UNKNOWN", "上一日成交额对比待更新", false);
         }
 
         BigDecimal currentShSzYuan = (shAmt != null && szAmt != null) ? shAmt.add(szAmt) : history.latestShSzAmountYuan();
         if (currentShSzYuan == null) {
-            return new TurnoverView(totalYi, toYi(history.prevShSzAmountYuan(), 0), null, "UNKNOWN", "成交额对比待确认", false);
+            return new TurnoverView(totalYi, toYi(prevDayFullYuan, 0), null, "UNKNOWN", "成交额对比待确认", false);
         }
 
         boolean intraday = ("TRADING".equals(marketStatus) || "LUNCH_BREAK".equals(marketStatus))
                 && marketDate.equals(now.toLocalDate());
-        BigDecimal comparePrevYuan = history.prevShSzAmountYuan();
+        BigDecimal comparePrevYuan = prevDayFullYuan;
         if (intraday) {
             int elapsedMinutes = elapsedTradingMinutes(now.toLocalTime());
-            if (elapsedMinutes >= 10 && elapsedMinutes < 240) {
-                comparePrevYuan = history.prevShSzAmountYuan()
+            if (elapsedMinutes < 10) {
+                return new TurnoverView(totalYi, toYi(prevDayFullYuan, 0), null, "UNKNOWN", "早盘放缩量待 09:40 确认", true);
+            }
+            if (elapsedMinutes < 240) {
+                comparePrevYuan = prevDayFullYuan
                         .multiply(BigDecimal.valueOf(elapsedMinutes))
                         .divide(BigDecimal.valueOf(240L), 0, RoundingMode.HALF_UP);
             }
@@ -1485,7 +1498,7 @@ public final class MarketPulseRuleEngine {
 
         BigDecimal diffYi = toYi(currentShSzYuan.subtract(comparePrevYuan), 0);
         if (diffYi == null) {
-            return new TurnoverView(totalYi, toYi(history.prevShSzAmountYuan(), 0), null, "UNKNOWN", "", intraday);
+            return new TurnoverView(totalYi, toYi(prevDayFullYuan, 0), null, "UNKNOWN", "", intraday);
         }
         String dir;
         String label;
@@ -1499,7 +1512,7 @@ public final class MarketPulseRuleEngine {
             dir = "FLAT";
             label = "与上一日量能基本持平";
         }
-        return new TurnoverView(totalYi, toYi(history.prevShSzAmountYuan(), 0), diffYi, dir, label, intraday);
+        return new TurnoverView(totalYi, toYi(prevDayFullYuan, 0), diffYi, dir, label, intraday);
     }
 
     static int elapsedTradingMinutes(LocalTime t) {

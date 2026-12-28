@@ -275,6 +275,14 @@ public class MacroCalendarRepository {
                 lim);
     }
 
+    /** 标记已尝试 AI 精标但未采用（ai_analyzed=2），防止每 15 分钟死循环反复送审消耗额度。 */
+    public void markAiAttempted(Long id) {
+        if (id == null) return;
+        jdbcTemplate.update(
+                "UPDATE macro_calendar_event SET ai_analyzed = 2, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND ai_analyzed = 0",
+                id);
+    }
+
     public Optional<StoredCalendarRow> findByEventKey(String eventKey) {
         List<StoredCalendarRow> rows = jdbcTemplate.query(
                 "SELECT " + SELECT_COLS + "FROM macro_calendar_event WHERE event_key = ?",
@@ -311,13 +319,14 @@ public class MacroCalendarRepository {
         return jdbcTemplate.update("DELETE FROM macro_calendar_event WHERE event_date < ?", Date.valueOf(cutoffDate));
     }
 
-    /** 统计当日已完成 DeepSeek 事后精标的事件条数（DB 持久化配额，容器重启不重置）。 */
+    /** 统计当日已完成 DeepSeek 事后精标的事件条数（DB 持久化配额，容器重启不重置；范围谓词走索引）。 */
     public int countAiAnalyzedOnDate(LocalDate date) {
         if (date == null) return 0;
         Integer cnt = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM macro_calendar_event WHERE ai_analyzed = 1 AND DATE(updated_at) = ?",
+                "SELECT COUNT(*) FROM macro_calendar_event WHERE ai_analyzed IN (1, 2) AND updated_at >= ? AND updated_at < ?",
                 Integer.class,
-                Date.valueOf(date));
+                Timestamp.valueOf(date.atStartOfDay()),
+                Timestamp.valueOf(date.plusDays(1).atStartOfDay()));
         return cnt == null ? 0 : cnt;
     }
 

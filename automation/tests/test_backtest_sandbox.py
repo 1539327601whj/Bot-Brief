@@ -278,6 +278,49 @@ def on_bar(ctx):
         })
         self.assertTrue(any("非正前复权收盘价" in line for line in report["logs"]))
 
+    def test_ast_blocks_operator_attrgetter_and_numpy_io_escape(self) -> None:
+        escape_snippets = [
+            "from operator import attrgetter\ndef on_bar(ctx):\n    attrgetter('__class__')(())\n",
+            "import operator\ndef on_bar(ctx):\n    pass\n",
+            "import numpy as np\ndef on_bar(ctx):\n    np.loadtxt('/etc/passwd')\n",
+            "import numpy as np\ndef on_bar(ctx):\n    np.fromfile('/etc/passwd')\n",
+            "import numpy.ctypeslib as cl\ndef on_bar(ctx):\n    pass\n",
+            "from numpy import memmap\ndef on_bar(ctx):\n    pass\n",
+            "def on_bar(ctx):\n    s = '__subclasses__'\n",
+        ]
+        for snippet in escape_snippets:
+            with self.subTest(snippet=snippet[:50]):
+                with self.assertRaises(SandboxSecurityError):
+                    validate_and_extract_meta(snippet)
+
+    def test_same_close_deferred_sell_executes_without_new_intents(self) -> None:
+        # 构造第 2 天停牌（无行情），第 3 天复牌：策略在第 1 天建仓、第 2 天平仓（因停牌顺延）、第 3 天不发任何指令
+        market_copy = json.loads(json.dumps(self.market_data))
+        bars = market_copy["510300"]["bars"]
+        start_idx = 100
+        # 删除 start_idx + 1 的 510300 行情（保留基准 518880 让交易日历存在该日 -> 510300 停牌）
+        suspended_day = bars[start_idx + 1]["date"]
+        del bars[start_idx + 1]
+        code = """
+def on_bar(ctx):
+    if ctx.bar_index == 0:
+        ctx.order_target_percent("510300", 0.5, "首日建仓")
+    elif ctx.bar_index == 1:
+        ctx.close_position("510300", "停牌日发出平仓")
+"""
+        report = run_backtest({
+            "code": code,
+            "symbols": ["510300"],
+            "benchmark": "518880",
+            "startDate": bars[start_idx]["date"],
+            "endDate": bars[start_idx + 5]["date"],
+            "executionMode": "SAME_CLOSE",
+            "marketData": market_copy,
+        })
+        sell_trades = [t for t in report["trades"] if t["side"] == "SELL"]
+        self.assertEqual(len(sell_trades), 1, f"停牌日 {suspended_day} 顺延的平仓单必须在复牌日自动执行")
+        self.assertGreater(sell_trades[0]["date"], suspended_day)
+
 
 if __name__ == "__main__":
     unittest.main()

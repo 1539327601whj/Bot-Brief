@@ -73,6 +73,8 @@ public class MarketWatchPushSettingsService {
     ) {
         public static final SettingsRow DEFAULT_ENABLED =
                 new SettingsRow(true, true, true, true, true, null);
+        public static final SettingsRow FAIL_CLOSED =
+                new SettingsRow(false, false, false, false, false, null);
     }
 
     private final JdbcTemplate jdbcTemplate;
@@ -167,8 +169,9 @@ public class MarketWatchPushSettingsService {
             cache.put(userId, resolved);
             return resolved;
         } catch (DataAccessException e) {
-            log.warn("读取用户市场观察推送开关失败 user={}（降级默认开启）：{}", userId, e.getMessage());
-            return SettingsRow.DEFAULT_ENABLED;
+            // fail-closed：DB 短暂不可用时暂不放行自动推送，避免误打扰已关闭开关的用户（且不写入缓存，恢复即生效）
+            log.warn("读取用户市场观察推送开关失败 user={}（fail-closed 暂停推送）：{}", userId, e.getMessage());
+            return SettingsRow.FAIL_CLOSED;
         }
     }
 

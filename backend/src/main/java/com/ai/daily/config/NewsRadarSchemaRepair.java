@@ -55,7 +55,9 @@ public final class NewsRadarSchemaRepair {
                     INDEX idx_market_news_pub_date_time (publish_date, published_at DESC),
                     INDEX idx_market_news_pub_time (published_at DESC),
                     INDEX idx_market_news_valid_score (valid_until, importance_score DESC),
-                    INDEX idx_market_news_polarity_date (polarity, publish_date)
+                    INDEX idx_market_news_polarity_date (polarity, publish_date),
+                    INDEX idx_market_news_ai_updated (ai_refined, updated_at),
+                    INDEX idx_market_news_crawled_at (crawled_at)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='多源实时财经新闻与利好利空标的映射库'
                 """);
 
@@ -94,7 +96,8 @@ public final class NewsRadarSchemaRepair {
                     UNIQUE KEY uk_macro_cal_event_key (event_key),
                     INDEX idx_macro_cal_status_time (monitor_status, event_time DESC),
                     INDEX idx_macro_cal_time (event_time DESC),
-                    INDEX idx_macro_cal_date (event_date DESC)
+                    INDEX idx_macro_cal_date (event_date DESC),
+                    INDEX idx_macro_cal_ai_updated (ai_analyzed, updated_at)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='重磅财经日历事前预警与事后结果监督归档库'
                 """);
 

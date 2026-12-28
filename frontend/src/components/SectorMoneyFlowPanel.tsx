@@ -16,7 +16,24 @@ import {
 } from '../api/sectorMoneyFlow'
 import './SectorMoneyFlowPanel.css'
 
-type FilterKey = 'ALL' | 'HOLDINGS' | 'STREAK_TURN' | 'DIVERGE'
+type FilterKey = 'ALL' | 'GROWTH_MAINLINE' | 'HOLDINGS' | 'STREAK_TURN' | 'DIVERGE'
+
+/** 与后端 SectorMoneyFlowRules.GROWTH_MAINLINE_SECTORS 严格对齐的结构性高成长主线行业集 */
+const GROWTH_MAINLINE_SECTORS = new Set<string>([
+  'new_dzqj',
+  'new_dzxx',
+  'new_yqyb',
+  'new_cmyl',
+  'new_swzz',
+  'new_ylqx',
+  'new_jxhy',
+  'new_fzjx',
+  'new_qczz',
+  'new_fdsb',
+  'new_dqhy',
+  'new_fjzz',
+  'new_cbzz',
+])
 
 interface Props {
   isAdmin: boolean
@@ -208,21 +225,24 @@ export default function SectorMoneyFlowPanel({
 
   const counts = useMemo(() => {
     const all = snapshot?.allSectors ?? []
+    let growth = 0
     let holdings = 0
     let streakTurn = 0
     let diverge = 0
     for (const s of all) {
+      if (GROWTH_MAINLINE_SECTORS.has(s.sectorCode)) growth++
       if (isHoldingSector(s)) holdings++
       if (s.streakDays >= 2 || s.turnPositive) streakTurn++
       if (s.quadrantCode === 'DIVERGE_DISTRIBUTE' || s.quadrantCode === 'DIP_ACCUMULATE') diverge++
     }
-    return { total: all.length, holdings, streakTurn, diverge }
+    return { total: all.length, growth, holdings, streakTurn, diverge }
   }, [snapshot, isHoldingSector])
 
   const filteredList = useMemo(() => {
     const all = snapshot?.allSectors ?? []
     const kw = searchText.trim().toLowerCase()
     return all.filter(item => {
+      if (filterKey === 'GROWTH_MAINLINE' && !GROWTH_MAINLINE_SECTORS.has(item.sectorCode)) return false
       if (filterKey === 'HOLDINGS' && !isHoldingSector(item)) return false
       if (filterKey === 'STREAK_TURN' && !(item.streakDays >= 2 || item.turnPositive)) return false
       if (
@@ -689,6 +709,17 @@ export default function SectorMoneyFlowPanel({
                 onClick={() => setFilterKey('ALL')}
               >
                 全部行业 ({counts.total})
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filterKey === 'GROWTH_MAINLINE'}
+                className={`smf-chip ${filterKey === 'GROWTH_MAINLINE' ? 'is-active' : ''}`}
+                onClick={() => setFilterKey('GROWTH_MAINLINE')}
+                title="屏蔽地产、煤炭等传统周期行业，仅聚焦电子/AI/医药/高端制造/军工/新能源成长主线"
+              >
+                🚀 成长主线 ({counts.growth})
               </button>
 
               {holdingCodes.length > 0 && (

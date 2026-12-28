@@ -258,7 +258,7 @@ public class SectorMoneyFlowService {
     }
 
     /** 交易日 15:05 自动收盘归档。 */
-    @Scheduled(cron = "${sector-flow.archive-cron:0 5 15 * * MON-FRI}", zone = "Asia/Shanghai")
+    @Scheduled(cron = "${sector-flow.archive-cron:0 12 15 * * MON-FRI}", zone = "Asia/Shanghai")
     public void scheduledCloseArchive() {
         if (!schedulerEnabled) return;
         LocalDate today = LocalDate.now(clock);
@@ -274,7 +274,7 @@ public class SectorMoneyFlowService {
     }
 
     /** 交易日 15:30 兜底检查：若 15:05 因网络波动未入库，自动补录一次。 */
-    @Scheduled(cron = "${sector-flow.archive-backup-cron:0 30 15 * * MON-FRI}", zone = "Asia/Shanghai")
+    @Scheduled(cron = "${sector-flow.archive-backup-cron:0 55 15 * * MON-FRI}", zone = "Asia/Shanghai")
     public void scheduledCloseArchiveBackup() {
         if (!schedulerEnabled) return;
         LocalDate today = LocalDate.now(clock);

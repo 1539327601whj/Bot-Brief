@@ -277,7 +277,7 @@ public class ScreenerCache {
     // 日线
     // ==================================================================
 
-    private static final int MAX_KLINE_CACHE_ENTRIES = 2000;
+    private static final int MAX_KLINE_CACHE_ENTRIES = 400;
     private static final long FAILED_KLINE_TTL_MINUTES = 2;
 
     public Optional<MarketDataClient.KlineOutcome> kline(String secid) {

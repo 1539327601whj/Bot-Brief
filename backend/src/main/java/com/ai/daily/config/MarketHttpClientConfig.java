@@ -81,6 +81,7 @@ public class MarketHttpClientConfig {
                 .build();
         CloseableHttpClient client = HttpClients.custom()
                 .disableRedirectHandling()
+                .disableAutomaticRetries()
                 .setDefaultRequestConfig(requestConfig)
                 .build();
         return new RestTemplate(new HttpComponentsClientHttpRequestFactory(client));

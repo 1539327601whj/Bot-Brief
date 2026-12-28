@@ -43,7 +43,11 @@ public final class BuyZoneCalculator {
     private static final BigDecimal MAX_ZONE_WIDTH = BigDecimal.valueOf(0.12);
     private static final BigDecimal MAX_GAP = BigDecimal.valueOf(0.05);
     private static final BigDecimal FLOOR_RATIO = BigDecimal.valueOf(0.75);
-    private static final BigDecimal CEILING_RATIO = BigDecimal.valueOf(0.98);
+    /**
+     * 上沿允许略高于现价（最多 +5%），避免把已进入估值与支撑买区的标的强压到现价下方
+     * 导致 IN_ZONE / BELOW_ZONE 数学死锁（见章程 §8.4 / §14）。
+     */
+    private static final BigDecimal CEILING_RATIO = BigDecimal.valueOf(1.05);
 
     private BuyZoneCalculator() {
     }
@@ -110,7 +114,7 @@ public final class BuyZoneCalculator {
             return BuyZone.withheld("参考区间宽度超过当前价的 12%，精度不足");
         }
 
-        // 上沿不能高于现价 2%：给一个「已经高于现价」的参考区间没有意义。
+        // 合理边界钳制：上沿最多高出现价 5%，下沿不低出现价 25%，保留 IN_ZONE / BELOW_ZONE 正常可达。
         high = high.min(price.multiply(CEILING_RATIO, MC));
         low = low.max(price.multiply(FLOOR_RATIO, MC));
         if (low.compareTo(high) > 0) {
@@ -180,15 +184,20 @@ public final class BuyZoneCalculator {
         if (points == null || points.isEmpty()) {
             return null;
         }
+        List<WarehouseRows.ValuationPoint> sorted = points.stream()
+                .filter(p -> p != null && p.tradeDate() != null)
+                .sorted(java.util.Comparator.comparing(WarehouseRows.ValuationPoint::tradeDate))
+                .toList();
+        if (sorted.isEmpty()) {
+            return null;
+        }
         LocalDate from = today.minusYears(MAX_HISTORY_YEARS);
 
         List<BigDecimal> peHistory = new ArrayList<>();
         LocalDate firstPeDate = null;
         LocalDate lastPeDate = null;
-        WarehouseRows.ValuationPoint latest = null;
-        for (WarehouseRows.ValuationPoint point : points) {
-            if (point == null || point.tradeDate() == null) continue;
-            latest = point;
+        WarehouseRows.ValuationPoint latest = sorted.get(sorted.size() - 1);
+        for (WarehouseRows.ValuationPoint point : sorted) {
             if (point.tradeDate().isBefore(from)) continue;
             if (point.peTtm() != null && point.peTtm().signum() > 0) {
                 peHistory.add(point.peTtm());
@@ -220,8 +229,8 @@ public final class BuyZoneCalculator {
         List<BigDecimal> pbHistory = new ArrayList<>();
         LocalDate firstPbDate = null;
         LocalDate lastPbDate = null;
-        for (WarehouseRows.ValuationPoint point : points) {
-            if (point == null || point.tradeDate() == null || point.tradeDate().isBefore(from)) {
+        for (WarehouseRows.ValuationPoint point : sorted) {
+            if (point.tradeDate().isBefore(from)) {
                 continue;
             }
             if (point.pbMrq() != null && point.pbMrq().signum() > 0) {
@@ -318,7 +327,25 @@ public final class BuyZoneCalculator {
             }
         }
         if (below.isEmpty()) {
-            return null;
+            BigDecimal atr = technical.atr14();
+            if (atr == null || atr.signum() <= 0) {
+                return null;
+            }
+            // 章程 §8.3：所有均线与近期低点均在现价上方（如创新低）时，按 ATR14 回退构建技术锚
+            BigDecimal tHigh = price.subtract(atr);
+            BigDecimal tLow = price.subtract(atr.multiply(BigDecimal.valueOf(2.5), MC));
+            if (tLow.signum() <= 0 || tHigh.compareTo(tLow) <= 0) {
+                return null;
+            }
+            List<Reason> basis = List.of(Reason.of(
+                    "技术锚：当前价下方无均线/低点支撑，按 ATR14（" + display(atr) + "）回退构建参考带",
+                    "ev:tech:support", "ev:tech:ma250"));
+            List<String> notes = new ArrayList<>();
+            notes.add("当前价位于全部均线与阶段低点下方，技术支撑按 ATR14 波动带估算");
+            if (!technical.hasOhlc()) {
+                notes.add("日线只有收盘价，ATR 按收盘价变动计算");
+            }
+            return new Support(tHigh, tLow, tLow, tHigh, atr, basis, notes);
         }
         SupportCandidate s1 = below.get(0);
         for (SupportCandidate candidate : below) {

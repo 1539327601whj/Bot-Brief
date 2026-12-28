@@ -72,6 +72,7 @@ import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -351,10 +352,22 @@ public class PreMarketEtfService {
                 false,
                 now);
         repository.upsertBriefing(row);
+        invalidateHistorySlotsCache();
         recordPickTracks(tradeDate, computed.etfDecisions());
 
         UserEtfMarkers markers = loadUserMarkers(userId);
         return toView(repository.findByDate(tradeDate).orElse(row), markers, listHistorySlots(), getTrackStats(30));
+    }
+
+    /**
+     * 仅供盘中作战简报只读对照使用：直接按交易日读取已归档的盘前决策列表，
+     * 绝不返回 Demo 假数据，也不额外加载 365 天历史槽与胜率统计。
+     */
+    public List<PreMarketEtfDecision> findDecisionsByDate(LocalDate tradeDate) {
+        if (tradeDate == null) return List.of();
+        Optional<BriefingRow> rowOpt = repository.findByDate(tradeDate);
+        if (rowOpt.isEmpty()) return List.of();
+        return readJson(rowOpt.get().etfDecisionsJson(), new TypeReference<>() {}, List.of());
     }
 
     // =========================================================================
@@ -363,7 +376,13 @@ public class PreMarketEtfService {
 
     public AuctionCheckResponse runAuctionCheck(@Nullable LocalDate targetDate, boolean sendAlertPush) {
         LocalDateTime now = LocalDateTime.now(clock);
-        LocalDate tradeDate = targetDate != null ? targetDate : now.toLocalDate();
+        LocalDate today = now.toLocalDate();
+        LocalDate tradeDate = targetDate != null ? targetDate : today;
+        if (!tradeDate.equals(today)) {
+            return new AuctionCheckResponse(
+                    tradeDate.toString(), now.format(DT_FMT), 0, 0, 0, 0, List.of(),
+                    "集合竞价防追高校验仅支持对当日（" + today + "）盘前简报执行，已保护历史归档不被今日实时行情覆写。");
+        }
         Optional<BriefingRow> rowOpt = repository.findByDate(tradeDate);
         if (rowOpt.isEmpty()) {
             return new AuctionCheckResponse(
@@ -844,8 +863,18 @@ public class PreMarketEtfService {
 
             // 官方份额净申赎同时兼容姐妹别名代码
             EtfFlowSummary flow = resolveFlow(etfFlowMap, spec);
-            BigDecimal prevClose = q != null && q.price() != null ? q.price()
-                    : (bars != null && !bars.isEmpty() ? bars.get(bars.size() - 1).close() : null);
+            // 交易日 09:20 之后（盘中/盘后）重算盘前简报时，q.price() 已经是今日现价，必须优先取 q.prevClose() 作为昨收基准
+            LocalDateTime nowTs = LocalDateTime.now(clock);
+            boolean afterOpen = ChinaTradingCalendar.isTradingDay(nowTs.toLocalDate())
+                    && !nowTs.toLocalTime().isBefore(LocalTime.of(9, 20));
+            BigDecimal prevClose;
+            if (afterOpen && q != null && q.prevClose() != null && q.prevClose().signum() > 0) {
+                prevClose = q.prevClose();
+            } else if (q != null && q.price() != null && q.price().signum() > 0) {
+                prevClose = q.price();
+            } else {
+                prevClose = (bars != null && !bars.isEmpty() ? bars.get(bars.size() - 1).close() : null);
+            }
 
             out.add(new EtfFactsInput(
                     spec.code(),
@@ -1059,9 +1088,22 @@ public class PreMarketEtfService {
         return new UserEtfMarkers(held, watched);
     }
 
+    private volatile List<PreMarketHistorySlot> historySlotsCache;
+    private volatile long historySlotsCachedAtMs;
+
+    private void invalidateHistorySlotsCache() {
+        historySlotsCache = null;
+        historySlotsCachedAtMs = 0L;
+    }
+
     private List<PreMarketHistorySlot> listHistorySlots() {
+        long nowMs = System.currentTimeMillis();
+        List<PreMarketHistorySlot> hit = historySlotsCache;
+        if (hit != null && nowMs - historySlotsCachedAtMs < 60_000L) {
+            return hit;
+        }
         try {
-            return repository.listRecent(365).stream().map(r -> {
+            List<PreMarketHistorySlot> computed = repository.listRecent(365).stream().map(r -> {
                 List<PreMarketEtfDecision> ds = readJson(r.etfDecisionsJson(), new TypeReference<>() {}, List.of());
                 int res = 0, s = 0, l = 0, av = 0;
                 for (PreMarketEtfDecision d : ds) {
@@ -1078,8 +1120,11 @@ public class PreMarketEtfService {
                         r.generatedAt() == null ? null : r.generatedAt().format(DT_FMT),
                         res, s, l, av);
             }).toList();
+            historySlotsCache = computed;
+            historySlotsCachedAtMs = nowMs;
+            return computed;
         } catch (Exception e) {
-            return List.of();
+            return hit != null ? hit : List.of();
         }
     }
 

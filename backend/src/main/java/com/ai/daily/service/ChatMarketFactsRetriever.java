@@ -215,15 +215,34 @@ public class ChatMarketFactsRetriever {
             PortfolioRepository.AccountRow acc = portfolioRepository.findAccount(userId).orElse(null);
 
             BigDecimal totalCost = BigDecimal.ZERO;
-            Map<String, BigDecimal> groupCost = new LinkedHashMap<>();
+            BigDecimal totalRefMv = BigDecimal.ZERO;
+            int pricedCount = 0;
+            Map<String, BigDecimal> groupRefMv = new LinkedHashMap<>();
+            Map<String, BigDecimal> refPriceByCode = new LinkedHashMap<>();
             for (PortfolioRepository.HoldingRow h : holdings) {
                 if (h.shares() <= 0) continue;
                 BigDecimal c = h.totalCost() == null ? BigDecimal.ZERO : h.totalCost();
                 totalCost = totalCost.add(c);
-                groupCost.merge(PortfolioDTO.labelOfGroup(h.assetGroup()), c, BigDecimal::add);
+                BigDecimal refPrice = lookupLatestLocalClose(h.assetType(), h.rawCode(), today);
+                BigDecimal mv = null;
+                if (refPrice != null && refPrice.signum() > 0) {
+                    refPriceByCode.put(h.rawCode(), refPrice);
+                    mv = refPrice.multiply(BigDecimal.valueOf(h.shares())).setScale(2, RoundingMode.HALF_UP);
+                    pricedCount++;
+                } else if (h.brokerMarketValue() != null && h.brokerMarketValue().signum() > 0) {
+                    mv = h.brokerMarketValue();
+                    pricedCount++;
+                }
+                BigDecimal weightBasis = mv != null ? mv : c;
+                totalRefMv = totalRefMv.add(weightBasis);
+                groupRefMv.merge(PortfolioDTO.labelOfGroup(h.assetGroup()), weightBasis, BigDecimal::add);
             }
             BigDecimal cash = (acc != null && acc.cashBalance() != null) ? acc.cashBalance() : BigDecimal.ZERO;
-            BigDecimal totalCapital = totalCost.add(cash);
+            BigDecimal totalAssets = totalRefMv.add(cash);
+            BigDecimal totalPnl = pricedCount > 0 ? totalRefMv.subtract(totalCost) : null;
+            BigDecimal totalPnlPct = (totalPnl != null && totalCost.signum() > 0)
+                    ? totalPnl.multiply(BigDecimal.valueOf(100)).divide(totalCost, 2, RoundingMode.HALF_UP)
+                    : null;
 
             StringBuilder sb = new StringBuilder();
             sb.append("【当前用户的云端实盘持仓快照（来自 /portfolio，仅本用户私有可见）】\n");
@@ -232,17 +251,25 @@ public class ChatMarketFactsRetriever {
                 if (acc.lastSyncAt() != null) sb.append("（最近同步 ").append(acc.lastSyncAt().toString().replace('T', ' ')).append("）");
                 sb.append("\n");
             }
-            sb.append("持仓标的数量：").append(holdings.size()).append(" 只")
-                    .append("｜总投入成本：").append(fmt(totalCost, 2)).append(" 元")
-                    .append("｜可用现金：").append(fmt(cash, 2)).append(" 元\n");
+            long activeCount = holdings.stream().filter(h -> h.shares() > 0).count();
+            sb.append("持仓标的数量：").append(activeCount).append(" 只")
+                    .append("｜总投入成本：").append(fmt(totalCost, 2)).append(" 元");
+            if (pricedCount > 0 && totalPnl != null) {
+                sb.append("｜参考总市值：").append(fmt(totalRefMv, 2)).append(" 元")
+                        .append("｜估算浮盈亏：").append(totalPnl.signum() >= 0 ? "+" : "").append(fmt(totalPnl, 2)).append(" 元");
+                if (totalPnlPct != null) {
+                    sb.append("（").append(totalPnlPct.signum() >= 0 ? "+" : "").append(totalPnlPct).append("%）");
+                }
+            }
+            sb.append("｜可用现金：").append(fmt(cash, 2)).append(" 元\n");
 
-            if (!groupCost.isEmpty() && totalCapital.signum() > 0) {
-                sb.append("赛道成本占比：");
+            if (!groupRefMv.isEmpty() && totalAssets.signum() > 0) {
+                sb.append(pricedCount > 0 ? "赛道参考市值占比：" : "赛道成本占比：");
                 int gi = 0;
-                for (Map.Entry<String, BigDecimal> e : groupCost.entrySet()) {
+                for (Map.Entry<String, BigDecimal> e : groupRefMv.entrySet()) {
                     if (gi++ > 0) sb.append("；");
                     BigDecimal pct = e.getValue().multiply(BigDecimal.valueOf(100))
-                            .divide(totalCapital, 1, RoundingMode.HALF_UP);
+                            .divide(totalAssets, 1, RoundingMode.HALF_UP);
                     sb.append(e.getKey()).append(" ").append(pct).append("%");
                 }
                 sb.append("\n");
@@ -255,13 +282,26 @@ public class ChatMarketFactsRetriever {
                 if (h.shares() <= 0) continue;
                 holdingCodeName.put(h.rawCode(), h.name());
                 if (shown < 12) {
-                    BigDecimal w = totalCapital.signum() > 0 && h.totalCost() != null
-                            ? h.totalCost().multiply(BigDecimal.valueOf(100)).divide(totalCapital, 1, RoundingMode.HALF_UP)
+                    BigDecimal refPx = refPriceByCode.get(h.rawCode());
+                    BigDecimal mv = refPx != null
+                            ? refPx.multiply(BigDecimal.valueOf(h.shares())).setScale(2, RoundingMode.HALF_UP)
+                            : (h.brokerMarketValue() != null && h.brokerMarketValue().signum() > 0 ? h.brokerMarketValue() : h.totalCost());
+                    BigDecimal w = totalAssets.signum() > 0 && mv != null
+                            ? mv.multiply(BigDecimal.valueOf(100)).divide(totalAssets, 1, RoundingMode.HALF_UP)
                             : BigDecimal.ZERO;
                     sb.append("  - ").append(h.name()).append("（").append(h.rawCode()).append(" · ")
                             .append(PortfolioDTO.labelOfGroup(h.assetGroup())).append("）：")
-                            .append(h.shares()).append(" 份，成本价 ").append(fmt(h.avgCost(), 4))
-                            .append(" 元，成本 ").append(fmt(h.totalCost(), 0)).append(" 元（约占 ").append(w).append("%）\n");
+                            .append(h.shares()).append(" 份，成本价 ").append(fmt(h.avgCost(), 4));
+                    if (refPx != null && h.avgCost() != null && h.avgCost().signum() > 0) {
+                        BigDecimal pnlPct = refPx.subtract(h.avgCost())
+                                .multiply(BigDecimal.valueOf(100))
+                                .divide(h.avgCost(), 2, RoundingMode.HALF_UP);
+                        sb.append(" 元，参考收盘价 ").append(fmt(refPx, 4))
+                                .append(" 元（浮盈 ").append(pnlPct.signum() >= 0 ? "+" : "").append(pnlPct).append("%）");
+                    } else {
+                        sb.append(" 元");
+                    }
+                    sb.append("，约占总资产 ").append(w).append("%\n");
                     shown++;
                 }
             }
@@ -577,6 +617,29 @@ public class ChatMarketFactsRetriever {
                 fromWarehouse.size()
         );
         return preferHistory ? fromHistory : fromWarehouse;
+    }
+
+    /** 零外呼读取单只标的最近一根本地前复权收盘价，供 AI 持仓上下文估算实时参考市值与浮盈亏。 */
+    @Nullable
+    private BigDecimal lookupLatestLocalClose(String assetType, String rawCode, LocalDate today) {
+        if (rawCode == null || rawCode.isBlank()) return null;
+        try {
+            if ("ETF".equalsIgnoreCase(assetType)) {
+                List<PricePositionCalculator.Bar> bars = loadEtfBars(rawCode.trim(), today);
+                if (!bars.isEmpty()) {
+                    return bars.get(bars.size() - 1).close();
+                }
+            }
+            if (warehouseRepository != null) {
+                String prefix = "ETF".equalsIgnoreCase(assetType) ? "ETF:" : "STOCK:";
+                List<WarehouseRows.PriceBar> wBars = warehouseRepository.latestPrices(prefix + rawCode.trim(), ADJ_QFQ, 1);
+                if (wBars != null && !wBars.isEmpty()) {
+                    return wBars.get(wBars.size() - 1).closePrice();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     private void appendRecentRadarNews(StringBuilder sb, String rawCode, String name, LocalDate today) {

@@ -106,6 +106,31 @@ public class MarketFlowRepository {
                 """, Date.valueOf(tradeDate), upCount, downCount, flatCount, mainNetInflow, source);
     }
 
+    /** 仅在涨跌家数为空时批量回填，绝不覆盖已有的权威全市场三市统计。 */
+    public int batchBackfillBreadthIfNull(Map<LocalDate, int[]> prefetchBreadth, String source) {
+        if (prefetchBreadth == null || prefetchBreadth.isEmpty()) return 0;
+        String sql = """
+                INSERT INTO market_flow_daily (
+                    trade_date, up_count, down_count, flat_count, main_net_inflow, breadth_source
+                ) VALUES (?, ?, ?, ?, NULL, ?)
+                ON DUPLICATE KEY UPDATE
+                    up_count = COALESCE(up_count, VALUES(up_count)),
+                    down_count = COALESCE(down_count, VALUES(down_count)),
+                    flat_count = COALESCE(flat_count, VALUES(flat_count)),
+                    breadth_source = COALESCE(breadth_source, VALUES(breadth_source))
+                """;
+        List<Object[]> args = new ArrayList<>();
+        for (Map.Entry<LocalDate, int[]> e : prefetchBreadth.entrySet()) {
+            int[] cnts = e.getValue();
+            if (e.getKey() != null && cnts != null && cnts.length >= 3 && cnts[0] + cnts[1] + cnts[2] > 0) {
+                args.add(new Object[]{Date.valueOf(e.getKey()), cnts[0], cnts[1], cnts[2], source});
+            }
+        }
+        if (args.isEmpty()) return 0;
+        batchExecute(sql, args);
+        return args.size();
+    }
+
     public int upsertMarginBars(List<DailyMarginBar> bars, String source) {
         if (bars == null || bars.isEmpty()) return 0;
         String sql = """

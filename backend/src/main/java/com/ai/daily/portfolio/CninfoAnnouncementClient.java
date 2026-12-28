@@ -129,6 +129,7 @@ public class CninfoAnnouncementClient {
         if (raw == null || raw.length == 0) return null;
         OrgInfo parsed = parseOrgSearchJson(new String(raw, StandardCharsets.UTF_8), code);
         if (parsed != null) {
+            if (orgCache.size() >= 500) orgCache.clear();
             orgCache.put(code, parsed);
         }
         return parsed;

@@ -9,7 +9,7 @@ import {
   toggleCompareEntry,
   type CompareEntry,
 } from '../../../utils/investmentStore'
-import { assetTypeLabel, num, signedPct, yi } from '../format'
+import { assetTypeLabel, num, ratioPct, signedPct, yi } from '../format'
 import { compareReturns } from '../portfolio'
 import type { CoreView, PricePoint, SeriesView } from '../types'
 
@@ -349,7 +349,7 @@ export default function ComparePanel({
                       {activeItems.map(({ entry, core }) => (
                         <td key={entry.code}>
                           {core?.verdict?.score != null
-                            ? `${num(core.verdict.score, 1)}（覆盖 ${num(core.verdict.coverage, 0)}%）`
+                            ? `${num(core.verdict.score, 1)}（覆盖 ${ratioPct(core.verdict.coverage)}）`
                             : core?.verdict?.withheldReason || '暂缓评级'}
                         </td>
                       ))}
@@ -444,10 +444,18 @@ export default function ComparePanel({
                             </td>
                           )
                         }
-                        const finDim = core?.dimensions.find(d => d.key === 'financial')
+                        const qualityDim = core?.dimensions.find(d => d.key === 'quality')
+                        const growthDim = core?.dimensions.find(d => d.key === 'growth')
+                        const earningsDim = core?.dimensions.find(d => d.key === 'earnings')
+                        const parts: string[] = []
+                        if (qualityDim?.score != null) parts.push(`质量 ${num(qualityDim.score, 1)}`)
+                        if (growthDim?.score != null) parts.push(`成长 ${num(growthDim.score, 1)}`)
+                        if (parts.length === 0 && earningsDim?.score != null) {
+                          parts.push(`成份盈利 ${num(earningsDim.score, 1)}`)
+                        }
                         return (
                           <td key={entry.code}>
-                            {finDim?.score != null ? `财务维 ${num(finDim.score, 1)} 分` : '—'}
+                            {parts.length > 0 ? `${parts.join(' · ')} 分` : '—'}
                           </td>
                         )
                       })}

@@ -75,6 +75,17 @@ public final class SectorMoneyFlowRules {
     public record QuadrantTag(String code, String label) {
     }
 
+    /** 结构性高成长主线行业代码集（屏蔽传统夕阳周期，聚焦科技/AI/医药/高端制造/军工/新能源）。 */
+    public static final java.util.Set<String> GROWTH_MAINLINE_SECTORS = java.util.Set.of(
+            "new_dzqj", "new_dzxx", "new_yqyb", "new_cmyl",
+            "new_swzz", "new_ylqx",
+            "new_jxhy", "new_fzjx", "new_qczz", "new_fdsb", "new_dqhy", "new_fjzz", "new_cbzz"
+    );
+
+    public static boolean isGrowthMainline(String sectorCode) {
+        return sectorCode != null && GROWTH_MAINLINE_SECTORS.contains(sectorCode.trim());
+    }
+
     /**
      * 新浪 48 行业板块 → {@link MarketQuotesEtfCatalog} 高市值高流动性旗舰 ETF 代码映射。
      * 所有代码均受单元测试校验，确保与旗舰 ETF 池完全一致。

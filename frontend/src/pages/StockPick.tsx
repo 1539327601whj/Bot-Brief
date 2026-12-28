@@ -144,7 +144,7 @@ interface EtfAssessmentDimension {
 interface EtfAssessment {
   role: 'GROWTH_SWING' | 'CORE_BROAD' | 'DIVIDEND_HOLD' | 'OVERSEAS_CORE' | 'SECTOR_OTHER' | string
   roleLabel: string
-  stage: 'LOW_PICK' | 'WATCH_MID' | 'HIGH_TRIM' | 'CAUTION_SUNSET' | 'INSUFFICIENT' | string
+  stage: 'LOW_PICK' | 'TURNAROUND_WATCH' | 'WATCH_MID' | 'HIGH_TRIM' | 'CAUTION_SUNSET' | 'INSUFFICIENT' | string
   stageLabel: string
   score: number | null
   coverage: number
@@ -308,6 +308,7 @@ const ROLE_TABS = [
 
 const STAGE_TABS = [
   { key: 'LOW_PICK', label: '低估与前景精选' },
+  { key: 'TURNAROUND_WATCH', label: '底部拐点观察' },
   { key: 'HIGH_TRIM', label: '高位止盈观察' },
   { key: 'WATCH_MID', label: '中性 · 定投跟踪' },
   { key: 'CAUTION_SUNSET', label: '夕阳 / 风险警示' },
@@ -317,6 +318,8 @@ function stageBadgeClass(stage: string): string {
   switch (stage) {
     case 'LOW_PICK':
       return 'stage-low'
+    case 'TURNAROUND_WATCH':
+      return 'stage-mid'
     case 'HIGH_TRIM':
       return 'stage-high'
     case 'CAUTION_SUNSET':
@@ -1239,6 +1242,64 @@ export default function StockPick() {
     [],
   )
 
+  const runEtfAiCompare = useCallback(
+    async (scopeLabel: string, list: IndexFundItem[]) => {
+      const top = list.filter(f => f.etfCode).slice(0, 8)
+      if (top.length === 0) return
+      const candidates = top.map(f => ({
+        code: f.etfCode!,
+        name: f.etfName || f.indexName,
+        industry: f.indexName,
+        bucket: 'ETF',
+        assetType: 'ETF',
+        price: f.price,
+        peTtm: f.peTtm,
+        pb: null,
+        pePercentile: f.pePercentile,
+        pricePercentile: f.pricePercentile,
+        roe: null,
+        revenueGrowth: null,
+        profitGrowth: null,
+        debtRatio: null,
+        dividendYield: null,
+        prospectScore: f.assessment?.score ?? null,
+        prospectLabel: f.assessment?.stageLabel ?? null,
+        revenueCagr3y: null,
+        profitCagr3y: null,
+        ocfToNetProfit: null,
+        goodwillRatio: null,
+        receivableRatio: null,
+        scaleYi: f.scaleYi,
+        amountYi: f.amountYi,
+        threeYearCagr: f.threeYearCagr,
+        drawdownFromHigh: f.drawdownFromHigh,
+        roleLabel: f.assessment?.roleLabel ?? categoryLabel(f.category),
+        stageLabel: f.assessment?.stageLabel ?? null,
+        highlights: f.assessment?.highlights ?? [],
+        warnings: f.assessment?.risks ?? [],
+      }))
+      try {
+        await runBackgroundTask<AiCompareResponse>({
+          key: STOCK_PICK_AI_COMPARE_TASK,
+          title: 'ETF 精选 · DeepSeek 横向对比与排雷',
+          route: '/stock-pick',
+          detail: `${scopeLabel}（共 ${candidates.length} 只 ETF）`,
+          executor: async () => {
+            const res = await api.post('/stock-screener/ai-compare', { scopeLabel, candidates }, { timeout: 90000 })
+            if (res.data?.code === 200 && res.data.data) {
+              return res.data.data as AiCompareResponse
+            }
+            throw new Error(res.data?.message || '生成 ETF 横向对比失败')
+          },
+          summarize: data => `已完成 ${data.candidateCount} 只 ETF 横向排雷对比（${data.aiGenerated ? 'DeepSeek 深度版' : '规则摘要版'}）`,
+        })
+      } catch {
+        // 错误由全局任务横幅呈现
+      }
+    },
+    [],
+  )
+
   const run = useCallback(async (payload: Record<string, unknown>) => {
     // 双保险：按钮已经置灰了，但这里再挡一次。真正生效的那道在服务端
     // （见 StockScreenerController）——只靠前端置灰，拿着 token 直接调接口照样能跑。
@@ -1437,6 +1498,7 @@ export default function StockPick() {
       : assessed.filter(f => f.assessment?.role === roleFilter)
     const stageCounts: Record<string, number> = {
       LOW_PICK: 0,
+      TURNAROUND_WATCH: 0,
       HIGH_TRIM: 0,
       WATCH_MID: 0,
       CAUTION_SUNSET: 0,
@@ -1635,7 +1697,7 @@ export default function StockPick() {
               <div className="market-watch-section-header">
                 <h3>ETF 策略精选观察</h3>
                 <span>
-                  低估精选 {etfStrategy.stageCounts.LOW_PICK} · 高位止盈观察 {etfStrategy.stageCounts.HIGH_TRIM}
+                  低估精选 {etfStrategy.stageCounts.LOW_PICK} · 底部拐点 {etfStrategy.stageCounts.TURNAROUND_WATCH} · 高位止盈观察 {etfStrategy.stageCounts.HIGH_TRIM}
                   {' · '}中性定投跟踪 {etfStrategy.stageCounts.WATCH_MID} · 风险警示 {etfStrategy.stageCounts.CAUTION_SUNSET}
                 </span>
               </div>
@@ -1819,33 +1881,66 @@ export default function StockPick() {
             </section>
           )}
 
-          {(result.steadyStocks.length > 0 || result.growthStocks.length > 0) && (
+          {(etfStrategy.total > 0 || result.steadyStocks.length > 0 || result.growthStocks.length > 0) && (
             <section className="market-watch-section stockpick-ai-compare-section">
               <div className="market-watch-section-header">
-                <h3>✦ DeepSeek 前 8 只候选横向排雷对比</h3>
+                <h3>✦ DeepSeek 前 8 只横向排雷对比（ETF / 候选池）</h3>
                 <div className="stockpick-header-tools">
-                  <span>零外呼融合多期财报（现金流/商誉/应收/3年CAGR）与近 7 日实时多源新闻</span>
+                  <span>零外呼融合估值分位、长期趋势、规模流动性与近 7 日实时多源快讯</span>
                   <div className="stockpick-ai-compare-btns">
-                    <button
-                      type="button"
-                      className="stockpick-ai-compare-btn"
-                      disabled={aiCompareLoading}
-                      onClick={() => {
-                        const combined = [
-                          ...sortStocks(result.steadyStocks, stockSort).slice(0, 4),
-                          ...sortStocks(result.growthStocks, stockSort).slice(0, 4),
-                        ]
-                        const fallbackList = combined.length < 8
-                          ? [
-                              ...sortStocks(result.steadyStocks, stockSort),
-                              ...sortStocks(result.growthStocks, stockSort),
-                            ].slice(0, 8)
-                          : combined
-                        void runAiCompare('稳健 + 成长前 8 只候选', fallbackList)
-                      }}
-                    >
-                      {aiCompareLoading ? '正在融合财报与近7日新闻排雷…' : '✦ 一键对比前 8 只候选'}
-                    </button>
+                    {etfStrategy.total > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          className="stockpick-ai-compare-btn"
+                          disabled={aiCompareLoading}
+                          onClick={() => {
+                            const sorted = (result.indexFunds ?? [])
+                              .filter(f => f.etfCode && f.assessment && f.assessment.stage !== 'CAUTION_SUNSET' && f.assessment.stage !== 'INSUFFICIENT')
+                              .sort(compareByAssessmentScore)
+                            const fallback = (result.indexFunds ?? []).filter(f => f.etfCode).sort(compareByAssessmentScore)
+                            void runEtfAiCompare('ETF 策略精选综合前 8 只', sorted.length > 0 ? sorted : fallback)
+                          }}
+                        >
+                          {aiCompareLoading ? '正在融合估值与近7日快讯排雷…' : '✦ 一键对比前 8 只精选 ETF'}
+                        </button>
+                        <button
+                          type="button"
+                          className="stockpick-filter-chip"
+                          disabled={aiCompareLoading}
+                          onClick={() => {
+                            const growthEtfs = (result.indexFunds ?? [])
+                              .filter(f => f.etfCode && (f.assessment?.role === 'GROWTH_SWING' || f.assessment?.role === 'OVERSEAS_CORE'))
+                              .sort(compareByAssessmentScore)
+                            void runEtfAiCompare('科技成长与海外前 8 只 ETF', growthEtfs)
+                          }}
+                        >
+                          仅比科技/成长 ETF
+                        </button>
+                      </>
+                    )}
+                    {(result.steadyStocks.length > 0 || result.growthStocks.length > 0) && (
+                      <button
+                        type="button"
+                        className="stockpick-filter-chip"
+                        disabled={aiCompareLoading}
+                        onClick={() => {
+                          const combined = [
+                            ...sortStocks(result.steadyStocks, stockSort).slice(0, 4),
+                            ...sortStocks(result.growthStocks, stockSort).slice(0, 4),
+                          ]
+                          const fallbackList = combined.length < 8
+                            ? [
+                                ...sortStocks(result.steadyStocks, stockSort),
+                                ...sortStocks(result.growthStocks, stockSort),
+                              ].slice(0, 8)
+                            : combined
+                          void runAiCompare('历史快照个股前 8 只', fallbackList)
+                        }}
+                      >
+                        对比历史快照个股
+                      </button>
+                    )}
                     {result.steadyStocks.length > 0 && (
                       <button
                         type="button"
@@ -1956,9 +2051,9 @@ export default function StockPick() {
           {result.steadyStocks.length > 0 && (
             <section className="market-watch-section">
               <div className="market-watch-section-header">
-                <h3>稳健低估</h3>
+                <h3>稳健低估（历史快照归档）</h3>
                 <div className="stockpick-header-tools">
-                  <span>上市 ≥3 年 · 市值 ≥200 亿 · 负债率 ≤65% · PE(TTM) ≤30</span>
+                  <span>历史旧版个股池回放（现版仅聚焦 ETF 策略精选）</span>
                   <div className="stockpick-sort-group" role="group" aria-label="稳健低估排序方式">
                     <button
                       type="button"
@@ -1988,9 +2083,9 @@ export default function StockPick() {
           {result.growthStocks.length > 0 && (
             <section className="market-watch-section">
               <div className="market-watch-section-header">
-                <h3>低估成长</h3>
+                <h3>低估成长（历史快照归档）</h3>
                 <div className="stockpick-header-tools">
-                  <span>上市 ≥2 年 · 市值 ≥50 亿 · 营收与净利同比为正 · PE(TTM) ≤45</span>
+                  <span>历史旧版个股池回放（现版仅聚焦 ETF 策略精选）</span>
                   <div className="stockpick-sort-group" role="group" aria-label="低估成长排序方式">
                     <button
                       type="button"

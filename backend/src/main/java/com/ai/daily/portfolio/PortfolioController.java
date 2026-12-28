@@ -22,6 +22,9 @@ import com.ai.daily.portfolio.PortfolioDTO.SyncLogView;
 import com.ai.daily.portfolio.PortfolioDTO.UpdateSettingsRequest;
 import com.ai.daily.portfolio.PortfolioDTO.UpsertHoldingRequest;
 import com.ai.daily.portfolio.CninfoAnnouncementService.AnnouncementRadarResponse;
+import com.ai.daily.portfolio.PortfolioDisciplineService.CreateCashflowRequest;
+import com.ai.daily.portfolio.PortfolioDisciplineService.DisciplineDashboardView;
+import com.ai.daily.portfolio.PortfolioDisciplineService.UpsertHoldingPlanRequest;
 import com.ai.daily.portfolio.PortfolioLookthroughService.LookthroughResponse;
 import com.ai.daily.portfolio.WatchlistService.UpsertWatchlistRequest;
 import com.ai.daily.portfolio.WatchlistService.WatchlistItemView;
@@ -71,6 +74,7 @@ public class PortfolioController {
     private final PortfolioLookthroughService lookthroughService;
     private final WatchlistService watchlistService;
     private final CninfoAnnouncementService cninfoAnnouncementService;
+    private final PortfolioDisciplineService disciplineService;
 
     @GetMapping("/overview")
     public Result<PortfolioOverviewView> overview() {
@@ -538,6 +542,67 @@ public class PortfolioController {
         } catch (RuntimeException e) {
             log.error("加载巨潮官方公告防雷雷达失败", e);
             return Result.error(500, "加载官方公告失败：" + e.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 交易纪律（买入逻辑/冷静期/补仓台阶）与银证出入金/分红/已实现盈亏账本（V33 / ADR-043）
+    // ------------------------------------------------------------------
+
+    @GetMapping("/discipline")
+    public Result<DisciplineDashboardView> disciplineDashboard() {
+        try {
+            boolean demo = isReadOnlyDemo();
+            Long userId = demo ? 0L : SecurityUtils.requireUserId();
+            return Result.ok(disciplineService.getDashboard(userId, demo));
+        } catch (RuntimeException e) {
+            log.error("加载实盘交易纪律与账本失败", e);
+            return Result.error(500, "加载交易纪律与账本失败：" + e.getMessage());
+        }
+    }
+
+    @PutMapping("/discipline/plan")
+    public Result<DisciplineDashboardView> upsertDisciplinePlan(@RequestBody UpsertHoldingPlanRequest req) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持编辑实盘交易纪律计划");
+        }
+        try {
+            return Result.ok(disciplineService.upsertPlan(SecurityUtils.requireUserId(), req));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("保存实盘交易纪律计划失败", e);
+            return Result.error(500, "保存交易纪律计划失败：" + e.getMessage());
+        }
+    }
+
+    @PostMapping("/discipline/cashflow")
+    public Result<DisciplineDashboardView> addCashflowLedger(@RequestBody CreateCashflowRequest req) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持登记实盘资金/分红账本");
+        }
+        try {
+            return Result.ok(disciplineService.addCashflow(SecurityUtils.requireUserId(), req));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("登记实盘资金/分红账本失败", e);
+            return Result.error(500, "登记账本记录失败：" + e.getMessage());
+        }
+    }
+
+    @DeleteMapping("/discipline/cashflow/{id}")
+    public Result<DisciplineDashboardView> deleteCashflowLedger(@PathVariable("id") Long id) {
+        if (isReadOnlyDemo()) {
+            return Result.error(403, "公开演示账号不支持删除实盘资金/分红账本");
+        }
+        try {
+            return Result.ok(disciplineService.deleteCashflow(SecurityUtils.requireUserId(), id));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("删除实盘账本记录失败 id={}", id, e);
+            return Result.error(500, "删除账本记录失败：" + e.getMessage());
         }
     }
 

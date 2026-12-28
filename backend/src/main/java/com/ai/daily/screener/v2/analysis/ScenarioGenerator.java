@@ -44,7 +44,8 @@ public final class ScenarioGenerator {
         BigDecimal trend = score.dimensionScore(indexLike ? "trend" : "technical");
         boolean hasHardFlags = verdict.hardFlags() != null && !verdict.hardFlags().isEmpty();
         var research = facts.etfResearch();
-        boolean equityResearch = research != null && research.gold() == null;
+        boolean equityResearch = research != null && research.gold() == null
+                && !DecisionEngine.isOverseasEtf(facts);
         boolean hasEarningsSupport = !equityResearch || (research.earnings().supported()
                 && !research.earnings().sustainedContraction());
 

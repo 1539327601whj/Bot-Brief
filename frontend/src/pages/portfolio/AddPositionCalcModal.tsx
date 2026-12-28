@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { HoldingView } from '../../api/portfolio'
+import type { HoldingDisciplineItem, HoldingView } from '../../api/portfolio'
 
 interface Props {
   holding: HoldingView | null
+  disciplinePlan?: HoldingDisciplineItem | null
   totalAssets: number
   cashBalance: number
   maxSingleWeightPct: number
@@ -20,6 +21,7 @@ const QUICK_AMOUNTS = [1000, 2000, 3000, 5000, 10000]
 
 export default function AddPositionCalcModal({
   holding,
+  disciplinePlan,
   totalAssets,
   cashBalance,
   maxSingleWeightPct,
@@ -194,6 +196,17 @@ export default function AddPositionCalcModal({
                 ? '当前运行于均线下方（均线承压），如属高波动窄基/主题可先观察缩量止跌或重新站回 MA20 信号。'
                 : holding.diagnosis?.observationHint || '请结合账户可用现金水位与单标的上限分批评估节奏。'}
           </span>
+          {disciplinePlan && (
+            <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <span className={`pf-kpi-sub ${disciplinePlan.inCooldown ? 'pf-up' : ''}`} style={{ fontWeight: disciplinePlan.inCooldown ? 600 : 400 }}>
+                {disciplinePlan.inCooldown ? '⚠️ ' : '✓ '}
+                {disciplinePlan.cooldownNotice}
+              </span>
+              {disciplinePlan.thesis && (
+                <span className="pf-kpi-sub">买入逻辑备忘：{disciplinePlan.thesis}</span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="pf-calc-mode-tabs">

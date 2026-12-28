@@ -52,6 +52,17 @@ public final class MarketQuotesEtfCatalog {
         public String tencentSymbol() {
             return market.toLowerCase(Locale.ROOT) + code;
         }
+
+        /** 是否属于结构性高成长主线（科技与AI、新能源与制造、医药医疗，以及双创/纳指/恒科宽基）。 */
+        public boolean isGrowthMainline() {
+            if (SEC_TECH.equals(sector) || SEC_NEW_ENERGY.equals(sector) || SEC_HEALTHCARE.equals(sector)) {
+                return true;
+            }
+            if (name == null) return false;
+            return name.contains("创业板") || name.contains("科创") || name.contains("双创")
+                    || name.contains("纳指") || name.contains("恒生科技") || name.contains("中概")
+                    || name.contains("标普500");
+        }
     }
 
     private static Entry pool(String code, String name, String sector, String poolIndexCode, String indexName) {

@@ -820,10 +820,13 @@ export default function MarketWatch() {
   const userHoldingCodes = useMemo(() => {
     const set = new Set<string>()
     for (const ch of cloudHoldings) {
-      if (ch.rawCode) set.add(ch.rawCode)
+      if (ch.rawCode && ch.shares > 0) set.add(ch.rawCode)
     }
-    for (const h of portfolio.holdings) {
-      if (h.code) set.add(h.code)
+    // 一旦用户云端已有实盘持仓，严格以云端为单一事实源，不再混入过期的本地旧持仓以免清仓标的误标
+    if (cloudHoldings.length === 0) {
+      for (const h of portfolio.holdings) {
+        if (h.code) set.add(h.code)
+      }
     }
     return Array.from(set)
   }, [cloudHoldings, portfolio.holdings])
@@ -831,9 +834,10 @@ export default function MarketWatch() {
   const portfolioHintsByCode = useMemo(() => {
     const map: Record<string, PortfolioCardHint> = {}
     if (!snapshot) return map
+    const hasCloud = cloudHoldings.length > 0
     for (const c of snapshot.etfs) {
       const ch = cloudHoldingsByCode[c.code]
-      if (ch) {
+      if (ch && ch.shares > 0) {
         map[c.code] = {
           inPortfolio: true,
           holding: {
@@ -849,12 +853,12 @@ export default function MarketWatch() {
           pnlPct: ch.pnlPct,
           positionNote: `云端实盘持有 ${ch.shares.toLocaleString('zh-CN')} 份（占比 ${ch.weightPct.toFixed(1)}%）`,
         }
-      } else {
+      } else if (!hasCloud) {
         map[c.code] = computePortfolioHint(c, portfolio)
       }
     }
     return map
-  }, [snapshot, portfolio, cloudHoldingsByCode])
+  }, [snapshot, portfolio, cloudHoldings, cloudHoldingsByCode])
 
   const portfolioMatchedCount = useMemo(() => {
     if (!snapshot) return 0

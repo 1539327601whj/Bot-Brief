@@ -8,7 +8,9 @@ import {
   type BriefingReportView,
   type BriefingSessionType,
 } from '../../api/portfolio'
+import { useAuth } from '../../context/AuthContext'
 import { safeHttpUrl } from '../../utils/safeUrl'
+import { instrumentDetailPath } from '../../utils/navigation'
 import { runBackgroundTask, useBackgroundTask } from '../../utils/backgroundTasks'
 import HistoryDatePicker from '../../components/HistoryDatePicker'
 
@@ -46,6 +48,8 @@ function defaultClientSession(): BriefingSessionType {
 }
 
 export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNotify, onError }: Props) {
+  const { user } = useAuth()
+  const canSeeCodeLookup = user?.role === 'ADMIN' || user?.accountType === 'DEMO'
   const briefingTask = useBackgroundTask<BriefingReportView>(PORTFOLIO_BRIEFING_TASK)
   const [session, setSession] = useState<BriefingSessionType>(() => {
     if (briefingTask?.status === 'success' && briefingTask.data?.sessionType) {
@@ -363,7 +367,7 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
                       <tr key={item.rawCode}>
                         <td>
                           <div className="pf-stock-cell">
-                            <Link to={`/code-lookup?code=${item.rawCode}`} className="pf-stock-link">
+                            <Link to={instrumentDetailPath(item.rawCode, canSeeCodeLookup)} className="pf-stock-link">
                               {item.name}
                             </Link>
                             <div className="pf-stock-meta">
@@ -435,7 +439,7 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
                   <div key={p.code} className="pf-etf-pick-card">
                     <div className="pf-etf-pick-head">
                       <div>
-                        <Link to={`/code-lookup?code=${p.code}`} className="pf-stock-link" style={{ fontSize: 14 }}>
+                        <Link to={instrumentDetailPath(p.code, canSeeCodeLookup)} className="pf-stock-link" style={{ fontSize: 14 }}>
                           {p.name}
                         </Link>
                         <div className="pf-stock-meta" style={{ marginTop: 2 }}>
@@ -474,7 +478,7 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
                       {p.rationale}
                     </div>
                     <div style={{ marginTop: 4 }}>
-                      <Link to={`/code-lookup?code=${p.code}`} className="pf-btn pf-btn-sm">
+                      <Link to={instrumentDetailPath(p.code, canSeeCodeLookup)} className="pf-btn pf-btn-sm">
                         去代码查询核验六维评分 →
                       </Link>
                     </div>

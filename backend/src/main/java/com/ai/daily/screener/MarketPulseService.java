@@ -206,7 +206,10 @@ public class MarketPulseService {
      * 零外呼读取进程内最近一份已缓存的「市场观察」快照，供个人持仓监控等模块只读联动，不触发任何外部请求。
      */
     public java.util.Optional<PulseSnapshot> peekCachedSnapshot() {
-        CacheEntry defaultHit = cache.get("");
+        CacheEntry defaultHit = cache.get("ai:");
+        if (defaultHit == null || defaultHit.snapshot() == null) {
+            defaultHit = cache.get("rule:");
+        }
         if (defaultHit != null && defaultHit.snapshot() != null) {
             return java.util.Optional.of(defaultHit.snapshot());
         }
@@ -222,8 +225,13 @@ public class MarketPulseService {
     }
 
     public PulseSnapshot snapshot(List<String> customCodes, boolean forceRefresh, boolean allowAi) {
-        List<String> normalizedCustom = normalizeCustomCodes(customCodes);
-        String cacheKey = String.join(",", normalizedCustom);
+        return snapshot(customCodes, forceRefresh, allowAi, false);
+    }
+
+    public PulseSnapshot snapshot(
+            List<String> customCodes, boolean forceRefresh, boolean allowAi, boolean demoReadOnly) {
+        List<String> normalizedCustom = demoReadOnly ? List.of() : normalizeCustomCodes(customCodes);
+        String cacheKey = (allowAi ? "ai:" : "rule:") + String.join(",", normalizedCustom);
         LocalDateTime now = LocalDateTime.now(clock);
 
         if (!forceRefresh) {
@@ -241,7 +249,7 @@ public class MarketPulseService {
                     return hit.snapshot().withFromCache(true);
                 }
             }
-            PulseSnapshot fresh = computeFreshSnapshot(now, normalizedCustom, forceRefresh, allowAi);
+            PulseSnapshot fresh = computeFreshSnapshot(now, normalizedCustom, forceRefresh, allowAi, demoReadOnly);
             if (cache.size() >= MAX_CACHE_KEYS && !cache.containsKey(cacheKey)) {
                 cache.clear();
             }
@@ -251,7 +259,7 @@ public class MarketPulseService {
     }
 
     private PulseSnapshot computeFreshSnapshot(
-            LocalDateTime now, List<String> customCodes, boolean forceRefresh, boolean allowAi) {
+            LocalDateTime now, List<String> customCodes, boolean forceRefresh, boolean allowAi, boolean demoReadOnly) {
         List<String> degradations = new ArrayList<>();
 
         Set<String> symbols = new LinkedHashSet<>();
@@ -308,9 +316,10 @@ public class MarketPulseService {
         List<String> allEtfCodes = allSpecs.stream().map(EtfSpec::code).toList();
         Map<String, List<PulseNewsItem>> preMappedByEtf = mapRadarImpactsToSpecs(allSpecs, radarBundle.byCanonicalCode());
 
-        // 3. 零外呼读取本地同源前复权日线序列 + 本地指数 PE 历史分位（供四象限共振与历史回测账本结算）
-        Map<String, List<PricePositionCalculator.Bar>> localSeries = loadLocalEtfSeries(allEtfCodes, now.toLocalDate(), quotes);
-        Map<String, EtfValuationContext> valuationContexts = buildValuationContexts(allSpecs, localSeries);
+        // 3. 零外呼读取本地同源前复权日线序列：纯已收盘序列供历史回测账本结算（绝不混入盘中随机价），叠加今日实时点供当日估值/价格分位计算
+        Map<String, List<PricePositionCalculator.Bar>> closedSeries = loadClosedLocalEtfSeries(allEtfCodes, now.toLocalDate());
+        Map<String, List<PricePositionCalculator.Bar>> liveSeries = appendLiveQuotePoints(closedSeries, allEtfCodes, quotes);
+        Map<String, EtfValuationContext> valuationContexts = buildValuationContexts(allSpecs, liveSeries);
 
         // 4. 仅在手动强刷或本地五源资讯库偏薄时才补充东财专项搜索，避免盘中自动刷新频繁触发东财风控
         Map<String, List<RawNews>> extraNewsByEtf = (forceRefresh || rawFeed.size() < 8)
@@ -332,23 +341,24 @@ public class MarketPulseService {
             }
         }
 
-        // 7. 盘后自动记一笔当日信号，并结算历史信号的 T+1 / T+3 / T+5 真实反应账本
+        // 7. 盘后且非 Demo 只读态才允许写库记账与落库结算 T+1 / T+3 / T+5，杜绝盘中随机价或 Demo 访问永久冻结历史账本
         LocalDate marketDate = parseDateOrToday(evaluated.marketDate());
-        if ("CLOSED".equals(evaluated.marketStatus()) && journalService != null) {
+        boolean allowPersistJournal = !demoReadOnly && "CLOSED".equals(evaluated.marketStatus());
+        if (allowPersistJournal && journalService != null) {
             journalService.recordDailySignals(marketDate, evaluated.etfs());
         }
-        List<EtfPulseCard> enrichedCards = attachTrackRecords(evaluated.etfs(), allEtfCodes, localSeries);
+        List<EtfPulseCard> enrichedCards = attachTrackRecords(evaluated.etfs(), allEtfCodes, closedSeries, allowPersistJournal);
 
-        // 8. 盘中重磅突发哨兵检查与状态挂载
-        SentinelStatusView sentinelView = alertSentinel == null
+        // 8. 盘中重磅突发哨兵检查与状态挂载（Demo 只读请求不触发哨兵推送）
+        SentinelStatusView sentinelView = (alertSentinel == null || demoReadOnly)
                 ? new SentinelStatusView(false, 0, 3, null, null)
                 : alertSentinel.inspectAndDispatch(evaluated, now);
 
         return evaluated.withSentinelAndTracks(sentinelView, enrichedCards);
     }
 
-    private Map<String, List<PricePositionCalculator.Bar>> loadLocalEtfSeries(
-            List<String> etfCodes, LocalDate today, Map<String, RawQuote> liveQuotes) {
+    private Map<String, List<PricePositionCalculator.Bar>> loadClosedLocalEtfSeries(
+            List<String> etfCodes, LocalDate today) {
         Map<String, List<PricePositionCalculator.Bar>> out = new HashMap<>();
         if (etfCodes == null || etfCodes.isEmpty()) return out;
         LocalDate from = today.minusDays(420);
@@ -388,7 +398,15 @@ public class MarketPulseService {
             }
         }
 
-        // 若本地序列最新日仅差 1~5 天且今日已有实时价，在内存末尾追加最新点供当日分位与 T+N 观察
+        return out;
+    }
+
+    /** 在纯已收盘序列末尾临时叠加今日实时点，仅供当日 1 年价格分位展示，严禁喂给历史回测账本落库。 */
+    private static Map<String, List<PricePositionCalculator.Bar>> appendLiveQuotePoints(
+            Map<String, List<PricePositionCalculator.Bar>> closedSeries,
+            List<String> etfCodes,
+            Map<String, RawQuote> liveQuotes) {
+        Map<String, List<PricePositionCalculator.Bar>> out = new HashMap<>(closedSeries);
         for (String code : etfCodes) {
             List<PricePositionCalculator.Bar> bars = out.get(code);
             if (bars == null || bars.isEmpty()) continue;
@@ -458,9 +476,11 @@ public class MarketPulseService {
     private List<EtfPulseCard> attachTrackRecords(
             List<EtfPulseCard> cards,
             List<String> etfCodes,
-            Map<String, List<PricePositionCalculator.Bar>> localSeries) {
+            Map<String, List<PricePositionCalculator.Bar>> closedSeries,
+            boolean persistSettlements) {
         if (journalService == null) return cards;
-        Map<String, SignalTrackRecordView> records = journalService.settleAndSummarize(etfCodes, localSeries);
+        Map<String, SignalTrackRecordView> records = journalService.settleAndSummarize(
+                etfCodes, closedSeries, persistSettlements);
         if (records.isEmpty()) return cards;
         List<EtfPulseCard> out = new ArrayList<>(cards.size());
         for (EtfPulseCard c : cards) {
@@ -762,7 +782,7 @@ public class MarketPulseService {
         }
     }
 
-    @Scheduled(cron = "${market.pulse.daily-cron:0 35 15 * * MON-FRI}", zone = "Asia/Shanghai")
+    @Scheduled(cron = "${market.pulse.daily-cron:0 38 15 * * MON-FRI}", zone = "Asia/Shanghai")
     public void scheduledDailyArchive() {
         if (!dailyArchiveEnabled) {
             return;
@@ -780,20 +800,36 @@ public class MarketPulseService {
         }
     }
 
+    private final Object archiveLock = new Object();
+    private volatile LocalDate lastAutoArchivedDate;
+
     public boolean archiveDailyReport(String runId) {
-        PulseSnapshot snap = snapshot(List.of(), true, true);
-        LocalDate reportDate = parseDateOrToday(snap.marketDate());
-        if (journalService != null) {
-            journalService.recordDailySignals(reportDate, snap.etfs());
+        boolean isManual = runId != null && runId.startsWith("manual");
+        LocalDate today = LocalDate.now(clock);
+        synchronized (archiveLock) {
+            // 防止 15:35 Java 定时任务与 Python poller 同分钟双触发，重复拉行情并双花 DeepSeek AI 费用
+            if (!isManual && today.equals(lastAutoArchivedDate)) {
+                log.info("今日 {} 消息面日报已由另一自动通道归档，跳过重复触发 runId={}", today, runId);
+                return false;
+            }
+            PulseSnapshot snap = snapshot(List.of(), true, true);
+            LocalDate reportDate = parseDateOrToday(snap.marketDate());
+            if (journalService != null) {
+                journalService.recordDailySignals(reportDate, snap.etfs());
+            }
+            String title = "大盘与 ETF 消息面研判日报 · " + reportDate;
+            String summary = buildReportSummary(snap);
+            String markdown = renderDailyMarkdown(snap);
+            String effectiveRunId = (runId == null || runId.isBlank())
+                    ? ("pulse-" + snap.generatedAt().replace(" ", "T"))
+                    : runId.trim();
+            boolean saved = reportService.saveReport(
+                    reportDate, EDITION_MARKET_PULSE, title, markdown, summary, effectiveRunId);
+            if (!isManual && saved) {
+                lastAutoArchivedDate = today;
+            }
+            return saved;
         }
-        String title = "大盘与 ETF 消息面研判日报 · " + reportDate;
-        String summary = buildReportSummary(snap);
-        String markdown = renderDailyMarkdown(snap);
-        String effectiveRunId = (runId == null || runId.isBlank())
-                ? ("pulse-" + snap.generatedAt().replace(" ", "T"))
-                : runId.trim();
-        return reportService.saveReport(
-                reportDate, EDITION_MARKET_PULSE, title, markdown, summary, effectiveRunId);
     }
 
     static String buildReportSummary(PulseSnapshot snap) {

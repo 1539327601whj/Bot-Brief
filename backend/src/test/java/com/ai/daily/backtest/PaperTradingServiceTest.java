@@ -89,4 +89,40 @@ class PaperTradingServiceTest {
         assertTrue(view.hasActionSignal(), "目标持仓从满仓切为空仓应识别为仓位变动信号");
         assertTrue(view.targetPositions().isEmpty());
     }
+
+    @Test
+    void buildPaperState_supportsEngineRealSignalEnumsAndLargePnlPct() {
+        StrategyRow row = new StrategyRow(
+                12L, 1L, "科技长持策略", "测试", "PYTHON_CODE", "", "sha",
+                "[\"512480\",\"513100\"]", "510300", "{}", "{}", "PAPER_ACTIVE",
+                null, null, true, null, null, LocalDate.of(2026, 12, 11),
+                LocalDateTime.of(2026, 12, 1, 10, 0), LocalDateTime.of(2026, 12, 11, 15, 30)
+        );
+        Map<String, Object> report = Map.of(
+                "endDate", "2026-12-12",
+                "finalPositions", List.of(Map.of(
+                        "code", "513100",
+                        "name", "纳指ETF",
+                        "weight", 0.98,
+                        "shares", 10000,
+                        "market_value", 350000.0,
+                        "unrealized_pnl_pct", 2.5
+                )),
+                "pendingSignals", List.of(
+                        Map.of("kind", "TARGET_WEIGHT", "code", "512480", "name", "半导体ETF", "value", 0.6, "signalDate", "2026-12-12", "reason", "动量轮动"),
+                        Map.of("kind", "CLOSE", "code", "513100", "name", "纳指ETF", "value", 0.0, "signalDate", "2026-12-12", "reason", "跌破止损线")
+                ),
+                "trades", List.of()
+        );
+        PaperTradingStateView view = PaperTradingService.buildPaperStateFromReport(
+                row, report, Map.of("totalReturnPct", 250.0, "maxDrawdownPct", 12.0),
+                LocalDateTime.of(2026, 12, 12, 15, 48), null);
+
+        assertEquals(250.0, view.targetPositions().get(0).unrealizedPnlPct(), 0.01);
+        assertEquals(2, view.recentSignals().size());
+        assertEquals("次日目标调仓", view.recentSignals().get(0).action());
+        assertEquals("目标仓位 60.0%", view.recentSignals().get(0).targetInfo());
+        assertEquals("次日计划清仓", view.recentSignals().get(1).action());
+        assertEquals("目标仓位 0%（清仓）", view.recentSignals().get(1).targetInfo());
+    }
 }

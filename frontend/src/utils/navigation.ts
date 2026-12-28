@@ -21,3 +21,11 @@ export function goBackOr(navigate: NavigateFunction, fallback: string) {
   if (canGoBackInApp()) navigate(-1)
   else navigate(fallback, { replace: true })
 }
+
+/**
+ * 按账号权限返回标的详情页路径：管理员/Demo 进 `/code-lookup` 深度体检，普通注册用户进 `/market-quotes` 看盘避免撞 403 墙。
+ */
+export function instrumentDetailPath(code: string, canSeeCodeLookup: boolean): string {
+  const encoded = encodeURIComponent(code.trim())
+  return canSeeCodeLookup ? `/code-lookup?code=${encoded}` : `/market-quotes?code=${encoded}`
+}

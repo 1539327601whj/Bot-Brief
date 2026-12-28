@@ -28,6 +28,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -64,7 +65,14 @@ public class MarketFlowService {
     private final WarehouseRepository warehouseRepository;
 
     private final AtomicBoolean historyBackfillRunning = new AtomicBoolean(false);
+    private final AtomicBoolean syncAllRunning = new AtomicBoolean(false);
     private final Map<String, LocalDateTime> onDemandAttemptAt = new ConcurrentHashMap<>();
+    private final java.util.concurrent.ExecutorService onDemandExecutor =
+            java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
+                Thread t = new Thread(r, "market-flow-ondemand");
+                t.setDaemon(true);
+                return t;
+            });
 
     @Autowired
     public MarketFlowService(
@@ -227,45 +235,52 @@ public class MarketFlowService {
         LocalDateTime now = LocalDateTime.now(CN);
         LocalDate today = now.toLocalDate();
         List<String> notes = new ArrayList<>();
-
-        boolean needTurnoverBackfill = backfill || repository.countMarketDaysWithTurnover() < 60;
-        int turnoverWritten = syncTurnover(today, needTurnoverBackfill, notes);
-        boolean breadthUpdated = syncBreadth(now, notes);
-
-        boolean needMarginBackfill = backfill || repository.countMarketDaysWithMargin() < 60;
-        int marginWritten = syncMargin(needMarginBackfill ? 260 : 25, notes);
-
-        boolean needSouthboundBackfill = backfill || repository.countMarketDaysWithSouthbound() < 60;
-        int southboundWritten = syncSouthbound(needSouthboundBackfill ? 240 : 25, notes);
-
-        boolean needSseBackfill = backfill || repository.countEtfFlowDatesByExchange("SSE") < 5;
-        int[] etfCounts = syncExchangeEtfShares(now, needSseBackfill, notes);
-
-        int[] sectorCounts = refreshLocalSectorCrowding(today);
-        if (backfill) {
-            HistoryBackfillReport hb = runGentleHistoryBackfill(18, 18, 20);
-            etfCounts[0] += hb.sseRowsWritten();
-            etfCounts[1] += hb.szseRowsWritten();
-            etfCounts[2] += hb.etfFlowsRecomputed();
-            notes.addAll(hb.notes());
-        } else {
-            syncTrackedStockMoneyflows(false, 20, notes);
+        if (!syncAllRunning.compareAndSet(false, true)) {
+            notes.add("已有资金流同步任务正在执行中，本次跳过避免重复并发外呼");
+            return new SyncReport(now.format(TS_FMT), backfill, 0, false, 0, 0, 0, 0, 0, 0, 0, List.copyOf(notes));
         }
+        try {
+            boolean needTurnoverBackfill = backfill || repository.countMarketDaysWithTurnover() < 60;
+            int turnoverWritten = syncTurnover(today, needTurnoverBackfill, notes);
+            boolean breadthUpdated = syncBreadth(now, notes);
 
-        return new SyncReport(
-                now.format(TS_FMT),
-                backfill,
-                turnoverWritten,
-                breadthUpdated,
-                marginWritten,
-                southboundWritten,
-                etfCounts[0],
-                etfCounts[1],
-                etfCounts[2],
-                sectorCounts[0],
-                sectorCounts[1],
-                List.copyOf(notes)
-        );
+            boolean needMarginBackfill = backfill || repository.countMarketDaysWithMargin() < 60;
+            int marginWritten = syncMargin(needMarginBackfill ? 260 : 25, notes);
+
+            boolean needSouthboundBackfill = backfill || repository.countMarketDaysWithSouthbound() < 60;
+            int southboundWritten = syncSouthbound(needSouthboundBackfill ? 240 : 25, notes);
+
+            boolean needSseBackfill = backfill || repository.countEtfFlowDatesByExchange("SSE") < 5;
+            int[] etfCounts = syncExchangeEtfShares(now, needSseBackfill, notes);
+
+            int[] sectorCounts = refreshLocalSectorCrowding(today);
+            if (backfill) {
+                HistoryBackfillReport hb = runGentleHistoryBackfill(18, 18, 20);
+                etfCounts[0] += hb.sseRowsWritten();
+                etfCounts[1] += hb.szseRowsWritten();
+                etfCounts[2] += hb.etfFlowsRecomputed();
+                notes.addAll(hb.notes());
+            } else {
+                syncTrackedStockMoneyflows(false, 20, notes);
+            }
+
+            return new SyncReport(
+                    now.format(TS_FMT),
+                    backfill,
+                    turnoverWritten,
+                    breadthUpdated,
+                    marginWritten,
+                    southboundWritten,
+                    etfCounts[0],
+                    etfCounts[1],
+                    etfCounts[2],
+                    sectorCounts[0],
+                    sectorCounts[1],
+                    List.copyOf(notes)
+            );
+        } finally {
+            syncAllRunning.set(false);
+        }
     }
 
     /** 早间官方终值同步（T+1 09:05）：交易所 ETF 终值份额 + 两融 T-1 官方终值。 */
@@ -420,9 +435,14 @@ public class MarketFlowService {
         if (lastTry != null && Duration.between(lastTry, now).toMinutes() < cooldownMin) {
             return;
         }
+        if (onDemandAttemptAt.size() >= 400) {
+            LocalDateTime cutoff = now.minusMinutes(15);
+            onDemandAttemptAt.entrySet().removeIf(e -> e.getValue().isBefore(cutoff));
+            if (onDemandAttemptAt.size() >= 400) onDemandAttemptAt.clear();
+        }
         onDemandAttemptAt.put(key, now);
 
-        Thread t = new Thread(() -> {
+        onDemandExecutor.submit(() -> {
             try {
                 LocalDate today = LocalDate.now(CN);
                 LocalDate expectedEtfLatest = ChinaTradingCalendar.previousTradingDay(today);
@@ -458,7 +478,7 @@ public class MarketFlowService {
                     log.info("按需触发沪市 ETF 温和回补（由 {} 触发）：补齐 {} 天 / {} 行，重算 {} 行",
                             code, rep.sseDaysFetched(), rep.sseRowsWritten(), rep.etfFlowsRecomputed());
                 } else if ("STOCK".equalsIgnoreCase(assetType) && warehouseRepository != null) {
-                    List<WarehouseRows.MoneyFlow> recent = warehouseRepository.moneyflow(code, 3);
+                    List<WarehouseRows.MoneyFlow> recent = warehouseRepository.moneyflow(code, 25);
                     LocalDate expected = ChinaTradingCalendar.isTradingDay(today) && now.toLocalTime().isAfter(LocalTime.of(15, 25))
                             ? today : ChinaTradingCalendar.previousTradingDay(today);
                     boolean stale = recent.isEmpty() || recent.get(recent.size() - 1).tradeDate().isBefore(expected);
@@ -473,9 +493,7 @@ public class MarketFlowService {
             } catch (Exception e) {
                 log.debug("后台按需补齐单标的资金流跳过 {}：{}", key, e.getMessage());
             }
-        }, "market-flow-ondemand-" + code);
-        t.setDaemon(true);
-        t.start();
+        });
     }
 
     /** 温和同步跟踪个股的主力资金流（全量首次 120 天 / 日常收盘增量 10 天）。 */
@@ -516,26 +534,28 @@ public class MarketFlowService {
     }
 
     private void recomputeSingleEtfFlows(String etfCode, LocalDate fromDate) {
-        List<EtfShareFlowRow> list = repository.findEtfShareFlowHistoryBetween(etfCode, fromDate, LocalDate.now(CN));
+        LocalDate anchorFrom = fromDate.minusDays(14);
+        List<EtfShareFlowRow> list = repository.findEtfShareFlowHistoryBetween(etfCode, anchorFrom, LocalDate.now(CN));
         if (list.size() < 2) return;
         Map<String, Map<LocalDate, EtfPriceRef>> priceRefs =
-                repository.loadEtfPriceRefs(List.of(etfCode), fromDate.minusDays(7));
+                repository.loadEtfPriceRefs(List.of(etfCode), anchorFrom.minusDays(7));
         Map<LocalDate, EtfPriceRef> codePrices = priceRefs.get(etfCode);
         List<Object[]> updates = new ArrayList<>(list.size());
-        for (int i = 0; i < list.size(); i++) {
+        for (int i = 1; i < list.size(); i++) {
             EtfShareFlowRow cur = list.get(i);
+            if (cur.tradeDate().isBefore(fromDate)) continue;
+            EtfShareFlowRow prev = list.get(i - 1);
+            // 相邻披露间隔超过 15 个自然日视为历史断档，避免将多周累计份额错算为单日净申赎
+            if (ChronoUnit.DAYS.between(prev.tradeDate(), cur.tradeDate()) > 15) continue;
             EtfPriceRef ref = findNearestPriceRef(codePrices, cur.tradeDate());
             BigDecimal refPrice = ref != null ? ref.refPrice() : null;
             BigDecimal turnover = ref != null ? ref.turnoverAmount() : null;
             BigDecimal delta = null;
             BigDecimal estFlow = null;
-            if (i > 0) {
-                EtfShareFlowRow prev = list.get(i - 1);
-                if (prev.totalUnits() != null && prev.totalUnits().signum() > 0) {
-                    delta = cur.totalUnits().subtract(prev.totalUnits());
-                    if (!isSuspectedSplit(prev.totalUnits(), delta) && refPrice != null && refPrice.signum() > 0) {
-                        estFlow = delta.multiply(refPrice).setScale(4, RoundingMode.HALF_UP);
-                    }
+            if (prev.totalUnits() != null && prev.totalUnits().signum() > 0) {
+                delta = cur.totalUnits().subtract(prev.totalUnits());
+                if (!isSuspectedSplit(prev.totalUnits(), delta) && refPrice != null && refPrice.signum() > 0) {
+                    estFlow = delta.multiply(refPrice).setScale(4, RoundingMode.HALF_UP);
                 }
             }
             updates.add(new Object[]{delta, refPrice, estFlow, turnover, cur.etfCode(), java.sql.Date.valueOf(cur.tradeDate())});
@@ -560,14 +580,9 @@ public class MarketFlowService {
         List<SectorFlowRecord> etfCatRows = buildEtfCategorySectorRecords(from);
         int etfCatWritten = repository.upsertSectorFlows(etfCatRows);
 
-        // 同时用本地预取快照回填缺失的历史涨跌家数（不覆盖已有的全市场三市统计）
+        // 同时用本地预取快照批量回填缺失的历史涨跌家数（仅补 NULL，绝不覆盖权威全市场三市统计）
         Map<LocalDate, int[]> prefetchBreadth = repository.loadBreadthFromPrefetch(from);
-        for (Map.Entry<LocalDate, int[]> e : prefetchBreadth.entrySet()) {
-            int[] cnts = e.getValue();
-            if (cnts[0] + cnts[1] + cnts[2] > 0) {
-                repository.upsertBreadth(e.getKey(), cnts[0], cnts[1], cnts[2], null, "screener-prefetch");
-            }
-        }
+        repository.batchBackfillBreadthIfNull(prefetchBreadth, "screener-prefetch");
         return new int[]{indWritten, etfCatWritten};
     }
 
@@ -684,7 +699,9 @@ public class MarketFlowService {
      * 按时间顺序重算指定起始日期至今全部已入库 ETF 的份额日变动与估算净申赎金额（单位：元）。
      */
     int recomputeEtfFlowsSince(LocalDate from, List<String> notes) {
-        List<EtfShareFlowRow> allRows = repository.findEtfShareFlowsSince(from);
+        // 多向前取 14 个自然日作为边界日的前驱锚点，避免窗口首日 i==0 找不到前驱把历史净申赎抹成 NULL
+        LocalDate anchorFrom = from.minusDays(14);
+        List<EtfShareFlowRow> allRows = repository.findEtfShareFlowsSince(anchorFrom);
         if (allRows.isEmpty()) return 0;
 
         Map<String, List<EtfShareFlowRow>> byCode = new LinkedHashMap<>();
@@ -692,7 +709,7 @@ public class MarketFlowService {
             byCode.computeIfAbsent(r.etfCode(), k -> new ArrayList<>()).add(r);
         }
 
-        Map<String, Map<LocalDate, EtfPriceRef>> priceRefs = repository.loadEtfPriceRefs(byCode.keySet(), from.minusDays(7));
+        Map<String, Map<LocalDate, EtfPriceRef>> priceRefs = repository.loadEtfPriceRefs(byCode.keySet(), anchorFrom.minusDays(7));
 
         // 若最新一日有核心/大盘 ETF 尚未在本地日线中找到参考价，用 1 次轻量腾讯批量行情补齐参考净值/现价
         List<String> missingPriceSymbols = new ArrayList<>();
@@ -728,8 +745,13 @@ public class MarketFlowService {
             list.sort(Comparator.comparing(EtfShareFlowRow::tradeDate));
             Map<LocalDate, EtfPriceRef> codePrices = priceRefs.get(code);
 
-            for (int i = 0; i < list.size(); i++) {
+            // 仅从 i = 1（具备真实前驱日）且 trade_date >= from 起更新，绝不拿 null 覆写无前驱的窗口边界日
+            for (int i = 1; i < list.size(); i++) {
                 EtfShareFlowRow cur = list.get(i);
+                if (cur.tradeDate().isBefore(from)) continue;
+                EtfShareFlowRow prev = list.get(i - 1);
+                if (ChronoUnit.DAYS.between(prev.tradeDate(), cur.tradeDate()) > 15) continue;
+
                 EtfPriceRef ref = findNearestPriceRef(codePrices, cur.tradeDate());
                 BigDecimal refPrice = ref != null ? ref.refPrice() : null;
                 BigDecimal turnover = ref != null ? ref.turnoverAmount() : null;
@@ -742,14 +764,11 @@ public class MarketFlowService {
 
                 BigDecimal delta = null;
                 BigDecimal estFlow = null;
-                if (i > 0) {
-                    EtfShareFlowRow prev = list.get(i - 1);
-                    if (prev.totalUnits() != null && prev.totalUnits().signum() > 0) {
-                        delta = cur.totalUnits().subtract(prev.totalUnits());
-                        boolean suspectSplit = isSuspectedSplit(prev.totalUnits(), delta);
-                        if (!suspectSplit && refPrice != null && refPrice.signum() > 0) {
-                            estFlow = delta.multiply(refPrice).setScale(4, RoundingMode.HALF_UP);
-                        }
+                if (prev.totalUnits() != null && prev.totalUnits().signum() > 0) {
+                    delta = cur.totalUnits().subtract(prev.totalUnits());
+                    boolean suspectSplit = isSuspectedSplit(prev.totalUnits(), delta);
+                    if (!suspectSplit && refPrice != null && refPrice.signum() > 0) {
+                        estFlow = delta.multiply(refPrice).setScale(4, RoundingMode.HALF_UP);
                     }
                 }
 
@@ -1112,7 +1131,7 @@ public class MarketFlowService {
                 catSummaries,
                 inflows,
                 outflows,
-                items.size() > 80 ? items.subList(0, 80) : items
+                List.copyOf(items)
         );
     }
 

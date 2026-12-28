@@ -91,9 +91,10 @@ public final class EtfScreeningRules {
         public String rhythm() { return rhythm; }
     }
 
-    /** 五态阶段判定。 */
+    /** 六态阶段判定（细分「底部拐点观察」，避免把基本面已企稳的成长 ETF 与真夕阳产业混为一谈）。 */
     public enum Stage {
         LOW_PICK("LOW_PICK", "低估与前景精选观察"),
+        TURNAROUND_WATCH("TURNAROUND_WATCH", "底部拐点观察"),
         WATCH_MID("WATCH_MID", "中性观察 · 定投跟踪"),
         HIGH_TRIM("HIGH_TRIM", "高位偏贵 · 波段止盈观察"),
         CAUTION_SUNSET("CAUTION_SUNSET", "长期走弱 / 风险警示"),
@@ -252,13 +253,22 @@ public final class EtfScreeningRules {
             risks.add("成分股可比财报盈利分化或走弱，暂未形成盈利支撑");
         }
 
-        boolean sunsetFlag = sustainedContraction || longTermDownward;
+        // 成长主线 ETF 前期深跌但最新成分股盈利已形成正向支撑且未持续收缩 → 细分为「底部拐点观察」，不与真夕阳混为一谈
+        boolean turnaroundCandidate = longTermDownward
+                && !sustainedContraction
+                && !lowScale && !lowAmount
+                && role == StrategyRole.GROWTH_SWING
+                && hasEarningsSupport;
+
+        boolean sunsetFlag = sustainedContraction || (longTermDownward && !turnaroundCandidate);
         boolean highZone = isHighZone(in);
         boolean lowZone = isLowZone(in);
 
         Stage stage;
         if (!in.hasEtf() || (in.pePercentile() == null && in.pricePercentile() == null)) {
             stage = Stage.INSUFFICIENT;
+        } else if (turnaroundCandidate) {
+            stage = Stage.TURNAROUND_WATCH;
         } else if (sunsetFlag || lowScale || lowAmount || (weakEarnings && !hasPositiveLongTerm)) {
             stage = Stage.CAUTION_SUNSET;
         } else if (highZone) {
@@ -410,8 +420,21 @@ public final class EtfScreeningRules {
     private static boolean isLongTermDownward(Input in) {
         if (in.threeYearCagr() == null) return false;
         boolean neg3 = in.threeYearCagr().signum() < 0;
-        boolean negOrMissing5 = in.fiveYearCagr() == null || in.fiveYearCagr().signum() <= 0;
-        if (neg3 && negOrMissing5) return true;
+        // 已有完整 5 年序列且 3 年与 5 年均走弱 → 判定长期下行/夕阳风险
+        if (in.fiveYearCagr() != null && neg3 && in.fiveYearCagr().signum() <= 0) {
+            return true;
+        }
+        // 尚缺 5 年数据的次新（3–4.5 年）成长 ETF：不因 3 年微跌(-0.1%)就一刀切错杀为夕阳产业，
+        // 仅在深度下跌(<-5%)且伴随大回撤未修复、且缺乏成分盈利支撑时才触发夕阳红牌。
+        boolean earningsSupported = in.earnings() != null
+                && in.earnings().supported() && !in.earnings().sustainedContraction();
+        if (in.fiveYearCagr() == null && neg3 && !earningsSupported) {
+            boolean deepNeg = in.threeYearCagr().compareTo(DEEP_NEGATIVE_CAGR) < 0;
+            boolean severeUnrecovered = in.maxDrawdownThreeYear() != null
+                    && in.maxDrawdownThreeYear().compareTo(SEVERE_DRAWDOWN_PCT) > 0
+                    && Boolean.FALSE.equals(in.threeYearDrawdownRecovered());
+            if (deepNeg && severeUnrecovered) return true;
+        }
         return in.threeYearCagr().compareTo(DEEP_NEGATIVE_CAGR) < 0
                 && in.maxDrawdownThreeYear() != null
                 && in.maxDrawdownThreeYear().compareTo(SEVERE_DRAWDOWN_PCT) > 0
@@ -510,6 +533,9 @@ public final class EtfScreeningRules {
                                       boolean hasEarningsSupport, boolean hasPositiveLongTerm) {
         if (stage == Stage.INSUFFICIENT) {
             return "估值与价格位置关键数据缺失，暂不归入精选，等待同步补齐后复核。";
+        }
+        if (stage == Stage.TURNAROUND_WATCH) {
+            return "该成长赛道虽经历前期深幅回撤，但最新可比财报成分股盈利已现正向企稳支撑，暂不与真夕阳行业混为一谈；可结合后续景气度与资金回流分批核查。";
         }
         if (stage == Stage.CAUTION_SUNSET) {
             return "命中长期下行、盈利收缩或流动性风险，按「避开夕阳产业」原则暂不纳入低估精选，请重点核实基本面拐点。";

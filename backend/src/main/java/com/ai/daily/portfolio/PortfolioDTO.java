@@ -149,8 +149,21 @@ public final class PortfolioDTO {
             Long availableShares,
             BigDecimal avgCost,
             BigDecimal totalCost,
-            String note
-    ) {}
+            String note,
+            Boolean skipTradeLog
+    ) {
+        public UpsertHoldingRequest(
+                String code,
+                String name,
+                String assetGroup,
+                Long shares,
+                Long availableShares,
+                BigDecimal avgCost,
+                BigDecimal totalCost,
+                String note) {
+            this(code, name, assetGroup, shares, availableShares, avgCost, totalCost, note, Boolean.FALSE);
+        }
+    }
 
     public record ImportCodeCandidate(
             String rawCode,

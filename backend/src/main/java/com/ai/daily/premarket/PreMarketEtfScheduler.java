@@ -87,7 +87,7 @@ public class PreMarketEtfScheduler {
         }
     }
 
-    @Scheduled(cron = "${pre-market.scheduler.settle-cron:0 35 15 * * MON-FRI}", zone = "Asia/Shanghai")
+    @Scheduled(cron = "${pre-market.scheduler.settle-cron:0 42 15 * * MON-FRI}", zone = "Asia/Shanghai")
     public void runPostMarketTrackSettlement() {
         if (!enabled) return;
         LocalDate today = LocalDate.now(SHANGHAI);

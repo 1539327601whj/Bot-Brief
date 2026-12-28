@@ -65,7 +65,7 @@ public class NewsRadarTrackBackfillService {
     public record ReturnPair(BigDecimal t1ReturnPct, BigDecimal t3ReturnPct) {}
 
     /** 每个交易日 15:30 收盘落库后，自动回填近 14 天内尚未结算的 L1/L2 新闻 T+1 / T+3 真实涨跌幅。 */
-    @Scheduled(cron = "0 30 15 * * MON-FRI", zone = "Asia/Shanghai")
+    @Scheduled(cron = "0 52 15 * * MON-FRI", zone = "Asia/Shanghai")
     public void scheduledDailyBackfill() {
         if (!schedulerEnabled) return;
         LocalDate today = LocalDate.now(SHANGHAI);

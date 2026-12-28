@@ -115,8 +115,11 @@ public class NewsRadarBreakingAlertService {
             if (holdings.isEmpty()) continue;
             Map<String, String> holdingMap = new LinkedHashMap<>();
             for (HoldingRow h : holdings) {
-                holdingMap.put(h.rawCode(), h.name());
+                if (h.shares() > 0 && h.rawCode() != null && !h.rawCode().isBlank()) {
+                    holdingMap.put(h.rawCode().trim(), h.name());
+                }
             }
+            if (holdingMap.isEmpty()) continue;
 
             List<PushChannel> channels = resolveChannels(userId, acc.pushChannelIdsJson());
             if (channels.isEmpty()) continue;

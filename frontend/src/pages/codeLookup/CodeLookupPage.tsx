@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
+import {
+  deletePortfolioWatchlist,
+  fetchPortfolioWatchlist,
+  upsertPortfolioWatchlist,
+} from '../../api/portfolio'
+import MarketKlineTerminal from '../../components/MarketKlineTerminal'
 import TaskStatusBanner from '../../components/TaskStatusBanner'
 import api from '../../utils/api'
 import {
-  assignPortfolioBenchmark,
-  inferCorePortfolioGroup,
   INVESTMENT_SYNC_EVENT,
   isInCompareBasket,
-  isInWatchlistEtf,
-  isValidEtfCode,
   readCompareBasket,
   toggleCompareEntry,
-  toggleWatchlistEtf,
   type CompareEntry,
 } from '../../utils/investmentStore'
 import type { CoreView, SearchHit } from './types'
@@ -23,7 +24,6 @@ import ComparePanel from './components/ComparePanel'
 import DecisionCard from './components/DecisionCard'
 import EtfResearchCard from './components/EtfResearchCard'
 import LivePulseStrip from './components/LivePulseStrip'
-import PortfolioPanel from './components/PortfolioPanel'
 import VerdictHero from './components/VerdictHero'
 import ScoreTiles from './components/ScoreTiles'
 import ScenarioCards from './components/ScenarioCards'
@@ -42,9 +42,9 @@ import {
 } from './components/DetailSections'
 import './CodeLookupV2.css'
 
-// 只有「真的是代码」才跳过搜索直接查询。名称、简称、拼音都要走 /search，
-// 否则 gzmt、茅台这类输入既搜不到、又会被当成代码去查一个不存在的标的。
-const LOOKUP_CODE = /^(?:(?:SH|SZ|BJ)?\d{6}|NDX|SP500|GDAXI|HSFML|H3\d{4})$/i
+// 只有「真的是代码」才跳过搜索直接查询。名称、简称、拼音都要走 /search；
+// 同时覆盖全部常见 A 股/ETF/池内中证、恒生、海外指数代码（如 HKHSTECH、CSI931643、HSFML25、N225）。
+const LOOKUP_CODE = /^(?:(?:SH|SZ|BJ)?\d{6}|NDX|SP500|GDAXI|N225|HSFML\d*|H3\d{4}|HK[A-Z0-9]{2,12}|CSI[A-Z0-9]{4,12})$/i
 
 function looksLikeLookupCode(value: string): boolean {
   return LOOKUP_CODE.test(value.trim())
@@ -76,6 +76,9 @@ export default function CodeLookupPage() {
   const [searching, setSearching] = useState(false)
   const [actionToast, setActionToast] = useState('')
   const [syncRev, setSyncRev] = useState(0)
+  const [klineOpen, setKlineOpen] = useState(false)
+  const [cloudWatchCodes, setCloudWatchCodes] = useState<Set<string>>(new Set())
+  const [watchPending, setWatchPending] = useState(false)
   const searchSeq = useRef(0)
 
   const lookup = useCodeLookup()
@@ -92,7 +95,20 @@ export default function CodeLookupPage() {
   }, [core?.inputCode, input, linkedCode])
 
   const codeReady = looksLikeLookupCode(input)
-  const portfolioManaged = user?.accountType === 'NORMAL' && core?.assetType === 'ETF'
+  // 统一解除旧版 localStorage 组合对管理员「时机/行动」结论卡的遮蔽，实盘仓位管理已全量迁至云端 /portfolio
+  const portfolioManaged = false
+  const isDemo = user?.accountType === 'DEMO' && user?.role !== 'ADMIN'
+
+  useEffect(() => {
+    let active = true
+    fetchPortfolioWatchlist()
+      .then(list => {
+        if (!active) return
+        setCloudWatchCodes(new Set(list.map(w => w.rawCode.trim().toUpperCase())))
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [user?.id])
 
   useEffect(() => {
     const bump = () => setSyncRev(v => v + 1)
@@ -255,7 +271,7 @@ export default function CodeLookupPage() {
           </div>
         )}
         <p className="cl-search-hint">
-          输入代码查询，或从「低估精选」打开对应标的。查询优先读取本地数据。
+          输入代码查询，或从「ETF 精选」「市场行情」打开对应标的。查询优先读取本地数据，并已打通 138 只旗舰 ETF 官方 PE。
         </p>
       </section>
 
@@ -281,10 +297,6 @@ export default function CodeLookupPage() {
         </section>
       )}
 
-      {user?.accountType === 'NORMAL' && (!core || core.assetType === 'ETF') && (
-        <PortfolioPanel key={user.id} userId={user.id} core={core} />
-      )}
-
       <ComparePanel
         userId={user?.id}
         defaultOpen={searchParams.get('compare') === '1'}
@@ -303,7 +315,39 @@ export default function CodeLookupPage() {
             key={`${core.code}-${syncRev}`}
             userId={user?.id}
             core={core}
-            isNormalAccount={user?.accountType === 'NORMAL'}
+            isDemo={isDemo}
+            inCloudWatchlist={cloudWatchCodes.has(core.code.trim().toUpperCase())}
+            watchPending={watchPending}
+            onToggleCloudWatchlist={async () => {
+              if (isDemo) {
+                setActionToast('公开 Demo 账号为只读模式，正式登录后可同步云端自选')
+                return
+              }
+              const rawCode = core.code.trim()
+              if (!/^[01345689]\d{5}$/.test(rawCode)) return
+              setWatchPending(true)
+              try {
+                const exists = cloudWatchCodes.has(rawCode.toUpperCase())
+                const list = exists
+                  ? await deletePortfolioWatchlist(rawCode)
+                  : await upsertPortfolioWatchlist({
+                      rawCode,
+                      name: core.name || rawCode,
+                      note: '来自代码查询收藏',
+                    })
+                setCloudWatchCodes(new Set(list.map(w => w.rawCode.trim().toUpperCase())))
+                setActionToast(
+                  exists
+                    ? `已从云端自选移除 ${core.name || rawCode}`
+                    : `已将 ${core.name || rawCode} 加入云端自选（同步至行情「重点关注」与「我的持仓」）`,
+                )
+              } catch (err) {
+                setActionToast(err instanceof Error ? err.message : '更新云端自选失败')
+              } finally {
+                setWatchPending(false)
+              }
+            }}
+            onOpenKline={() => setKlineOpen(true)}
             onToast={setActionToast}
           />
           <DataQualityBanner core={core} notice={notice} failure={coreFailure} />
@@ -384,7 +428,34 @@ export default function CodeLookupPage() {
 
           {tab === 'provenance' && <ProvenanceTab core={core} series={series} detail={detail} />}
 
-          <footer className="cl-footer">
+          {core && (
+        <MarketKlineTerminal
+          mode="modal"
+          open={klineOpen}
+          activeCode={core.code}
+          items={[
+            {
+              code: core.code,
+              name: core.name || core.code,
+              assetType: core.assetType === 'ETF' ? 'ETF' : core.assetType === 'INDEX' ? 'INDEX' : 'STOCK',
+              price: core.quote?.price ?? null,
+              pctChange: core.quote?.pctChange ?? null,
+              priceScale: core.assetType === 'ETF' ? 3 : 2,
+            },
+          ]}
+          sidebarTitle="当前查询标的"
+          enableRemoteSearch={true}
+          isAdmin={user?.role === 'ADMIN'}
+          focusedCodes={cloudWatchCodes}
+          onSelectCode={c => {
+            setKlineOpen(false)
+            submit(c)
+          }}
+          onClose={() => setKlineOpen(false)}
+        />
+      )}
+
+      <footer className="cl-footer">
             <p>{core.disclaimer}</p>
             <p className="cl-footer-meta">
               规则版本 {core.rulesVersion} · 快照 {core.snapshotId} · 数据时间 {dateTime(core.snapshotAt)}
@@ -526,20 +597,26 @@ function failureText(failure: import('./useCodeLookup').LookupFailure): { title:
 function CrossLinkBar({
   userId,
   core,
-  isNormalAccount,
+  isDemo,
+  inCloudWatchlist,
+  watchPending,
+  onToggleCloudWatchlist,
+  onOpenKline,
   onToast,
 }: {
   userId?: number
   core: CoreView
-  isNormalAccount: boolean
+  isDemo: boolean
+  inCloudWatchlist: boolean
+  watchPending: boolean
+  onToggleCloudWatchlist: () => void
+  onOpenKline: () => void
   onToast: (msg: string) => void
 }) {
-  const rawEtfCode = core.assetType === 'ETF' ? core.code.match(/^(5|1)\d{5}$/)?.[0] ?? null : null
-  const inWatchlist = rawEtfCode ? isInWatchlistEtf(userId, rawEtfCode) : false
+  const canWatch = /^[01345689]\d{5}$/.test(core.code.trim()) && (core.assetType === 'ETF' || core.assetType === 'STOCK')
   const compareKey = core.assetType === 'INDEX' ? core.inputCode : core.code
   const inCompare = isInCompareBasket(userId, compareKey)
   const basket: CompareEntry[] = readCompareBasket(userId)
-  const inferredGroup = inferCorePortfolioGroup(core)
 
   return (
     <div className="cl-crosslink-bar" aria-label="跨模块快捷联动">
@@ -554,39 +631,30 @@ function CrossLinkBar({
         </span>
       </div>
       <div className="cl-crosslink-actions">
-        {rawEtfCode && isValidEtfCode(rawEtfCode) && (
+        <button
+          type="button"
+          className="cl-btn cl-btn-active"
+          onClick={onOpenKline}
+          title="打开全站统一专业 K 线终端（日/周/月K、资金流副图、区间测距与 PE 分位）"
+        >
+          📈 专业 K 线终端
+        </button>
+
+        {canWatch && (
           <button
             type="button"
-            className={`cl-btn ${inWatchlist ? 'cl-btn-active' : ''}`}
-            onClick={() => {
-              const res = toggleWatchlistEtf(userId, rawEtfCode)
-              if (res.limitReached) {
-                onToast('市场观察自选 ETF 最多保存 15 只，请先移除部分旧标的')
-              } else {
-                onToast(
-                  res.added
-                    ? `已将 ${core.name || rawEtfCode} 加入「市场观察」自选看板`
-                    : `已从「市场观察」自选看板移除 ${core.name || rawEtfCode}`,
-                )
-              }
-            }}
+            className={`cl-btn ${inCloudWatchlist ? 'cl-btn-active' : ''}`}
+            disabled={watchPending}
+            onClick={onToggleCloudWatchlist}
+            title={isDemo ? '公开 Demo 仅只读体验' : '同步至云端自选（与我的持仓、市场行情重点关注一致）'}
           >
-            {inWatchlist ? '★ 已在市场观察自选' : '☆ 加入市场观察自选'}
+            {inCloudWatchlist ? '★ 已在云端自选' : '☆ 加入云端自选'}
           </button>
         )}
 
-        {isNormalAccount && rawEtfCode && inferredGroup && (
-          <button
-            type="button"
-            className="cl-btn"
-            onClick={() => {
-              const res = assignPortfolioBenchmark(userId, rawEtfCode, inferredGroup)
-              onToast(res.message)
-            }}
-          >
-            设为组合代表 ETF
-          </button>
-        )}
+        <Link to="/portfolio" className="cl-btn">
+          我的实盘持仓 →
+        </Link>
 
         <button
           type="button"

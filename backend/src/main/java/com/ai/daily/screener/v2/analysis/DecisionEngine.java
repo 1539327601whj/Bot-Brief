@@ -71,9 +71,9 @@ public final class DecisionEngine {
             "valuation", 25.0, "trend", 45.0, "liquidity", 15.0, "size", 15.0);
     private static final Map<String, Double> INDEX_LONG = Map.of(
             "valuation", 30.0, "trend", 20.0, "structure", 15.0,
-            "size", 15.0, "earnings", 10.0, "industry", 10.0);
+            "scale", 15.0, "earnings", 10.0, "industry", 10.0);
     private static final Map<String, Double> INDEX_SHORT = Map.of(
-            "valuation", 25.0, "trend", 45.0, "structure", 10.0, "size", 20.0);
+            "valuation", 25.0, "trend", 45.0, "structure", 10.0, "scale", 20.0);
 
     private DecisionEngine() {
     }
@@ -790,8 +790,15 @@ public final class DecisionEngine {
         BigDecimal ddPct = drawdown == null ? null : pct(drawdown.abs());
         Boolean recovered = drawdown == null ? null : recovered(input, 3);
 
-        if (c3 == null && c5 == null && ddPct == null) {
-            return Decision.LongTerm.insufficient("本地日线不足 3 年，长期趋势未确认");
+        if (c3 == null && c5 == null) {
+            if (ddPct == null) {
+                return Decision.LongTerm.insufficient("本地日线不足 3 年，长期趋势未确认");
+            }
+            String note = "本地日线满 2.4 年但未满 3 年，暂不判定长期方向（近 3 年最大回撤 "
+                    + fmt(ddPct, "%")
+                    + (Boolean.TRUE.equals(recovered) ? "，已回到回撤前高点）"
+                    : Boolean.FALSE.equals(recovered) ? "，尚未回到回撤前高点）" : "）");
+            return new Decision.LongTerm("INSUFFICIENT", "样本不足", null, null, ddPct, recovered, note);
         }
 
         String key;
@@ -802,9 +809,12 @@ public final class DecisionEngine {
         } else if (c3 != null && c3.signum() > 0 && c5 != null && c5.signum() < 0) {
             key = "MIXED";
             label = "近 3 年转正，5 年仍未向上";
-        } else {
+        } else if ((c3 != null && c3.signum() > 0) || (c5 != null && c5.signum() > 0)) {
             key = "UP";
             label = "长期向上";
+        } else {
+            key = "FLAT_OR_DOWN";
+            label = "长期走平或向下";
         }
 
         List<String> parts = new ArrayList<>();

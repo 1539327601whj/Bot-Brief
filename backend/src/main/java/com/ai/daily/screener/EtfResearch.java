@@ -421,6 +421,10 @@ public class EtfResearch {
             }
 
             if ((!needFin || finFailed) && (!needVal || valFailed)) {
+                if (backfillSkipUntil.size() >= 500) {
+                    backfillSkipUntil.entrySet().removeIf(e -> e.getValue() <= nowMs);
+                    if (backfillSkipUntil.size() >= 500) backfillSkipUntil.clear();
+                }
                 backfillSkipUntil.put(code, nowMs + BACKFILL_SKIP_TTL_MS);
             }
         }

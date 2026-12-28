@@ -95,7 +95,8 @@ function isIntradayNowBeijing(): boolean {
   const dow = bj.getDay()
   if (dow === 0 || dow === 6) return false
   const mins = bj.getHours() * 60 + bj.getMinutes()
-  return mins >= 9 * 60 && mins <= 15 * 60 + 10
+  // 剔除 11:35–12:55 午间休市，仅在早盘 09:00–11:35 与午盘 12:55–15:10 滚动刷新
+  return (mins >= 9 * 60 && mins <= 11 * 60 + 35) || (mins >= 12 * 60 + 55 && mins <= 15 * 60 + 10)
 }
 
 function todayBeijingDate(): string {
@@ -152,16 +153,18 @@ export default function IntradayBriefingPanel({
     void loadBriefing()
   }, [loadBriefing])
 
-  // 交易时段 09:00-15:10 每 5 分钟零费用静默滚动刷新今日盘中态势
+  // 交易时段每 5 分钟零费用静默滚动刷新今日盘中态势（正在回看历史日期或切后台时不打断用户）
   useEffect(() => {
     if (!autoRoll) return
     const timer = window.setInterval(() => {
-      if (isIntradayNowBeijing() && (!selectedDate || selectedDate === briefing?.tradeDate)) {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      const today = todayBeijingDate()
+      if (isIntradayNowBeijing() && (!selectedDate || selectedDate === today)) {
         void loadBriefing(undefined, true)
       }
     }, 5 * 60_000)
     return () => window.clearInterval(timer)
-  }, [autoRoll, selectedDate, briefing?.tradeDate, loadBriefing])
+  }, [autoRoll, selectedDate, loadBriefing])
 
   useEffect(() => {
     if (genTask?.status === 'success' && genTask.data && genTask.runId !== lastAppliedRunId.current) {

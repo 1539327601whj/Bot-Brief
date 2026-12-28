@@ -76,6 +76,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -255,10 +256,13 @@ public class PortfolioService {
         Map<String, PortfolioRules.HoldingLocalContext> contexts = buildLocalContexts(holdings, quotes, now.toLocalDate());
 
         String quoteSource = quotes.isEmpty() ? "本地参考" : "腾讯实时行情（含 ETF IOPV）";
-        // 最早一条行情的实际时点，不能将缓存命中时间写成收盘时间。
-        String quoteAsOf = quotes.values().stream().anyMatch(q -> q.quoteTime() == null) ? null
-                : quotes.values().stream().map(MarketDataClient.EtfQuote::quoteTime)
-                        .min(LocalDateTime::compareTo).map(TIME_FMT::format).orElse(null);
+        // 取所有有效行情中的最新时点（避免单只停牌股的历史时间戳拉低整个账户，仍保持真实行情时间而非缓存命中时间）。
+        String quoteAsOf = quotes.values().stream()
+                .map(MarketDataClient.EtfQuote::quoteTime)
+                .filter(Objects::nonNull)
+                .max(LocalDateTime::compareTo)
+                .map(TIME_FMT::format)
+                .orElse(null);
 
         return PortfolioRules.evaluate(
                 false,
@@ -344,7 +348,7 @@ public class PortfolioService {
             throw new IllegalArgumentException("请输入 6 位证券代码");
         }
         String rawCode = req.code().trim().replaceAll("(?i)^(SH|SZ|BJ)", "");
-        if (!rawCode.matches("^[0135689]\\d{5}$")) {
+        if (!rawCode.matches("^[01345689]\\d{5}$")) {
             throw new IllegalArgumentException("证券代码格式无效，请输入 6 位沪深/北交所股票或 ETF 代码");
         }
         if (req.shares() == null || req.shares() <= 0 || req.shares() > 1_000_000_000L) {
@@ -381,14 +385,17 @@ public class PortfolioService {
                 totalCost.setScale(2, RoundingMode.HALF_UP),
                 null, "MANUAL", trimNote(req.note()), now);
         portfolioRepository.upsertHolding(row);
-        recordAutoTradeDiffsQuietly(userId, now.toLocalDate(), beforeManual, portfolioRepository.listHoldings(userId), "MANUAL");
+        if (!Boolean.TRUE.equals(req.skipTradeLog())) {
+            recordAutoTradeDiffsQuietly(userId, now.toLocalDate(), beforeManual, portfolioRepository.listHoldings(userId), "MANUAL");
+        }
 
         PortfolioRepository.AccountRow acc = loadOrDefaultAccount(userId);
         portfolioRepository.upsertAccount(new PortfolioRepository.AccountRow(
                 acc.id(), userId, acc.brokerName(), acc.cashBalance(), acc.targetAllocationsJson(),
                 acc.maxSingleWeightPct(), acc.maxGroupWeightPct(), acc.premiumWarnPct(),
                 acc.stopLossWarnPct(), acc.takeProfitWarnPct(), acc.pushEnabled(), acc.pushChannelIdsJson(),
-                "MANUAL", now, acc.lastHealthPushDate()));
+                "MANUAL", now, acc.lastHealthPushDate(),
+                acc.quietHoursEnabled(), acc.quietStartHour(), acc.quietEndHour()));
     }
 
     @Transactional
@@ -549,13 +556,34 @@ public class PortfolioService {
             String source) {
         if (analyticsRepository == null) return;
         try {
+            Map<String, BigDecimal> refPrices = buildDiffReferencePrices(before, after);
             for (PortfolioAnalyticsRepository.TradeLogRow diff :
-                    PortfolioAnalyticsService.computeTradeDiffs(userId, tradeDate, before, after, source)) {
+                    PortfolioAnalyticsService.computeTradeDiffs(userId, tradeDate, before, after, source, refPrices)) {
                 analyticsRepository.insertTradeLog(diff);
             }
         } catch (Exception e) {
             log.debug("自动识别交易变动流水跳过 userId={}: {}", userId, e.getMessage());
         }
+    }
+
+    private Map<String, BigDecimal> buildDiffReferencePrices(
+            List<PortfolioRepository.HoldingRow> before,
+            List<PortfolioRepository.HoldingRow> after) {
+        Map<String, BigDecimal> out = new LinkedHashMap<>();
+        List<PortfolioRepository.HoldingRow> combined = new ArrayList<>();
+        if (before != null) combined.addAll(before);
+        if (after != null) combined.addAll(after);
+        if (combined.isEmpty()) return out;
+        try {
+            Map<String, MarketDataClient.EtfQuote> cached = fetchBatchQuotesCached(combined, LocalDateTime.now(clock));
+            for (Map.Entry<String, MarketDataClient.EtfQuote> e : cached.entrySet()) {
+                if (e.getValue() != null && e.getValue().price() != null && e.getValue().price().signum() > 0) {
+                    out.put(e.getKey(), e.getValue().price());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 
     public List<SyncLogView> listSyncLogs(Long userId, int limit) {
@@ -1605,12 +1633,17 @@ public class PortfolioService {
             }
             List<TonghuashunHoldingsParser.DictEntry> list = new ArrayList<>(cands.values());
             rowCandidates.add(list);
-            for (TonghuashunHoldingsParser.DictEntry e : list) {
-                if (codeToMarket.size() < MAX_CANDIDATE_QUOTES_TOTAL) {
-                    String m = (e.market() == null || e.market().isBlank())
-                            ? InstrumentCode.guessMarket(e.rawCode()) : e.market();
-                    codeToMarket.putIfAbsent(e.rawCode(), m);
-                }
+        }
+        // 两轮公平配额：第一轮先为每行保留主候选，第二轮再轮询每行前 6 个候选直至达到全局上限，避免前几行热门简称吃光配额
+        int maxPerRow = 6;
+        for (int rank = 0; rank < maxPerRow && codeToMarket.size() < MAX_CANDIDATE_QUOTES_TOTAL; rank++) {
+            for (List<TonghuashunHoldingsParser.DictEntry> list : rowCandidates) {
+                if (rank >= list.size()) continue;
+                TonghuashunHoldingsParser.DictEntry e = list.get(rank);
+                if (codeToMarket.size() >= MAX_CANDIDATE_QUOTES_TOTAL) break;
+                String m = (e.market() == null || e.market().isBlank())
+                        ? InstrumentCode.guessMarket(e.rawCode()) : e.market();
+                codeToMarket.putIfAbsent(e.rawCode(), m);
             }
         }
 

@@ -59,9 +59,28 @@ def load_market_pulse_sync():
     return market_pulse_sync
 
 
+def _is_china_non_trading_day(day) -> bool:
+    if day.weekday() >= 5:
+        return True
+    iso = day.isoformat()
+    ranges = (
+        ("2025-01-01", "2025-01-01"), ("2025-01-28", "2025-02-04"),
+        ("2025-04-04", "2025-04-04"), ("2025-05-01", "2025-05-05"),
+        ("2025-06-02", "2025-06-02"), ("2025-10-01", "2025-10-08"),
+        ("2026-01-01", "2026-01-02"), ("2026-02-16", "2026-02-23"),
+        ("2026-04-06", "2026-04-06"), ("2026-05-01", "2026-05-05"),
+        ("2026-06-19", "2026-06-19"), ("2026-09-25", "2026-09-25"),
+        ("2026-10-01", "2026-10-07"), ("2027-01-01", "2027-01-01"),
+        ("2027-02-05", "2027-02-12"), ("2027-04-05", "2027-04-05"),
+        ("2027-05-03", "2027-05-05"), ("2027-06-09", "2027-06-09"),
+        ("2027-09-15", "2027-09-15"), ("2027-10-01", "2027-10-07"),
+    )
+    return any(s <= iso <= e for s, e in ranges)
+
+
 def should_sync_market_pulse(now, last_settled_date):
-    """今天该不该触发每日大盘与 ETF 消息面归档。纯函数，工作日 15:35 后每日一次。"""
-    if now.weekday() >= 5:
+    """今天该不该触发每日大盘与 ETF 消息面归档。纯函数，交易日 15:35 后每日一次（跳过周末与法定节假日）。"""
+    if _is_china_non_trading_day(now.date()):
         return False
     if (now.hour, now.minute) < (MARKET_PULSE_SYNC_HOUR, MARKET_PULSE_SYNC_MINUTE):
         return False
@@ -92,7 +111,7 @@ def should_sync_index_pool(now, latest_trade_date, prices_settled=True):
     周末直接跳过（休市，重跑只会拿到同一批数据，还白打几十次中证官网）；
     节假日识别不了，会白跑一轮并原地覆写同一行——代价是流量，不是数据正确性。
     """
-    if now.weekday() >= 5:
+    if _is_china_non_trading_day(now.date()):
         return False
     if (now.hour, now.minute) < (INDEX_POOL_SYNC_HOUR, INDEX_POOL_SYNC_MINUTE):
         return False

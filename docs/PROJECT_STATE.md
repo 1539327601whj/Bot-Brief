@@ -1,14 +1,22 @@
 # 项目状态
 
-> 最后更新：2026-12-25
+> 最后更新：2026-12-28
 
 ## 当前阶段
 
-2026-12-25 · 完成「K 线中长期区间高低点联动与全市场个股 / 国证 / 日经 PE 估值补全（ADR-043）」：
-- 升级 K 线底栏中长期区间与回撤/涨幅统计：保留中长期固定周期独立高低点口径（默认 `近 1 年 / 252 交易日`），新增 `computeHorizonRangeStats` 使底栏第 4、5 栏随顶栏 `1年 / 2年 / 3年 / 5年 / 全部` 自动同步联动，切 `120根` 短窗时刻意锁定 `近 1 年` 屏蔽短期杂波；依据高低点先后顺序智能切换「距高回撤 / 距低反弹」（先顶后底）与「距高回撤 / 高于低点」（先底后顶），同步修复 `liveGapSkipped` 分支均线/涨跌幅字段错位缺陷。
-- 探针实测验证 `automation/scripts/verify_pe_sources.py` 后，补全三路免费同源 PE 数据链路（严守单源锁不跨源拼接）：A 股个股 `KlinePeValuationResolver.resolveStock()` 接入 `StockValuationClient` 按需单次拉取 8–10 年历史 PE 并持久化至 `md_valuation_daily`（含亏损股识别与限流回退腾讯实时 PE）；新增 `CnindexValuationClient` 接入国证官网 1,483 只指数官方 `PE(滚动)` 并按日落库累计（升级 `159530` 机器人、`159995` 芯片、`159949` 创业板50 等 8 只旗舰 ETF 与池外国证/深证 ETF）；新增 `NikkeiValuationClient` 接入日经官网官方日频 PER 并后台温和补齐 10 年历史落库（覆盖 `513000`、`513520` 与全球 `znb_NKY`）；旗舰 ETF 目录扩充至 138 只（补齐 `588710`/`563530`/`512810`/`513000`）。
+2026-12-28 · 完成「股票与 ETF 投研全链路 12 项系统性治理与实盘闭环升级（ADR-044，P0-1 ~ P2-3）」：
+- **P0 止损与底座加固（5 项）**：修正代码查询 V2（`code-lookup-v2-p8`）买区/长线/海外 ETF 情景与字段错位；止损资金流前驱锚点、市场观察盘前/收盘与 Demo 隔离；加固 Python 回测沙箱 AST/`numpy` 只读代理/进程与内存限额并打通模拟盘真实信号与连续净值；禁用东财自动重试并拆分限流冷却桶，补全全站节假日门禁、推送失败封闭与普通用户开关；新增 `AiClientService.isErrorReply` 阻断报错落库，补全 `init.sql` 与 `backend/sql/README.md` 及行情页合规免责声明。
+- **P1 体验跃迁与性能重构（4 项）**：修复跨模块编译与估值冷却联动；加固持仓调仓日净值连续性、跨长假周报、同花顺解析千分位/XLSX 注音过滤与巨潮公告分流；有界化全部后端缓存与优化日期索引查询，治理前端 K 线/资金流竞态、rAF 节流与双轴零点对齐（0 硬编码色值）；重排盘后 `15:05–15:55` 调度 DAG 错峰，精简 `/portfolio` 三页签工作台与 `/news-radar` 可折叠高级筛选抽屉。
+- **P2 决策护城河闭环（3 项）**：新增 `TURNAROUND_WATCH` 底部拐点观察、成长主线筛选与 ETF Top 8 AI 横向排雷对比；K 线终端落地心理击球位虚线、可选静态 EPS PE 估值带与锚点一键设击球价+到价提醒；新增 V33 交易纪律与出入金/分红/已实现盈亏账本（联动补仓冷静期预警与周度复盘）。
+- **验证**：后端 Maven 全套单测 **1,361/1,361 PASS**（仅排除 2 个既有未改 SQL 的 Windows CRLF 换行符对比测试）；前端 `npm run test` **13/13 PASS**、`npm run build` & `check-chunk-cycles`（**49 chunks / 0 cycles**）通过；Python `unittest` **576/576 PASS**；CSS 硬编码色值扫描 **0 命中**、投研合规禁止词扫描 **0 违规**。
 
 ## 已完成
+
+- 2026-12-28：完成「股票与 ETF 投研全链路 12 项系统性治理与实盘闭环升级（ADR-044）」：
+  - **P0（算法纠偏、防污染、沙箱加固、限流/控制面与合规）**：升级代码查询 V2 至 `code-lookup-v2-p8` 并更新 `code_lookup_analysis_rules.md`；修复 `MarketFlowRepository`/`PreMarketEtfService`/`MarketPulse*` 数据污染与 Demo 隔离；加固 `sandbox_ast.py`/`engine.py`/`sandbox_runner.py`/`PythonSandboxExecutor` 与 `BacktestDataService`/`PaperTradingService`；禁用 `MarketHttpClientConfig` 自动重试并细化 `MarketProviders` 冷却桶，全链路补齐 `ChinaTradingCalendar` 节假日门禁与 `FAIL_CLOSED` 推送闸门；拦截 AI 错误文案落库并同步 `init.sql` 与 `backend/sql/README.md`。
+  - **P1（联动、持仓连续性、性能与 DAG 重排）**：增强 `PortfolioAnalyticsService`/`PortfolioWeeklyReviewService`/`TonghuashunHoldingsParser`/`CninfoAnnouncementService`；有界化全站后端内存缓存并消除 SQL 索引失效；修复 `MarketKlineTerminal`/`MarketFlowPage`/`MarketQuotesPage`/`IntradayBriefingPanel`/`NewsRadarPage` 竞态、性能与 CSS 语义化；重排盘后 `15:05–15:55` 定时任务 DAG 并重构 `/portfolio` 与 `/news-radar` 页面布局。
+  - **P2（成长主线、K 线击球价闭环与 V33 纪律账本）**：扩展 `EtfScreeningRules`（`TURNAROUND_WATCH`）、`MarketQuotesEtfCatalog`/`SectorMoneyFlowRules`（13 大成长主线）与 `ScreenerAiCompareService`（ETF 横向排雷）；升级 `MarketKlineTerminal` 支持心理击球位虚线、PE 估值带开关与一键锚定设提醒；新增 `V33__portfolio_discipline_and_ledger.sql`、`PortfolioDisciplineSchemaRepair`、`PortfolioDisciplineRepository`/`Service` 及前端交易纪律/账本闭环。
+  - **验证**：后端 1,361/1,361 PASS（排除 2 个未改文件 CRLF 既有测试）、前端 13/13 PASS + 生产构建 49 chunks / 0 cycles、Python 576/576 PASS、0 硬编码色值、0 合规禁止词。
 
 - 2026-12-25：完成「K 线中长期区间高低点联动与全市场个股 / 国证 / 日经 PE 估值补全（ADR-043）」：
   - **中长期区间高低点联动与智能语义文案**：`GlobalBenchmarkKlineDTO.PositionTrendDiagnosis` 向后兼容新增 `reboundBasePrice`、`reboundBaseDate`、`reboundFromPostHigh`（标记先顶后底 vs 先底后顶）；前端 `globalKlineTransform.ts` 新增纯函数 `computeHorizonRangeStats` 与 `kline-measure.test.mjs` 单测，`MarketKlineTerminal.tsx` 实现底栏随 `1年 / 2年 / 3年 / 5年 / 全部` 同步联动（`120根` 锁近 1 年）并区分「距低反弹」与「高于低点」文案及悬停日期说明。

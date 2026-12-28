@@ -119,11 +119,15 @@ public class ChatServiceImpl implements ChatService {
         List<Passage> passages = new ArrayList<>();
 
         boolean portfolioAsked = ChatMarketFactsRetriever.isPortfolioRelatedQuery(question);
+        boolean canReadPublic = SecurityUtils.canReadPublicDigest();
         if (marketFactsRetriever != null
-                && (intent != ChatReportRanker.Intent.TECH || portfolioAsked)
-                && SecurityUtils.canReadPublicDigest()) {
+                && ((canReadPublic && intent != ChatReportRanker.Intent.TECH) || portfolioAsked)) {
             Long privateUserId = (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) ? null : userId;
             for (ChatMarketFactsRetriever.FactPassage fact : marketFactsRetriever.retrieve(question, privateUserId)) {
+                // 普通正式用户仅注入本人私有持仓上下文，不越权泄露公共数仓深度诊断
+                if (!canReadPublic && !"PORTFOLIO".equals(fact.lookupCode())) {
+                    continue;
+                }
                 passages.add(new Passage(
                         null,
                         fact.title(),

@@ -147,19 +147,21 @@ public class MarketPulseAlertSentinel {
         List<AlertCandidate> candidates = detectCandidates(snapshot, now, etfMoveThresholdPct);
         for (AlertCandidate candidate : candidates) {
             if (triggeredKeysToday.size() >= dailyLimit) break;
-            if (!triggeredKeysToday.add(candidate.alertKey())) {
+            if (triggeredKeysToday.contains(candidate.alertKey())) {
                 continue;
             }
-            lastAlertTime = now.format(CLOCK_FMT);
-            lastAlertTitle = candidate.title();
-            dispatchToSubscribers(today, now, candidate);
+            int sent = dispatchToSubscribers(today, now, candidate);
+            if (sent > 0) {
+                triggeredKeysToday.add(candidate.alertKey());
+                lastAlertTime = now.format(CLOCK_FMT);
+                lastAlertTitle = candidate.title();
+            }
         }
         return currentStatus(today);
     }
 
     static boolean isIntradayWatchWindow(LocalDateTime now) {
-        DayOfWeek dow = now.getDayOfWeek();
-        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) return false;
+        if (!ChinaTradingCalendar.isTradingDay(now.toLocalDate())) return false;
         LocalTime t = now.toLocalTime();
         return !t.isBefore(LocalTime.of(9, 25)) && !t.isAfter(LocalTime.of(15, 5));
     }
@@ -246,14 +248,15 @@ public class MarketPulseAlertSentinel {
         return out;
     }
 
-    private void dispatchToSubscribers(LocalDate today, LocalDateTime now, AlertCandidate candidate) {
+    private int dispatchToSubscribers(LocalDate today, LocalDateTime now, AlertCandidate candidate) {
         if (subscriptionService == null || subscriptionPreferences == null
                 || pushChannelService == null || pushLogService == null || pushDispatcher == null) {
-            return;
+            return 0;
         }
+        int sentCount = 0;
         try {
             List<Subscription> enabledSubs = subscriptionService.listEnabled();
-            if (enabledSubs == null || enabledSubs.isEmpty()) return;
+            if (enabledSubs == null || enabledSubs.isEmpty()) return 0;
 
             Report virtualReport = new Report();
             virtualReport.setId(0L);
@@ -297,6 +300,7 @@ public class MarketPulseAlertSentinel {
                     try {
                         pushDispatcher.sendOne(ch, virtualReport);
                         pushLogService.markSuccess(logId);
+                        sentCount++;
                         log.info("盘中哨兵突发推送成功 user={} channel={} key={}",
                                 sub.getUserId(), ch.getId(), candidate.alertKey());
                     } catch (Exception ex) {
@@ -309,6 +313,7 @@ public class MarketPulseAlertSentinel {
         } catch (Exception e) {
             log.warn("盘中突发哨兵分发异常：{}", e.getMessage());
         }
+        return sentCount;
     }
 
     private void resetDayIfNeeded(LocalDate today) {

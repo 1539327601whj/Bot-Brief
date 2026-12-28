@@ -82,13 +82,13 @@ public class CninfoAnnouncementService {
             Set<String> stockCodes = new LinkedHashSet<>();
             for (Long uid : portfolioRepository.findUserIdsWithHoldings()) {
                 stockCodes.addAll(resolveTrackedStockRelations(uid, false).keySet());
-                if (stockCodes.size() >= 30) break;
+                if (stockCodes.size() >= 45) break;
             }
-            for (String code : watchlistRepository.listAllDistinctCodes(30)) {
+            for (String code : watchlistRepository.listAllDistinctCodes(45)) {
                 if (isAStockCode(code)) stockCodes.add(code);
-                if (stockCodes.size() >= 30) break;
+                if (stockCodes.size() >= 45) break;
             }
-            int synced = syncStockList(List.copyOf(stockCodes), 30);
+            int synced = syncStockList(List.copyOf(stockCodes), 30, 45);
             repository.deleteOlderThan(today.minusDays(90));
             if (synced > 0) {
                 log.info("巨潮官方公告晚间防雷同步完成：覆盖 {} 只关注个股，新增重要公告 {} 条", stockCodes.size(), synced);
@@ -127,7 +127,18 @@ public class CninfoAnnouncementService {
         List<AnnouncementRow> stored = repository.queryByCodes(codes, fromDate, 80);
 
         if (forceSync || stored.isEmpty()) {
-            syncStockList(codes, safeDays);
+            // 手动/冷启动仅同步前 8 只避免 HTTP 长阻塞，其余标的异步温和补齐
+            int inlineCap = 8;
+            syncStockList(codes, safeDays, inlineCap);
+            if (codes.size() > inlineCap) {
+                List<String> tail = List.copyOf(codes.subList(inlineCap, Math.min(codes.size(), MAX_TRACKED_STOCKS_PER_USER)));
+                java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    try {
+                        syncStockList(tail, safeDays, tail.size());
+                    } catch (Exception ignored) {
+                    }
+                });
+            }
             stored = repository.queryByCodes(codes, fromDate, 80);
         }
 
@@ -195,9 +206,9 @@ public class CninfoAnnouncementService {
         return map;
     }
 
-    private int syncStockList(List<String> stockCodes, int days) {
+    private int syncStockList(List<String> stockCodes, int days, int maxCount) {
         int insertedTotal = 0;
-        int lim = Math.min(stockCodes.size(), 15);
+        int lim = Math.min(stockCodes.size(), Math.max(1, maxCount));
         for (int i = 0; i < lim; i++) {
             String code = stockCodes.get(i);
             List<RawAnnouncement> rawList = client.fetchStockAnnouncements(code, days, 15);
@@ -240,22 +251,30 @@ public class CninfoAnnouncementService {
         if (title == null || title.isBlank()) return null;
         String t = title.trim();
 
-        // 过滤程序性、辅助性水公告（法律意见书、独立董事意见、会议通知、日常理财、章程修正等）
+        // 过滤程序性、辅助性水公告（保留含核心风险/利好事项的决议公告；不再一刀切误杀提供担保与交易异动）
         for (String noise : List.of(
                 "法律意见书", "独立董事", "核查意见", "鉴证报告", "审计报告", "会议通知", "召开股东大会",
-                "决议公告", "募集资金", "闲置自有资金", "现金管理", "提供担保", "关联交易", "换届",
-                "续聘会计师", "证券事务代表", "投资者关系活动", "可转债转股结果", "股票交易异常波动")) {
-            if (t.contains(noise) && !t.contains("立案") && !t.contains("处罚") && !t.contains("减持") && !t.contains("分红")) {
+                "决议公告", "募集资金", "闲置自有资金", "现金管理", "关联交易", "换届",
+                "续聘会计师", "证券事务代表", "投资者关系活动", "可转债转股结果")) {
+            if (t.contains(noise)
+                    && !containsAny(t, "立案", "处罚", "减持", "分红", "权益分派", "利润分配",
+                    "重组", "收购", "业绩", "回购", "增持", "违约", "退市", "违规担保", "逾期担保", "中标", "重大合同")) {
                 return null;
             }
         }
 
         // 1. 强防雷警示（L1 / BEARISH）
-        if (containsAny(t, "立案调查", "立案告知", "行政处罚", "风险警示", "退市风险", "问询函", "警示函", "监管函", "债务违约", "冻结", "被查")) {
+        if (containsAny(t, "立案调查", "立案告知", "行政处罚", "风险警示", "退市风险", "问询函", "警示函", "监管函", "债务违约", "冻结", "被查", "违规担保", "逾期担保")) {
             return new ClassifiedAnnouncement("监管风险", "L1", "BEARISH");
         }
         if (containsAny(t, "减持计划", "拟减持", "大宗交易减持", "减持股份", "减持超过", "权益变动") && t.contains("减持")) {
             return new ClassifiedAnnouncement("减持提示", "L1", "BEARISH");
+        }
+        if (containsAny(t, "股票交易异常波动", "严重异常波动", "交易风险提示")) {
+            return new ClassifiedAnnouncement("异动风险", "L2", "BEARISH");
+        }
+        if (containsAny(t, "提供担保", "对外担保") && containsAny(t, "超额", "超过", "逾期", "诉讼", "代偿", "反担保")) {
+            return new ClassifiedAnnouncement("担保风险", "L2", "BEARISH");
         }
 
         // 2. 业绩预告/快报（L1）

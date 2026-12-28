@@ -92,13 +92,13 @@ public class NewsRadarAiRefiner {
         if (aiClientService == null) {
             return new AiRefineResponse(0, 0, remainingQuota(), "未配置 DeepSeek AI 客户端，继续使用规则引擎");
         }
-        int avail = remainingQuota();
-        if (avail <= 0) {
-            return new AiRefineResponse(0, 0, 0, "今日 AI 精标配额已用完（明日自动重置）");
-        }
-        int batchSize = Math.min(Math.max(1, Math.min(6, maxBatch)), avail);
-
         synchronized (refineLock) {
+            resetQuotaIfNewDay();
+            int avail = remainingQuota();
+            if (avail <= 0) {
+                return new AiRefineResponse(0, 0, 0, "今日 AI 精标配额已用完（明日自动重置）");
+            }
+            int batchSize = Math.min(Math.max(1, Math.min(6, maxBatch)), avail);
             LocalDateTime now = LocalDateTime.now(clock);
             List<StoredNewsRow> candidates = repository.findUnrefinedHighPriority(now.minusHours(36), batchSize);
             if (candidates.isEmpty()) {
@@ -112,9 +112,7 @@ public class NewsRadarAiRefiner {
                                 new AiMessage("user", buildUserPayload(candidates))),
                         0.15, 1800, timeoutMs);
 
-                if (reply == null || reply.isBlank()
-                        || reply.startsWith("AI 服务暂未配置")
-                        || reply.startsWith("AI 调用失败")) {
+                if (AiClientService.isErrorReply(reply)) {
                     return new AiRefineResponse(candidates.size(), 0, remainingQuota(),
                             "DeepSeek 暂不可用，保持规则引擎结论（未消耗精标配额）");
                 }
@@ -131,13 +129,16 @@ public class NewsRadarAiRefiner {
                     }
                     AnalyzedNews orig = row.news();
 
-                    List<ImpactTarget> finalImpacts = ref.impacts().isEmpty() ? orig.impacts() : ref.impacts();
+                    // 当 DeepSeek 显式给出 impacts 数组（含空数组 [] 纠偏规则误贴）时尊重 AI 判定，仅缺字段时回退原规则
+                    List<ImpactTarget> finalImpacts = ref.impactsExplicit() ? ref.impacts() : orig.impacts();
                     String pol = normalizePolarity(ref.polarity(), finalImpacts, orig.polarity());
                     String polLabel = polarityLabel(pol);
                     int validHours = normalizeValidityHours(ref.validityHours(), orig.validityHours());
                     LocalDateTime validUntil = orig.publishedAt().plusHours(validHours);
                     String validLabel = validityLabel(validHours);
-                    int boostedScore = Math.min(100, Math.max(orig.importanceScore(), 68) + (ref.impacts().isEmpty() ? 0 : 6));
+                    int boostedScore = finalImpacts.isEmpty()
+                            ? Math.min(orig.importanceScore(), 62)
+                            : Math.min(100, Math.max(orig.importanceScore(), 68) + 6);
 
                     repository.applyAiRefinement(
                             row.id(), pol, polLabel, ref.note(),
@@ -167,7 +168,8 @@ public class NewsRadarAiRefiner {
             String polarity,
             int validityHours,
             String note,
-            List<ImpactTarget> impacts
+            List<ImpactTarget> impacts,
+            boolean impactsExplicit
     ) {}
 
     static Map<Long, RefinedItem> parseAiJson(String rawReply) {
@@ -190,7 +192,8 @@ public class NewsRadarAiRefiner {
 
                 List<ImpactTarget> impacts = new ArrayList<>();
                 JsonNode impArr = n.path("impacts");
-                if (impArr.isArray()) {
+                boolean impactsExplicit = impArr.isArray();
+                if (impactsExplicit) {
                     for (JsonNode imp : impArr) {
                         String code = imp.path("code").asText("").trim();
                         TargetSpec spec = NewsRadarRuleEngine.findTarget(code);
@@ -206,7 +209,7 @@ public class NewsRadarAiRefiner {
                         if (impacts.size() >= 5) break;
                     }
                 }
-                out.put(id, new RefinedItem(id, polarity, validHours, note, impacts));
+                out.put(id, new RefinedItem(id, polarity, validHours, note, impacts, impactsExplicit));
             }
             return out;
         } catch (Exception e) {

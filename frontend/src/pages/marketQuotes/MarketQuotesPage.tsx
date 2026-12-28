@@ -147,6 +147,7 @@ export default function MarketQuotesPage() {
 
   const [activeTab, setActiveTab] = useState<QuoteTabKey>('etfs')
   const [etfSector, setEtfSector] = useState<string>('全部')
+  const [growthMainlineOnly, setGrowthMainlineOnly] = useState<boolean>(false)
   const [etfSort, setEtfSort] = useState<EtfSortKey>('mcap')
   const [viewMode, setViewMode] = useState<ViewMode>('kline')
   const [activeCode, setActiveCode] = useState<string | null>(initialCodeParam || null)
@@ -166,6 +167,15 @@ export default function MarketQuotesPage() {
   const [showQuickPicker, setShowQuickPicker] = useState(false)
 
   const initializedRef = useRef(false)
+  const initialCodeParamRef = useRef(initialCodeParam)
+  const watchlistMutationSeqRef = useRef(0)
+
+  // 当 URL ?code= 变化（如从其他页跳转看某只标的）时直接切到该标的，无需重拉全市场板
+  useEffect(() => {
+    if (initialCodeParam) {
+      setActiveCode(initialCodeParam)
+    }
+  }, [initialCodeParam])
 
   const notifyFocus = useCallback((tone: 'ok' | 'err', text: string) => {
     setFocusToast({ tone, text })
@@ -178,6 +188,7 @@ export default function MarketQuotesPage() {
   }, [focusToast])
 
   const loadAll = useCallback(async (isRefresh = false) => {
+    const wlSeqAtStart = watchlistMutationSeqRef.current
     if (isRefresh) setRefreshing(true)
     else setLoading(true)
     setError('')
@@ -200,13 +211,16 @@ export default function MarketQuotesPage() {
         setHoldings(loadedHoldings)
       }
       if (wlRes.status === 'fulfilled' && Array.isArray(wlRes.value)) {
-        setWatchlist(wlRes.value)
+        if (wlSeqAtStart === watchlistMutationSeqRef.current) {
+          setWatchlist(wlRes.value)
+        }
       }
 
       if (!initializedRef.current) {
         initializedRef.current = true
-        if (initialCodeParam) {
-          setActiveCode(initialCodeParam)
+        const initCode = initialCodeParamRef.current
+        if (initCode) {
+          setActiveCode(initCode)
         } else if (loadedBoard && loadedBoard.etfs.length > 0) {
           setActiveTab('etfs')
           setActiveCode(loadedBoard.etfs[0].code)
@@ -219,7 +233,7 @@ export default function MarketQuotesPage() {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [initialCodeParam])
+  }, [])
 
   useEffect(() => {
     void loadAll(false)
@@ -240,8 +254,13 @@ export default function MarketQuotesPage() {
       void fetchMarketQuotesBoard()
         .then(fresh => setBoard(fresh))
         .catch(() => {})
+      const wlSeqAtPoll = watchlistMutationSeqRef.current
       void fetchPortfolioWatchlist()
-        .then(list => setWatchlist(list))
+        .then(list => {
+          if (wlSeqAtPoll === watchlistMutationSeqRef.current) {
+            setWatchlist(list)
+          }
+        })
         .catch(() => {})
     }, 45_000)
     return () => window.clearInterval(timer)
@@ -341,7 +360,7 @@ export default function MarketQuotesPage() {
       const pctChange = w.pctChange ?? holding?.pctChange ?? boardRef?.pctChange ?? null
       let subDetail = w.assetType === 'ETF' ? '场内ETF' : 'A股个股'
       if (w.targetBuyPrice != null && w.targetBuyPrice > 0) {
-        subDetail = `目标 ${formatPrice(w.targetBuyPrice, scale)}`
+        subDetail = `击球位 ${formatPrice(w.targetBuyPrice, scale)}`
       } else if (w.note) {
         subDetail = w.note
       } else if (holding && holding.pnlPct != null) {
@@ -350,7 +369,7 @@ export default function MarketQuotesPage() {
         subDetail = `溢价 ${formatSignedPct(w.premiumRatePct)}`
       }
       const tooltipParts = [`${w.name}（${w.rawCode}）`, w.assetType === 'ETF' ? 'ETF' : '个股']
-      if (w.targetBuyPrice != null) tooltipParts.push(`目标价 ${formatPrice(w.targetBuyPrice, scale)}`)
+      if (w.targetBuyPrice != null) tooltipParts.push(`心理击球位 ${formatPrice(w.targetBuyPrice, scale)}`)
       if (w.note) tooltipParts.push(`备注：${w.note}`)
       return {
         code: w.rawCode,
@@ -362,6 +381,7 @@ export default function MarketQuotesPage() {
         pctChange,
         priceScale: scale,
         costPrice: holding?.avgCost ?? null,
+        targetBuyPrice: w.targetBuyPrice ?? null,
         badge: holding ? '持' : w.assetType === 'ETF' ? 'ETF' : '股',
       }
     })
@@ -386,9 +406,31 @@ export default function MarketQuotesPage() {
     return ordered
   }, [board?.etfs])
 
+  const isGrowthMainlineEtf = useCallback((q: QuoteListItem): boolean => {
+    if (q.groupTag === '科技与AI' || q.groupTag === '新能源与制造' || q.groupTag === '医药医疗') {
+      return true
+    }
+    const n = q.name || ''
+    return (
+      n.includes('创业板') ||
+      n.includes('科创') ||
+      n.includes('双创') ||
+      n.includes('纳指') ||
+      n.includes('恒生科技') ||
+      n.includes('中概') ||
+      n.includes('标普500')
+    )
+  }, [])
+
+  const growthMainlineCount = useMemo(
+    () => (board?.etfs ?? []).filter(isGrowthMainlineEtf).length,
+    [board?.etfs, isGrowthMainlineEtf],
+  )
+
   const filteredSortedEtfs = useMemo<QuoteListItem[]>(() => {
     const raw = board?.etfs ?? []
-    const scoped = etfSector === '全部' ? raw : raw.filter(q => q.groupTag === etfSector)
+    const byMainline = growthMainlineOnly ? raw.filter(isGrowthMainlineEtf) : raw
+    const scoped = etfSector === '全部' ? byMainline : byMainline.filter(q => q.groupTag === etfSector)
     const copy = [...scoped]
     copy.sort((a, b) => {
       if (etfSort === 'amount') {
@@ -406,7 +448,7 @@ export default function MarketQuotesPage() {
       return (b.amountYi ?? -1) - (a.amountYi ?? -1)
     })
     return copy
-  }, [board?.etfs, etfSector, etfSort])
+  }, [board?.etfs, growthMainlineOnly, isGrowthMainlineEtf, etfSector, etfSort])
 
   const etfSidebarItems = useMemo<KlineSidebarItem[]>(
     () => filteredSortedEtfs.map(q => toSidebarItem(q, etfSort)),
@@ -529,11 +571,14 @@ export default function MarketQuotesPage() {
         return
       }
 
+      const mutationSeq = ++watchlistMutationSeqRef.current
       setFocusPendingCode(upper)
       try {
         if (alreadyFocused) {
           const updated = await deletePortfolioWatchlist(cleanCode)
-          setWatchlist(updated)
+          if (mutationSeq === watchlistMutationSeqRef.current) {
+            setWatchlist(updated)
+          }
           const label = payload.name && payload.name !== cleanCode ? `${payload.name}（${cleanCode}）` : cleanCode
           notifyFocus('ok', `已从重点关注移出 ${label}`)
           if (activeTab === 'focus' && activeCode?.toUpperCase() === upper) {
@@ -546,7 +591,9 @@ export default function MarketQuotesPage() {
             assetType,
             name: payload.name && payload.name !== cleanCode ? payload.name : undefined,
           })
-          setWatchlist(updated)
+          if (mutationSeq === watchlistMutationSeqRef.current) {
+            setWatchlist(updated)
+          }
           const saved = updated.find(w => w.rawCode.toUpperCase() === upper)
           const displayName = saved?.name || payload.name || cleanCode
           notifyFocus(
@@ -694,7 +741,7 @@ export default function MarketQuotesPage() {
         const scale = w.assetType === 'ETF' ? 3 : 2
         const targetLabel =
           w.targetBuyPrice != null && w.targetBuyPrice > 0
-            ? `目标 ${formatPrice(w.targetBuyPrice, scale)}`
+            ? `击球位 ${formatPrice(w.targetBuyPrice, scale)}`
             : w.note || (holding ? '已持仓' : '--')
         const subLabel =
           w.premiumRatePct != null
@@ -863,12 +910,30 @@ export default function MarketQuotesPage() {
       {activeTab === 'etfs' && board && board.etfs.length > 0 && (
         <div className="mq-etf-filterbar" aria-label="ETF 行业板块筛选与排序">
           <div className="mq-sector-pills" role="group" aria-label="ETF 行业板块">
+            <button
+              type="button"
+              className={`mq-sector-btn ${growthMainlineOnly ? 'is-active' : ''}`}
+              onClick={() => {
+                setGrowthMainlineOnly(v => {
+                  const next = !v
+                  if (next) setEtfSector('全部')
+                  return next
+                })
+              }}
+              title="一键屏蔽地产/煤炭/传统周期，仅聚焦科技与AI、新能源与高端制造、医药创新及双创/纳指/恒科等结构性成长主线"
+            >
+              <span>聚焦成长主线</span>
+              <span className="mq-sector-count">{growthMainlineCount}</span>
+            </button>
             {etfSectorCounts.map(sec => (
               <button
                 key={sec.key}
                 type="button"
-                className={`mq-sector-btn ${etfSector === sec.key ? 'is-active' : ''}`}
-                onClick={() => handleSelectEtfSector(sec.key)}
+                className={`mq-sector-btn ${!growthMainlineOnly && etfSector === sec.key ? 'is-active' : ''}`}
+                onClick={() => {
+                  setGrowthMainlineOnly(false)
+                  handleSelectEtfSector(sec.key)
+                }}
               >
                 <span>{sec.label}</span>
                 <span className="mq-sector-count">{sec.count}</span>
@@ -1130,6 +1195,14 @@ export default function MarketQuotesPage() {
             focusedCodes={focusedCodeSet}
             focusPendingCode={focusPendingCode}
             onToggleFocus={item => void handleToggleFocus(item)}
+            onStrikeSaved={
+              isDemoReadOnly
+                ? undefined
+                : updated => {
+                    watchlistMutationSeqRef.current += 1
+                    setWatchlist(updated)
+                  }
+            }
             onSelectCode={handleSelectCode}
           />
         </div>
@@ -1153,7 +1226,7 @@ export default function MarketQuotesPage() {
                     {activeTab === 'holdings'
                       ? '累计浮盈'
                       : activeTab === 'focus'
-                        ? '目标价 / 备注'
+                        ? '心理击球位 / 备注'
                         : '成交额'}
                   </th>
                   <th className="mq-num">{activeTab === 'holdings' ? '成本价' : '溢价 / 时间'}</th>
@@ -1234,6 +1307,10 @@ export default function MarketQuotesPage() {
           </div>
         </section>
       )}
+
+      <footer className="mq-disclaimer" role="note">
+        数据与口径声明：本页行情、历史前复权 K 线、官方 PE 估值分位与资金流均汇总自免费公开数据源，仅用于客观行情观察与历史统计复核，不预测涨跌、不承诺收益、不设目标价，不构成任何投资建议或买卖依据。
+      </footer>
     </div>
   )
 }

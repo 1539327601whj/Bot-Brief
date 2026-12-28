@@ -4,22 +4,27 @@ import ReactMarkdown from 'react-markdown'
 import EChart, { type ChartColors } from '../../components/EChart'
 import { useTheme } from '../../context/ThemeContext'
 import {
+  addPortfolioCashflow,
   batchSyncPortfolioWatchlist,
   createPortfolioAlert,
   deletePortfolioAlert,
+  deletePortfolioCashflow,
   deletePortfolioTradeLog,
   deletePortfolioTradeLogs,
   deletePortfolioWatchlist,
   fetchPortfolioAnalytics,
   fetchPortfolioAnnouncements,
+  fetchPortfolioDiscipline,
   fetchPortfolioLookthrough,
   fetchPortfolioWatchlist,
   fetchPortfolioWeeklyReview,
   pushPortfolioWeeklyReview,
   simulatePortfolioWhatIf,
   togglePortfolioAlert,
+  upsertPortfolioHoldingPlan,
   upsertPortfolioWatchlist,
   type AnnouncementRadarResponse,
+  type DisciplineDashboardView,
   type HoldingView,
   type LookthroughResponse,
   type PortfolioAnalyticsView,
@@ -30,6 +35,7 @@ import {
 } from '../../api/portfolio'
 import { useAuth } from '../../context/AuthContext'
 import { readWatchlistEtfs } from '../../utils/investmentStore'
+import { instrumentDetailPath } from '../../utils/navigation'
 import { safeHttpUrl } from '../../utils/safeUrl'
 import { runBackgroundTask, useBackgroundTask } from '../../utils/backgroundTasks'
 
@@ -44,7 +50,7 @@ interface Props {
   onError: (msg: string) => void
 }
 
-type TabKey = 'nav' | 'lookthrough' | 'watchlist' | 'announcements' | 'trades' | 'alerts' | 'whatif' | 'weekly'
+type TabKey = 'nav' | 'discipline' | 'lookthrough' | 'watchlist' | 'announcements' | 'trades' | 'alerts' | 'whatif' | 'weekly'
 
 const CONDITION_OPTIONS = [
   { key: 'PRICE_BELOW', label: '现价跌破（元）' },
@@ -77,9 +83,27 @@ function signedMoney(v: number | null | undefined): string {
 export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshTick, onNotify, onError }: Props) {
   const { theme } = useTheme()
   const { user } = useAuth()
+  const canSeeCodeLookup = user?.role === 'ADMIN' || user?.accountType === 'DEMO'
   const [tab, setTab] = useState<TabKey>('nav')
   const [analytics, setAnalytics] = useState<PortfolioAnalyticsView | null>(null)
   const [loading, setLoading] = useState(false)
+
+  // V33 交易纪律计划 + 出入金/分红/已实现盈亏账本
+  const [discipline, setDiscipline] = useState<DisciplineDashboardView | null>(null)
+  const [disciplineLoading, setDisciplineLoading] = useState(false)
+  const [planCode, setPlanCode] = useState('')
+  const [planThesis, setPlanThesis] = useState('')
+  const [planStepPct, setPlanStepPct] = useState('8')
+  const [planCoolDays, setPlanCoolDays] = useState('5')
+  const [planMaxW, setPlanMaxW] = useState('')
+  const [savingPlan, setSavingPlan] = useState(false)
+  const [cfType, setCfType] = useState<'DEPOSIT' | 'WITHDRAW' | 'DIVIDEND' | 'REALIZED_PNL'>('REALIZED_PNL')
+  const [cfDate, setCfDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [cfCode, setCfCode] = useState('')
+  const [cfName, setCfName] = useState('')
+  const [cfAmount, setCfAmount] = useState('')
+  const [cfNote, setCfNote] = useState('')
+  const [savingCf, setSavingCf] = useState(false)
 
   // #5 底层重仓股穿透
   const [lookthrough, setLookthrough] = useState<LookthroughResponse | null>(null)
@@ -252,7 +276,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
   async function handleAddWatchlist(e: React.FormEvent) {
     e.preventDefault()
     const cleanCode = watchCode.trim()
-    if (!/^[0135689]\d{5}$/.test(cleanCode)) {
+    if (!/^[01345689]\d{5}$/.test(cleanCode)) {
       onError('请输入 6 位有效 A 股或 ETF 代码')
       return
     }
@@ -434,6 +458,89 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
     }
   }
 
+  const loadDiscipline = useCallback(async () => {
+    setDisciplineLoading(true)
+    try {
+      const res = await fetchPortfolioDiscipline()
+      setDiscipline(res)
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '加载实盘交易纪律与账本失败')
+    } finally {
+      setDisciplineLoading(false)
+    }
+  }, [onError])
+
+  useEffect(() => {
+    if (tab === 'discipline' && !discipline && !disciplineLoading) {
+      void loadDiscipline()
+    }
+  }, [tab, discipline, disciplineLoading, loadDiscipline])
+
+  async function handleSavePlan(e: React.FormEvent) {
+    e.preventDefault()
+    if (!planCode.trim()) return
+    const h = holdings.find(x => x.rawCode === planCode.trim())
+    setSavingPlan(true)
+    onError('')
+    try {
+      const next = await upsertPortfolioHoldingPlan({
+        rawCode: planCode.trim(),
+        name: h?.name || planCode.trim(),
+        thesis: planThesis.trim() || undefined,
+        addStepPct: Number(planStepPct) || 8,
+        minAddIntervalDays: Number(planCoolDays) || 5,
+        maxWeightPct: planMaxW.trim() ? Number(planMaxW) : null,
+      })
+      setDiscipline(next)
+      setPlanThesis('')
+      onNotify(`已保存 ${h?.name || planCode} 的交易纪律计划与冷静期规则`)
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '保存交易纪律计划失败')
+    } finally {
+      setSavingPlan(false)
+    }
+  }
+
+  async function handleAddCashflow(e: React.FormEvent) {
+    e.preventDefault()
+    const amt = Number(cfAmount)
+    if (!Number.isFinite(amt) || amt === 0) {
+      onError('请输入非零金额（已实现盈亏支持负值表示止损）')
+      return
+    }
+    setSavingCf(true)
+    onError('')
+    try {
+      const next = await addPortfolioCashflow({
+        flowDate: cfDate || undefined,
+        flowType: cfType,
+        rawCode: cfCode.trim() || undefined,
+        name: cfName.trim() || undefined,
+        amount: amt,
+        note: cfNote.trim() || undefined,
+      })
+      setDiscipline(next)
+      setCfAmount('')
+      setCfNote('')
+      onNotify('已登记实盘资金/分红/已实现盈亏账本记录')
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '登记账本记录失败')
+    } finally {
+      setSavingCf(false)
+    }
+  }
+
+  async function handleDeleteCashflow(id: number) {
+    if (readOnly) return
+    try {
+      const next = await deletePortfolioCashflow(id)
+      setDiscipline(next)
+      onNotify('已删除该条账本记录')
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '删除账本记录失败')
+    }
+  }
+
   const buildNavChartOption = useCallback(
     (colors: ChartColors) => {
       const curve = analytics?.navCurve ?? []
@@ -598,6 +705,9 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
           <button type="button" className={`pf-tab-btn ${tab === 'weekly' ? 'active' : ''}`} onClick={() => setTab('weekly')}>
             周度复盘周报
           </button>
+          <button type="button" className={`pf-tab-btn ${tab === 'discipline' ? 'active' : ''}`} onClick={() => setTab('discipline')}>
+            交易纪律与账本
+          </button>
         </div>
       </div>
 
@@ -662,7 +772,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                     {analytics.pnlContributions.map((c) => (
                       <div key={c.rawCode} className="pf-contrib-row">
                         <div className="pf-contrib-name">
-                          <Link to={`/code-lookup?code=${c.rawCode}`} className="pf-code-link">
+                          <Link to={instrumentDetailPath(c.rawCode, canSeeCodeLookup)} className="pf-code-link">
                             <strong>{c.name}</strong>
                           </Link>
                           <span className="pf-kpi-sub tabular-nums">
@@ -1236,7 +1346,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                       <span className="pf-lt-rank tabular-nums">#{idx + 1}</span>
                       <div>
                         <div className="pf-lt-name">
-                          <Link to={`/code-lookup?code=${encodeURIComponent(u.stockCode)}`} className="pf-code-link">
+                          <Link to={instrumentDetailPath(u.stockCode, canSeeCodeLookup)} className="pf-code-link">
                             <strong>{u.stockName}</strong> <span className="pf-kpi-sub">{u.stockCode}</span>
                           </Link>
                           {u.overlapped && (
@@ -1341,7 +1451,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                 <div key={w.rawCode} className={`pf-alert-card ${w.reachedTarget ? 'is-triggered' : ''}`}>
                   <div className="pf-alert-card-head">
                     <div>
-                      <Link to={`/code-lookup?code=${encodeURIComponent(w.rawCode)}`} className="pf-code-link">
+                      <Link to={instrumentDetailPath(w.rawCode, canSeeCodeLookup)} className="pf-code-link">
                         <strong>{w.name}</strong>
                       </Link>{' '}
                       <span className="pf-kpi-sub">{w.rawCode} · {w.assetType}</span>
@@ -1421,7 +1531,7 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                       <span className={`pf-tag ${a.polarity === 'BEARISH' ? 'pf-tag-high' : a.polarity === 'BULLISH' ? 'pf-tag-low' : 'pf-tag-neutral'}`}>
                         {a.polarityLabel} · {a.category}
                       </span>
-                      <Link to={`/code-lookup?code=${encodeURIComponent(a.secCode)}`} className="pf-code-link">
+                      <Link to={instrumentDetailPath(a.secCode, canSeeCodeLookup)} className="pf-code-link">
                         <strong>{a.secName}</strong> <span className="pf-kpi-sub">{a.secCode}</span>
                       </Link>
                       <span className="pf-tag pf-tag-neutral">{a.relationTag}</span>
@@ -1442,6 +1552,210 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
             </div>
           ) : (
             <div className="pf-empty">近 30 天内您的关联个股暂无高风险或重大催化公告（可点击右上角「立即刷新巨潮公告」拉取最新一手披露）。</div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 9: 交易纪律（买入逻辑/冷静期/补仓台阶）与银证出入金/分红/已实现盈亏账本 */}
+      {tab === 'discipline' && (
+        <div className="pf-an-pane" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {disciplineLoading && !discipline ? (
+            <div className="pf-empty">正在加载实盘交易纪律与已实现盈亏账本…</div>
+          ) : discipline ? (
+            <>
+              <div className="pf-an-kpi-row">
+                <div className="pf-an-mini-kpi">
+                  <span>真实综合总收益（含已实现+分红）</span>
+                  <strong className={`tabular-nums ${discipline.summary.trueTotalReturnYuan >= 0 ? 'pf-up' : 'pf-down'}`}>
+                    {signedMoney(discipline.summary.trueTotalReturnYuan)}
+                  </strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>当前持仓浮盈</span>
+                  <strong className={`tabular-nums ${discipline.summary.currentUnrealizedPnl >= 0 ? 'pf-up' : 'pf-down'}`}>
+                    {signedMoney(discipline.summary.currentUnrealizedPnl)}
+                  </strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>累计已实现盈亏</span>
+                  <strong className={`tabular-nums ${discipline.summary.totalRealizedPnl >= 0 ? 'pf-up' : 'pf-down'}`}>
+                    {signedMoney(discipline.summary.totalRealizedPnl)}
+                  </strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>累计现金分红</span>
+                  <strong className="tabular-nums pf-up">{signedMoney(discipline.summary.totalDividend)}</strong>
+                </div>
+                <div className="pf-an-mini-kpi">
+                  <span>累计净银证入金</span>
+                  <strong className="tabular-nums">¥{discipline.summary.netCashIn.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}</strong>
+                </div>
+              </div>
+
+              {/* 1. 单标的交易纪律计划与冷静期状态 */}
+              <div>
+                <h4 className="pf-sub-heading" style={{ marginBottom: 8 }}>单标的买入逻辑与补仓冷静期纪律</h4>
+                {!readOnly && holdings.length > 0 && (
+                  <form onSubmit={handleSavePlan} className="pf-inline-form" style={{ marginBottom: 10 }}>
+                    <select className="pf-select" value={planCode} onChange={e => setPlanCode(e.target.value)} required>
+                      <option value="">选择持仓标的…</option>
+                      {holdings.map(h => (
+                        <option key={h.rawCode} value={h.rawCode}>{h.name}（{h.rawCode}）</option>
+                      ))}
+                    </select>
+                    <input
+                      className="pf-input"
+                      style={{ flex: '1 1 200px' }}
+                      placeholder="买入核心逻辑 / 退出条件（如：低估宽基跌8%补一批）"
+                      value={planThesis}
+                      onChange={e => setPlanThesis(e.target.value)}
+                    />
+                    <input
+                      className="pf-input"
+                      style={{ width: 96 }}
+                      type="number"
+                      min={1}
+                      max={50}
+                      step={0.5}
+                      value={planStepPct}
+                      onChange={e => setPlanStepPct(e.target.value)}
+                      title="补仓最小跌幅台阶(%)"
+                      placeholder="跌幅台阶%"
+                    />
+                    <input
+                      className="pf-input"
+                      style={{ width: 90 }}
+                      type="number"
+                      min={0}
+                      max={180}
+                      value={planCoolDays}
+                      onChange={e => setPlanCoolDays(e.target.value)}
+                      title="最短冷静期(天)"
+                      placeholder="冷静期天"
+                    />
+                    <input
+                      className="pf-input"
+                      style={{ width: 96 }}
+                      type="number"
+                      min={1}
+                      max={100}
+                      step={1}
+                      value={planMaxW}
+                      onChange={e => setPlanMaxW(e.target.value)}
+                      title="单标的上限仓位%(可选)"
+                      placeholder="上限仓位%"
+                    />
+                    <button type="submit" className="pf-btn pf-btn-sm pf-btn-primary" disabled={savingPlan}>
+                      {savingPlan ? '保存中…' : '保存纪律计划'}
+                    </button>
+                  </form>
+                )}
+
+                {discipline.plans.length > 0 ? (
+                  <div className="pf-table-wrap">
+                    <table className="pf-table">
+                      <thead>
+                        <tr>
+                          <th>标的</th>
+                          <th>买入逻辑 / 退出备忘</th>
+                          <th className="pf-num">跌幅台阶 / 冷静期</th>
+                          <th>最近买入 / 当前状态</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {discipline.plans.map(p => (
+                          <tr key={p.rawCode}>
+                            <td>
+                              <strong>{p.name}</strong> <span className="pf-kpi-sub">{p.rawCode}</span>
+                            </td>
+                            <td style={{ maxWidth: 320, whiteSpace: 'normal' }}>{p.thesis || '未填写逻辑备忘'}</td>
+                            <td className="pf-num">
+                              跌 ≥{p.addStepPct}% · 隔 {p.minAddIntervalDays} 天
+                              {p.maxWeightPct != null && <div className="pf-kpi-sub">仓位上限 {p.maxWeightPct}%</div>}
+                            </td>
+                            <td style={{ maxWidth: 360, whiteSpace: 'normal' }}>
+                              <span className={`pf-tag ${p.inCooldown ? 'pf-tag-warn' : 'pf-tag-low'}`}>
+                                {p.inCooldown ? '冷静期/间距未满' : '纪律放行'}
+                              </span>{' '}
+                              <span className="pf-kpi-sub">{p.cooldownNotice}</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="pf-empty">暂无持仓纪律计划，可为每只持仓设定补仓跌幅台阶与冷静期。</div>
+                )}
+              </div>
+
+              {/* 2. 银证出入金 / 现金分红 / 已实现盈亏账本 */}
+              <div>
+                <h4 className="pf-sub-heading" style={{ marginBottom: 8 }}>银证出入金、现金分红与已实现盈亏账本</h4>
+                {!readOnly && (
+                  <form onSubmit={handleAddCashflow} className="pf-inline-form" style={{ marginBottom: 10 }}>
+                    <input className="pf-input" type="date" value={cfDate} onChange={e => setCfDate(e.target.value)} style={{ width: 138 }} />
+                    <select className="pf-select" value={cfType} onChange={e => setCfType(e.target.value as typeof cfType)}>
+                      <option value="REALIZED_PNL">已实现盈亏（正盈负亏）</option>
+                      <option value="DIVIDEND">现金分红</option>
+                      <option value="DEPOSIT">银证转入</option>
+                      <option value="WITHDRAW">银证转出</option>
+                    </select>
+                    <input className="pf-input" style={{ width: 96 }} placeholder="代码(可选)" value={cfCode} onChange={e => setCfCode(e.target.value)} />
+                    <input className="pf-input" style={{ width: 120 }} placeholder="标的/摘要" value={cfName} onChange={e => setCfName(e.target.value)} />
+                    <input className="pf-input" style={{ width: 118 }} type="number" step="0.01" placeholder="金额(元)" value={cfAmount} onChange={e => setCfAmount(e.target.value)} required />
+                    <input className="pf-input" style={{ flex: '1 1 140px' }} placeholder="备注(可选)" value={cfNote} onChange={e => setCfNote(e.target.value)} />
+                    <button type="submit" className="pf-btn pf-btn-sm pf-btn-primary" disabled={savingCf}>
+                      {savingCf ? '登记中…' : '+ 记一笔'}
+                    </button>
+                  </form>
+                )}
+
+                {discipline.cashflows.length > 0 ? (
+                  <div className="pf-table-wrap">
+                    <table className="pf-table">
+                      <thead>
+                        <tr>
+                          <th>日期</th>
+                          <th>类型</th>
+                          <th>标的 / 摘要</th>
+                          <th className="pf-num">金额（元）</th>
+                          <th>备注</th>
+                          {!readOnly && <th className="pf-num">操作</th>}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {discipline.cashflows.map(cf => (
+                          <tr key={cf.id}>
+                            <td className="tabular-nums">{cf.flowDate}</td>
+                            <td><span className="pf-tag pf-tag-neutral">{cf.flowTypeLabel}</span></td>
+                            <td>
+                              {cf.name || cf.rawCode || '--'}
+                              {cf.rawCode && cf.name && <span className="pf-kpi-sub"> ({cf.rawCode})</span>}
+                            </td>
+                            <td className={`pf-num tabular-nums ${cf.flowType === 'WITHDRAW' || cf.amount < 0 ? 'pf-down' : 'pf-up'}`}>
+                              {cf.flowType === 'REALIZED_PNL' ? signedMoney(cf.amount) : `¥${Math.abs(cf.amount).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}`}
+                            </td>
+                            <td>{cf.note || '--'}</td>
+                            {!readOnly && (
+                              <td className="pf-num">
+                                <button type="button" className="pf-btn pf-btn-sm pf-btn-danger" onClick={() => void handleDeleteCashflow(cf.id)}>
+                                  删除
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="pf-empty">暂无资金/分红/已实现盈亏账本记录，登记清仓盈亏与 ETF 分红后可自动核算真实综合收益。</div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="pf-empty">点击加载交易纪律与已实现盈亏账本。</div>
           )}
         </div>
       )}

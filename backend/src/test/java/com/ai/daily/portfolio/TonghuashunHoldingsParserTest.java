@@ -139,6 +139,21 @@ class TonghuashunHoldingsParserTest {
         assertThat(second.avgCost()).isEqualByComparingTo("1480.0000");
     }
 
+    @Test
+    void handlesIntegerThousandsAndDoesNotMistakeRoundLotSharesForCode() {
+        String text = """
+                沪深300ETF 10,000 10,000 4.199 45,200.00
+                红利ETF 100000 3.020 320,000.00
+                """;
+        ImportPreviewResponse res = TonghuashunHoldingsParser.parseText(
+                text, "THS_TEXT", null, null, MOCK_LOOKUP);
+        assertThat(res.rows()).hasSize(2);
+        assertThat(res.rows().get(0).rawCode()).isEqualTo("510300");
+        assertThat(res.rows().get(0).shares()).isEqualTo(10000L);
+        assertThat(res.rows().get(1).rawCode()).isEqualTo("510880");
+        assertThat(res.rows().get(1).shares()).isEqualTo(100000L);
+    }
+
     private static byte[] buildMinimalXlsx() throws Exception {
         String sharedStrings = """
                 <?xml version="1.0" encoding="UTF-8"?>

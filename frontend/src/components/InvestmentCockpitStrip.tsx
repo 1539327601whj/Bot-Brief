@@ -29,6 +29,7 @@ function fmtMoney(v: number | null | undefined): string {
 }
 
 export default function InvestmentCockpitStrip({ isAdmin, isDemo }: Props) {
+  const canSeePublicDigest = isAdmin || isDemo
   const [portfolio, setPortfolio] = useState<PortfolioOverviewView | null>(null)
   const [preMarket, setPreMarket] = useState<PreMarketBriefingView | null>(null)
   const [topNews, setTopNews] = useState<NewsItemView[]>([])
@@ -221,12 +222,14 @@ export default function InvestmentCockpitStrip({ isAdmin, isDemo }: Props) {
           )}
         </Link>
 
-        {/* 4. 策略模拟盘信号 / 投研快捷卡 */}
-        <Link to={isAdmin ? '/strategy-lab' : '/stock-pick'} className="cockpit-card">
+        {/* 4. 策略模拟盘信号 / 投研快捷卡（普通用户直达有权限的 /market-quotes，不撞 /stock-pick 403 墙） */}
+        <Link to={isAdmin ? '/strategy-lab' : canSeePublicDigest ? '/stock-pick' : '/market-quotes'} className="cockpit-card">
           <div className="cockpit-card-head">
-            <span className="cockpit-tag is-purple">{isAdmin ? '策略模拟盘信号' : '低估与排雷'}</span>
+            <span className="cockpit-tag is-purple">
+              {isAdmin ? '策略模拟盘信号' : canSeePublicDigest ? 'ETF 精选与排雷' : '市场行情看盘'}
+            </span>
             <span className="cockpit-go">
-              {isAdmin ? '策略实验室' : '前往精选'} <IconArrowRight size={12} />
+              {isAdmin ? '策略实验室' : canSeePublicDigest ? '前往精选' : '打开行情'} <IconArrowRight size={12} />
             </span>
           </div>
           {isAdmin && paperAlertStrat ? (

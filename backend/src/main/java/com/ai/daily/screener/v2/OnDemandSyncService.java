@@ -174,6 +174,25 @@ public class OnDemandSyncService {
     private record CachedQuote(FactsSnapshot.Quote quote, long atMillis, LocalDateTime cachedAt) {
     }
 
+    private static final int MAX_LOCAL_CACHE_ENTRIES = 500;
+
+    private void putBoundedQuote(String key, CachedQuote val) {
+        if (quoteCache.size() >= MAX_LOCAL_CACHE_ENTRIES) {
+            long cutoff = val.atMillis() - QUOTE_CACHE_MS;
+            quoteCache.entrySet().removeIf(e -> e.getValue().atMillis() < cutoff);
+            if (quoteCache.size() >= MAX_LOCAL_CACHE_ENTRIES) quoteCache.clear();
+        }
+        quoteCache.put(key, val);
+    }
+
+    private static void putBoundedDeadline(Map<String, Long> map, String key, long deadlineMs, long nowMs) {
+        if (map.size() >= MAX_LOCAL_CACHE_ENTRIES) {
+            map.entrySet().removeIf(e -> e.getValue() <= nowMs);
+            if (map.size() >= MAX_LOCAL_CACHE_ENTRIES) map.clear();
+        }
+        map.put(key, deadlineMs);
+    }
+
     static boolean isQuoteCacheFresh(CachedQuote cached, long nowMillis, LocalDateTime nowDateTime) {
         if (cached == null) return false;
         if (nowMillis - cached.atMillis() < QUOTE_CACHE_MS) {
@@ -234,7 +253,7 @@ public class OnDemandSyncService {
                         name = row.getName();
                         industry = row.getIndustry();
                         listDate = row.getListDate();
-                        quoteCache.put(instrument.key(),
+                        putBoundedQuote(instrument.key(),
                                 new CachedQuote(quote, System.currentTimeMillis(), LocalDateTime.now(SHANGHAI)));
                     } else if (row != null) {
                         name = row.getName();
@@ -281,7 +300,7 @@ public class OnDemandSyncService {
                     quoteStatus = DataStatus.OK;
                     fetchedFromSource = true;
                     quoteNote = "行情取自" + providerLabel(quote.provider()) + "（东财没给到）";
-                    quoteCache.put(instrument.key(),
+                    putBoundedQuote(instrument.key(),
                             new CachedQuote(quote, System.currentTimeMillis(), LocalDateTime.now(SHANGHAI)));
                 }
             }
@@ -349,7 +368,7 @@ public class OnDemandSyncService {
                 if (!lockedToTencent && !eastmoneyKlineCooling && System.nanoTime() < deadline) {
                     if (shortHistory) {
                         // 先记冷却再发请求：即便源只回了 320 根，也不能让每次点击都再补一次。
-                        historyBackfillUntil.put(priceKey, nowMillis + HISTORY_BACKFILL_TTL_MS);
+                        putBoundedDeadline(historyBackfillUntil, priceKey, nowMillis + HISTORY_BACKFILL_TTL_MS, nowMillis);
                     }
                     MarketDataClient.KlineRowsOutcome outcome =
                             marketDataClient.fetchKlineRows(secid, requestKlineLimit);
@@ -562,7 +581,7 @@ public class OnDemandSyncService {
                         existingFins = finOutcome.reports();
                         log.info("按需同步：写入 {} 期个股财报 code={}", finOutcome.reports().size(), instrument.rawCode());
                     } else {
-                        financialBackfillUntil.put(priceKey, nowMillis + HISTORY_BACKFILL_TTL_MS);
+                        putBoundedDeadline(financialBackfillUntil, priceKey, nowMillis + HISTORY_BACKFILL_TTL_MS, nowMillis);
                     }
                 } catch (MarketDataException.MarketDataRateLimitedException e) {
                     cache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER);

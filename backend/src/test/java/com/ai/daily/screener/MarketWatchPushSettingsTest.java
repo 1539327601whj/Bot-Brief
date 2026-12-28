@@ -143,18 +143,21 @@ class MarketWatchPushSettingsTest {
         MarketWatchPushSettingsService settingsSvc = mock(MarketWatchPushSettingsService.class);
 
         PushSettingsView demoView = new PushSettingsView(true, true, true, true, true, true, 1, null);
+        PushSettingsView userView = new PushSettingsView(false, true, true, true, false, false, 1, "2026-12-24 14:00:00");
         PushSettingsView adminView = new PushSettingsView(false, true, false, true, false, false, 1, "2026-12-24 14:00:00");
         when(settingsSvc.getForUser(20L, true)).thenReturn(demoView);
+        when(settingsSvc.getForUser(10L, false)).thenReturn(userView);
+        when(settingsSvc.updateForUser(eq(10L), any())).thenReturn(userView);
         when(settingsSvc.getForUser(1L, false)).thenReturn(adminView);
         when(settingsSvc.updateForUser(eq(1L), any())).thenReturn(adminView);
 
         MarketPulseController controller = new MarketPulseController(pulseSvc, klineSvc, flowSvc, settingsSvc);
 
-        // 普通账号拒绝
+        // 普通正式登录账号可读写自己的推送设置（P0-4）
         setPrincipal(10L, "USER", User.ACCOUNT_NORMAL);
-        assertThat(controller.getPushSettings().getCode()).isEqualTo(403);
+        assertThat(controller.getPushSettings().getCode()).isEqualTo(200);
         assertThat(controller.updatePushSettings(new UpdatePushSettingsRequest(false, null, null, null, null)).getCode())
-                .isEqualTo(403);
+                .isEqualTo(200);
 
         // Demo 只读，禁止修改
         setPrincipal(20L, "USER", User.ACCOUNT_DEMO);

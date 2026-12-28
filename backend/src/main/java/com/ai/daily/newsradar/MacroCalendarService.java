@@ -135,9 +135,6 @@ public class MacroCalendarService {
         LocalDateTime now = LocalDateTime.now(clock);
         CachedCalendar snap = getOrRefresh(now, 14, false);
 
-        // 顺带将最新抓取的日程幂等同步至数据库，确保事前→事后全程可监督
-        syncRawEventsToRepo(snap.events(), now);
-
         LocalDateTime cutoff = now.plusDays(safeDays);
         List<MacroCalendarEvent> out = new ArrayList<>();
         int holdingHits = 0;
@@ -270,6 +267,8 @@ public class MacroCalendarService {
                 List<RawCalEvent> parsed = parseWscnCalendarJson(body);
                 CachedCalendar fresh = new CachedCalendar(now, parsed, "数据源自华尔街见闻宏观日历（每 30 分钟同步，事后自动监督追踪）");
                 cached = fresh;
+                // 仅在缓存过期真正拉到新日历时写库，避免每次 GET /calendar 重复执行批量 UPSERT
+                syncRawEventsToRepo(parsed, now);
                 return fresh;
             } catch (RuntimeException e) {
                 log.debug("获取财经日历失败：{}", MarketDataClient.shortReason(e));

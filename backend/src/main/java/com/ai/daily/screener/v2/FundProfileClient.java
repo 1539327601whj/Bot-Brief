@@ -151,6 +151,10 @@ public class FundProfileClient {
         if (asOf != null && units != null) result = new Result(result.profile(), result.note(), result.failed(), units, asOf);
         long ttl = result.failed() ? FAILED_TTL_MS
                 : result.profile() == null ? MISSING_TTL_MS : OK_TTL_MS;
+        if (cache.size() >= 400) {
+            cache.entrySet().removeIf(e -> e.getValue().expiresAt() <= now);
+            if (cache.size() >= 400) cache.clear();
+        }
         cache.put(code, new Cached(result, now + ttl));
         return result;
     }

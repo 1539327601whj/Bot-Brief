@@ -83,6 +83,21 @@ class DecisionEngineLongTermTest {
         assertThat(lt.summary()).contains("近 3 年年化").contains("近 5 年年化");
     }
 
+    @Test
+    void twoPointSevenYearCrashIsNotMistakenForLongTermUp() {
+        // 跨度约 2.7 年（满足 coversYears(3) 2.4 年门槛，但未满 3.0 年算不出 cagr(3)）的腰斩下跌序列
+        List<WarehouseRows.PriceBar> bars = new ArrayList<>();
+        for (int i = 0; i < 675; i++) {
+            bars.add(bar(dateAt(i), 100 * Math.pow(0.65, i / 250.0)));
+        }
+        Decision.LongTerm lt = DecisionEngine.longTerm(bars);
+
+        assertThat(lt.key()).isEqualTo("INSUFFICIENT");
+        assertThat(lt.threeYearCagrPct()).isNull();
+        assertThat(lt.threeYearMaxDrawdownPct()).isNotNull();
+        assertThat(lt.threeYearMaxDrawdownPct().doubleValue()).isGreaterThan(50.0);
+    }
+
     private static org.assertj.core.data.Offset<Double> within(double value) {
         return org.assertj.core.data.Offset.offset(value);
     }

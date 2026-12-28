@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -88,8 +89,9 @@ public class MarketPulseController {
             return Result.error(403, "市场观察仅管理员和公开 Demo 可见");
         }
         try {
-            boolean allowAi = SecurityUtils.isAdmin();
-            return Result.ok(marketPulseService.snapshot(codes, false, allowAi));
+            boolean isAdmin = SecurityUtils.isAdmin();
+            return Result.ok(marketPulseService.snapshot(
+                    isAdmin ? codes : List.of(), false, isAdmin, !isAdmin));
         } catch (MarketDataException.MarketDataRateLimitedException e) {
             log.warn("大盘与 ETF 消息面读取被数据源限流：{}", e.getMessage());
             return Result.error(429, e.getMessage());
@@ -140,6 +142,15 @@ public class MarketPulseController {
             @RequestParam(value = "runId", required = false) String runId) {
         if (IngestTokens.invalid(ingestToken, providedToken)) {
             return Result.error(403, "无效的入库令牌");
+        }
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("saved", false);
+            body.put("skipped", true);
+            body.put("reason", ChinaTradingCalendar.nonTradingReason(today));
+            body.put("edition", MarketPulseService.EDITION_MARKET_PULSE);
+            return Result.ok(body);
         }
         try {
             boolean saved = marketPulseService.archiveDailyReport(
@@ -259,15 +270,17 @@ public class MarketPulseController {
 
     @GetMapping("/push-settings")
     public Result<PushSettingsView> getPushSettings() {
-        if (!SecurityUtils.canReadPublicDigest()) {
-            return Result.error(403, "市场观察推送开关仅管理员和公开 Demo 可见");
+        Long uid = SecurityUtils.currentUserId();
+        if (uid == null) {
+            return Result.error(401, "请先登录后查看推送开关");
         }
         if (pushSettingsService == null) {
             return Result.error(503, "推送开关服务暂不可用");
         }
         try {
-            boolean readOnly = !SecurityUtils.isAdmin();
-            return Result.ok(pushSettingsService.getForUser(SecurityUtils.currentUserId(), readOnly));
+            // 公开 Demo 只读，正式注册用户与管理员均可查看与管理本人的盘前/盘中推送开关
+            boolean readOnly = SecurityUtils.isDemo() && !SecurityUtils.isAdmin();
+            return Result.ok(pushSettingsService.getForUser(uid, readOnly));
         } catch (RuntimeException e) {
             log.error("读取市场观察推送开关失败", e);
             return Result.error(500, "读取推送开关失败：" + e.getMessage());
@@ -276,14 +289,18 @@ public class MarketPulseController {
 
     @PutMapping("/push-settings")
     public Result<PushSettingsView> updatePushSettings(@RequestBody(required = false) UpdatePushSettingsRequest req) {
-        if (!SecurityUtils.isAdmin()) {
-            return Result.error(403, "仅管理员可修改盘前/盘中推送开关");
+        Long uid = SecurityUtils.currentUserId();
+        if (uid == null) {
+            return Result.error(401, "请先登录后修改推送开关");
+        }
+        if (SecurityUtils.isDemo() && !SecurityUtils.isAdmin()) {
+            return Result.error(403, "公开 Demo 账户为只读体验模式，不可修改推送开关");
         }
         if (pushSettingsService == null) {
             return Result.error(503, "推送开关服务暂不可用");
         }
         try {
-            return Result.ok(pushSettingsService.updateForUser(SecurityUtils.currentUserId(), req));
+            return Result.ok(pushSettingsService.updateForUser(uid, req));
         } catch (IllegalArgumentException e) {
             return Result.error(400, e.getMessage());
         } catch (RuntimeException e) {

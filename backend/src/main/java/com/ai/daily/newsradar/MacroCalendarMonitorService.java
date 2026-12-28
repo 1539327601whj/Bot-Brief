@@ -209,15 +209,15 @@ public class MacroCalendarMonitorService {
                 ? calendarRepository.findOccurredByDate(exactDate, now, 120)
                 : calendarRepository.findOccurredSince(since, now, 200);
 
-        // 首次打开或距离上次监督超过 20 分钟且存在待核查项时，自动补跑一轮监督，确保开箱即有结果
+        // 首次打开或距离上次监督超过 20 分钟且存在待核查项时，仅正式登录态自动补跑一轮监督；Demo 严格只读库
         boolean needBootstrap = exactDate == null && rows.isEmpty();
         boolean staleCheck = lastMonitorTime == null || lastMonitorTime.plusMinutes(20).isBefore(now);
-        if (needBootstrap || staleCheck) {
+        if (!demoReadOnly && (needBootstrap || staleCheck)) {
             try {
                 boolean hasPending = needBootstrap
                         || rows.stream().anyMatch(r -> !MacroCalendarRepository.STATUS_SETTLED.equals(r.monitorStatus()));
                 if (hasPending) {
-                    runSupervisionCycle(safeDays, !demoReadOnly, false, false);
+                    runSupervisionCycle(safeDays, true, false, false);
                     rows = exactDate != null
                             ? calendarRepository.findOccurredByDate(exactDate, now, 120)
                             : calendarRepository.findOccurredSince(since, now, 200);
@@ -496,8 +496,11 @@ public class MacroCalendarMonitorService {
                 if (holdings.isEmpty()) continue;
                 Map<String, String> holdingMap = new LinkedHashMap<>();
                 for (PortfolioRepository.HoldingRow h : holdings) {
-                    holdingMap.put(h.rawCode(), h.name());
+                    if (h.shares() > 0 && h.rawCode() != null && !h.rawCode().isBlank()) {
+                        holdingMap.put(h.rawCode().trim(), h.name());
+                    }
                 }
+                if (holdingMap.isEmpty()) continue;
                 List<PushChannel> channels = resolvePushChannels(userId, acc.pushChannelIdsJson());
                 if (channels.isEmpty()) continue;
 
@@ -598,16 +601,23 @@ public class MacroCalendarMonitorService {
                             new AiMessage("system", buildAiSystemPrompt()),
                             new AiMessage("user", buildAiUserPayload(candidates))),
                     0.15, 2200, aiTimeoutMs);
+            if (AiClientService.isErrorReply(reply)) {
+                log.debug("已发生财经事件 DeepSeek 不可用，跳过本轮精标且不耗配额");
+                return 0;
+            }
             Map<String, AiCalendarVerdict> parsed = parseAiOutcomeJson(reply);
             int refined = 0;
             for (StoredCalendarRow row : candidates) {
                 AiCalendarVerdict v = parsed.get(row.eventKey());
-                if (v == null) continue;
-                if (NewsRadarRuleEngine.containsBannedAdviceWord(v.resultSummary())
+                if (v == null
+                        || NewsRadarRuleEngine.containsBannedAdviceWord(v.resultSummary())
                         || NewsRadarRuleEngine.containsBannedAdviceWord(v.stockImpactReason())) {
+                    // 标记 ai_analyzed=2 避免每 15 分钟重复送审死循环消耗额度
+                    calendarRepository.markAiAttempted(row.id());
+                    aiUsedToday.incrementAndGet();
                     continue;
                 }
-                List<ImpactTarget> finalImpacts = v.impacts().isEmpty() ? row.etfImpacts() : v.impacts();
+                List<ImpactTarget> finalImpacts = v.impacts() != null ? v.impacts() : row.etfImpacts();
                 String pol = normalizeStockPolarity(v.stockPolarity(), finalImpacts, row.stockPolarity());
                 String polLabel = MacroCalendarRuleEngine.stockPolarityLabel(pol);
                 String summary = v.resultSummary().isBlank() ? row.resultSummary() : v.resultSummary();

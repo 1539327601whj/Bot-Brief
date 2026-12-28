@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field, replace
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Mapping
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-BEIJING = ZoneInfo("Asia/Shanghai")
+try:
+    BEIJING = ZoneInfo("Asia/Shanghai")
+except ZoneInfoNotFoundError:
+    BEIJING = timezone(timedelta(hours=8))
 
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

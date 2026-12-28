@@ -325,10 +325,11 @@ public final class TonghuashunHoldingsParser {
         List<String> notices = new ArrayList<>();
         int skippedZero = 0;
 
-        // 模式 1：逐行含 6 位证券代码且同行带其他列（排除手机多行 OCR 中孤立一行的 100000 股数）
+        // 模式 1：逐行含 6 位证券代码且同行带其他列（排除手机多行 OCR 中孤立一行的 100000 股数或同行整万股数）
         int linesWithCode = 0;
         for (String line : lines) {
-            if (!isSummaryText(line) && SIX_DIGIT_CODE.matcher(line).find() && splitFreeTokens(line).size() >= 2) {
+            if (!isSummaryText(line) && splitFreeTokens(line).size() >= 2
+                    && findValidCodeMatcher(line, lookup) != null) {
                 linesWithCode++;
             }
         }
@@ -337,8 +338,8 @@ public final class TonghuashunHoldingsParser {
             int rowNo = 0;
             for (String line : lines) {
                 if (isSummaryText(line) || splitFreeTokens(line).size() < 2) continue;
-                Matcher m = SIX_DIGIT_CODE.matcher(line);
-                if (!m.find()) continue;
+                Matcher m = findValidCodeMatcher(line, lookup);
+                if (m == null) continue;
                 rowNo++;
                 String rawCode = m.group(1);
                 String remainder = (line.substring(0, m.start()) + " " + line.substring(m.end())).trim();
@@ -837,14 +838,20 @@ public final class TonghuashunHoldingsParser {
     private static List<List<String>> parseXlsxGrid(byte[] bytes) {
         byte[] sharedStringsBytes = null;
         byte[] firstSheetBytes = null;
+        int bestSheetOrder = Integer.MAX_VALUE;
         try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(bytes))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 String name = entry.getName();
-                if ("xl/sharedStrings.xml".equalsIgnoreCase(name)) {
+                String lower = name.toLowerCase(Locale.ROOT);
+                if ("xl/sharedstrings.xml".equals(lower)) {
                     sharedStringsBytes = zis.readAllBytes();
-                } else if (firstSheetBytes == null && name.toLowerCase(Locale.ROOT).matches("xl/worksheets/sheet\\d+\\.xml")) {
-                    firstSheetBytes = zis.readAllBytes();
+                } else if (lower.matches("xl/worksheets/sheet\\d+\\.xml")) {
+                    int sheetNum = Integer.parseInt(lower.replaceAll("\\D+", ""));
+                    if (sheetNum < bestSheetOrder) {
+                        bestSheetOrder = sheetNum;
+                        firstSheetBytes = zis.readAllBytes();
+                    }
                 }
             }
         } catch (IOException e) {
@@ -867,7 +874,7 @@ public final class TonghuashunHoldingsParser {
                 Document ssDoc = builder.parse(new ByteArrayInputStream(sharedStringsBytes));
                 NodeList siNodes = ssDoc.getElementsByTagName("si");
                 for (int i = 0; i < siNodes.getLength(); i++) {
-                    sharedStrings.add(cleanCell(siNodes.item(i).getTextContent()));
+                    sharedStrings.add(cleanCell(extractXlsxTextWithoutPhonetic(siNodes.item(i))));
                 }
             }
 
@@ -887,7 +894,7 @@ public final class TonghuashunHoldingsParser {
                     String type = cEl.getAttribute("t");
                     String value = "";
                     if ("inlineStr".equals(type)) {
-                        value = cleanCell(cEl.getTextContent());
+                        value = cleanCell(extractXlsxTextWithoutPhonetic(cEl));
                     } else {
                         NodeList vNodes = cEl.getElementsByTagName("v");
                         if (vNodes.getLength() > 0) {
@@ -1082,13 +1089,75 @@ public final class TonghuashunHoldingsParser {
         }
     }
 
+    /** 仅提取非 &lt;rPh&gt;（拼音注音）子树内的 &lt;t&gt; 文本节点，防止 Excel 中文/日文注音污染单元格值。 */
+    private static String extractXlsxTextWithoutPhonetic(org.w3c.dom.Node node) {
+        if (node == null) return "";
+        StringBuilder sb = new StringBuilder();
+        collectXlsxText(node, false, sb);
+        return sb.toString();
+    }
+
+    private static void collectXlsxText(org.w3c.dom.Node node, boolean inPhonetic, StringBuilder out) {
+        if (node == null) return;
+        String local = node.getNodeName();
+        if (local != null) {
+            int colon = local.indexOf(':');
+            if (colon >= 0) local = local.substring(colon + 1);
+            if ("rPh".equalsIgnoreCase(local) || "phoneticPr".equalsIgnoreCase(local)) {
+                return;
+            }
+            if ("t".equalsIgnoreCase(local) && !inPhonetic) {
+                out.append(node.getTextContent());
+                return;
+            }
+        }
+        NodeList children = node.getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            collectXlsxText(children.item(i), inPhonetic, out);
+        }
+    }
+
+    /** 扫描同行中的 6 位证券代码，跳过大概率为 6 位整万股数（如 100000 / 300000 / 500000）的伪代码。 */
+    private static Matcher findValidCodeMatcher(String line, NameLookup lookup) {
+        Matcher m = SIX_DIGIT_CODE.matcher(line);
+        while (m.find()) {
+            String cand = m.group(1);
+            if (isLikelyRoundLotShares(cand, lookup)) {
+                continue;
+            }
+            return m;
+        }
+        return null;
+    }
+
+    private static boolean isLikelyRoundLotShares(String sixDigit, NameLookup lookup) {
+        if (sixDigit == null || !sixDigit.endsWith("0000")) return false;
+        // 若显式命中本地真实标的字典（如 600000 浦发银行），保留为证券代码
+        if (lookup != null && lookup.findByCode(sixDigit).isPresent()) {
+            return false;
+        }
+        // 100000 / 300000 / 500000 / 800000 / 900000 / 000000 及任意 x00000 整十万均非真实证券代码，极大概率为持仓股数
+        return sixDigit.endsWith("00000") || sixDigit.matches("^[13589]\\d0000$");
+    }
+
     private static final Pattern THOUSANDS_COMMA_DECIMAL = Pattern.compile("(?<=\\d),(?=\\d{3}(?:,\\d{3})*\\.\\d)");
+    private static final Pattern THOUSANDS_COMMA_INTEGER = Pattern.compile("(?<![\\d,])(\\d{1,3}(?:,\\d{3})+)(?![\\d.,])");
 
     private static List<String> splitFreeTokens(String text) {
         List<String> out = new ArrayList<>();
         if (text == null || text.isBlank()) return out;
-        // 保留带小数的千分位金额（如 3,990.00 / 1,234,567.89），避免被英文逗号误拆成 3 与 990.00
+        // 1) 保留带小数的千分位金额（如 3,990.00 / 1,234,567.89）
         String normalized = THOUSANDS_COMMA_DECIMAL.matcher(text).replaceAll("");
+        // 2) 当文本包含空白/制表符/竖线分隔（非纯逗号 CSV）时，同时归一化整数千分位（如 10,000 份）
+        if (normalized.indexOf(' ') >= 0 || normalized.indexOf('\t') >= 0 || normalized.indexOf('|') >= 0) {
+            Matcher im = THOUSANDS_COMMA_INTEGER.matcher(normalized);
+            StringBuffer sb = new StringBuffer();
+            while (im.find()) {
+                im.appendReplacement(sb, im.group(1).replace(",", ""));
+            }
+            im.appendTail(sb);
+            normalized = sb.toString();
+        }
         for (String t : normalized.split("[\\t,，|\\s]+")) {
             String cleaned = cleanCell(t);
             if (!cleaned.isEmpty()) out.add(cleaned);

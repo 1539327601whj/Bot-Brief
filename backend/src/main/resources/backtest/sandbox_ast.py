@@ -25,11 +25,62 @@ ALLOWED_IMPORT_ROOTS = frozenset({
     "functools",
     "decimal",
     "fractions",
-    "operator",
     "copy",
     "typing",
     "numpy",
 })
+
+# 禁止导入危险子模块（尤其是 numpy 底层 C / 文件 / 测试接口）
+FORBIDDEN_IMPORT_SUBMODULES = frozenset({
+    "numpy.ctypeslib",
+    "numpy.f2py",
+    "numpy.testing",
+    "numpy.distutils",
+    "numpy.lib.npyio",
+    "numpy.lib._npyio_impl",
+})
+
+# 禁止访问可能读写文件、加载原生库或执行反射的属性名
+FORBIDDEN_ATTR_NAMES = frozenset({
+    "fromfile",
+    "tofile",
+    "loadtxt",
+    "savetxt",
+    "genfromtxt",
+    "recfromcsv",
+    "recfromtxt",
+    "fromregex",
+    "load",
+    "save",
+    "savez",
+    "savez_compressed",
+    "memmap",
+    "ctypeslib",
+    "ctypes",
+    "f2py",
+    "distutils",
+    "testing",
+    "attrgetter",
+    "methodcaller",
+})
+
+# 禁止字符串字面量包含 Python 反射逃逸关键双下划线令牌
+FORBIDDEN_DUNDER_TOKENS = (
+    "__class__",
+    "__base__",
+    "__bases__",
+    "__subclasses__",
+    "__mro__",
+    "__globals__",
+    "__builtins__",
+    "__import__",
+    "__code__",
+    "__closure__",
+    "__dict__",
+    "__getattribute__",
+    "__loader__",
+    "__spec__",
+)
 
 FORBIDDEN_CALL_NAMES = frozenset({
     "eval",
@@ -152,7 +203,7 @@ def _audit_ast_nodes(tree: ast.AST) -> None:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root = alias.name.split(".", 1)[0]
-                if root not in ALLOWED_IMPORT_ROOTS:
+                if root not in ALLOWED_IMPORT_ROOTS or alias.name in FORBIDDEN_IMPORT_SUBMODULES:
                     raise SandboxSecurityError(
                         f"第 {line} 行安全拦截：禁止导入模块 '{alias.name}'，"
                         f"仅允许纯计算模块（{', '.join(sorted(ALLOWED_IMPORT_ROOTS))}）",
@@ -172,7 +223,7 @@ def _audit_ast_nodes(tree: ast.AST) -> None:
                 )
             mod = node.module or ""
             root = mod.split(".", 1)[0]
-            if root not in ALLOWED_IMPORT_ROOTS:
+            if root not in ALLOWED_IMPORT_ROOTS or mod in FORBIDDEN_IMPORT_SUBMODULES:
                 raise SandboxSecurityError(
                     f"第 {line} 行安全拦截：禁止从模块 '{mod}' 导入，"
                     f"仅允许纯计算模块（{', '.join(sorted(ALLOWED_IMPORT_ROOTS))}）",
@@ -184,6 +235,11 @@ def _audit_ast_nodes(tree: ast.AST) -> None:
                         f"第 {line} 行安全拦截：禁止使用 from {mod} import *，请显式导入所需函数",
                         line=line,
                     )
+                if alias.name in FORBIDDEN_ATTR_NAMES:
+                    raise SandboxSecurityError(
+                        f"第 {line} 行安全拦截：禁止从 '{mod}' 导入受限成员 '{alias.name}'",
+                        line=line,
+                    )
                 if alias.name.startswith("__") or (alias.asname and alias.asname.startswith("__")):
                     raise SandboxSecurityError(
                         f"第 {line} 行安全拦截：禁止导入双下划线成员",
@@ -191,11 +247,21 @@ def _audit_ast_nodes(tree: ast.AST) -> None:
                     )
 
         elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("__"):
+            if node.attr.startswith("__") or node.attr in FORBIDDEN_ATTR_NAMES:
                 raise SandboxSecurityError(
-                    f"第 {line} 行安全拦截：禁止访问双下划线内部属性 '{node.attr}'",
+                    f"第 {line} 行安全拦截：禁止访问受限属性 '{node.attr}'",
                     line=line,
                 )
+
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val = node.value
+            if "__" in val:
+                for tok in FORBIDDEN_DUNDER_TOKENS:
+                    if tok in val:
+                        raise SandboxSecurityError(
+                            f"第 {line} 行安全拦截：字符串字面量禁止包含反射令牌 '{tok}'",
+                            line=line,
+                        )
 
         elif isinstance(node, ast.Name):
             if node.id.startswith("__"):

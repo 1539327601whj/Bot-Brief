@@ -62,8 +62,33 @@ public class ScreenerAiCompareService {
             Double goodwillRatio,
             Double receivableRatio,
             List<String> highlights,
-            List<String> warnings
-    ) {}
+            List<String> warnings,
+            String assetType,
+            Double scaleYi,
+            Double amountYi,
+            Double threeYearCagr,
+            Double drawdownFromHigh,
+            String roleLabel,
+            String stageLabel
+    ) {
+        /** 兼容既有 23 参构造器（历史单测零修改）。 */
+        public CompareCandidate(
+                String code, String name, String industry, String bucket,
+                Double price, Double peTtm, Double pb, Double pePercentile, Double pricePercentile,
+                Double roe, Double revenueGrowth, Double profitGrowth, Double debtRatio, Double dividendYield,
+                Double prospectScore, String prospectLabel, Double revenueCagr3y, Double profitCagr3y,
+                Double ocfToNetProfit, Double goodwillRatio, Double receivableRatio,
+                List<String> highlights, List<String> warnings) {
+            this(code, name, industry, bucket, price, peTtm, pb, pePercentile, pricePercentile,
+                    roe, revenueGrowth, profitGrowth, debtRatio, dividendYield, prospectScore, prospectLabel,
+                    revenueCagr3y, profitCagr3y, ocfToNetProfit, goodwillRatio, receivableRatio,
+                    highlights, warnings, null, null, null, null, null, null, null);
+        }
+
+        public boolean isEtf() {
+            return "ETF".equalsIgnoreCase(assetType) || "ETF".equalsIgnoreCase(bucket);
+        }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record CompareRequest(
@@ -135,16 +160,27 @@ public class ScreenerAiCompareService {
         int totalNewsHits = 0;
 
         for (CompareCandidate c : top) {
-            List<StoredNewsRow> recentNews = loadRecentNews(c.code().trim(), today.minusDays(7));
+            List<StoredNewsRow> recentNews = loadRecentNews(c, today.minusDays(7));
             newsByCandidate.add(recentNews);
             totalNewsHits += recentNews.size();
             briefs.add(buildBrief(c, recentNews));
         }
 
+        boolean etfMode = top.stream().allMatch(CompareCandidate::isEtf);
+
         // 2. 非 Demo 账号且配置了 DeepSeek 时调用大模型做深度横向排雷拆解
         if (!demoReadOnly && aiClientService != null) {
             try {
-                String sysPrompt = "你是 BriefMind 资深基本面排雷与财务质量研究助手。请严格基于用户提供的候选 A 股多期财报指标与近 7 天真实多源快讯，输出客观、锐利、可直接辅助复核的中文 Markdown 报告（约 650–1000 字）。\n"
+                String sysPrompt = etfMode
+                        ? "你是 BriefMind 资深指数 ETF 策略与风险核查助手。请严格基于用户提供的候选 ETF 估值分位、3 年长期趋势、成分股盈利、规模流动性与近 7 天真实多源快讯，输出客观、锐利、可直接辅助复核的中文 Markdown 横向对比报告（约 650–1000 字）。\n"
+                        + "硬性要求：\n"
+                        + "1. 只引用输入中真实存在的 ETF 名称、代码、数值与新闻事实，严禁编造任何数据或公告，也不跨估值口径直接比较不同指数的原始 PE 绝对值；\n"
+                        + "2. 严禁出现「必涨、稳赚、保证收益、目标价、建议满仓、立即买入、推荐股票、上涨概率、下跌概率、翻倍」等违规投资承诺用语；\n"
+                        + "3. 请不要使用 Markdown 管道表格（前端已内置对比表），严格按以下三节用清晰的列表输出：\n"
+                        + "   ### 一、前 " + top.size() + " 只 ETF 估值位置与趋势强弱横向对照\n"
+                        + "   ### 二、成分股盈利、流动性/溢价与近 7 日消息面重点排雷清单\n"
+                        + "   ### 三、分层观察与人工核查优先级（区分底仓积累、成长波段观察与暂避/待验证标的）"
+                        : "你是 BriefMind 资深基本面排雷与财务质量研究助手。请严格基于用户提供的候选 A 股多期财报指标与近 7 天真实多源快讯，输出客观、锐利、可直接辅助复核的中文 Markdown 报告（约 650–1000 字）。\n"
                         + "硬性要求：\n"
                         + "1. 只引用输入中真实存在的公司名称、代码、财务数值与新闻事实，严禁编造任何数据或公告；\n"
                         + "2. 严禁出现「必涨、稳赚、保证收益、目标价、建议满仓、立即买入、推荐股票、上涨概率、下跌概率、翻倍」等违规投资承诺用语；\n"
@@ -158,8 +194,7 @@ public class ScreenerAiCompareService {
                         List.of(new AiMessage("system", sysPrompt), new AiMessage("user", facts)),
                         0.2, 1900, aiTimeoutMs);
                 if (reply != null && reply.length() >= 100
-                        && !reply.startsWith("AI 服务暂未配置")
-                        && !reply.startsWith("AI 调用失败")
+                        && !AiClientService.isErrorReply(reply)
                         && !NewsRadarRuleEngine.containsBannedAdviceWord(reply)) {
                     return new CompareResponse(
                             scope, top.size(), true, totalNewsHits,
@@ -176,42 +211,66 @@ public class ScreenerAiCompareService {
                 briefs, fallbackMd, TS_FMT.format(now), DISCLAIMER);
     }
 
-    private List<StoredNewsRow> loadRecentNews(String code, LocalDate fromDate) {
-        if (newsRadarRepository == null) return List.of();
+    private List<StoredNewsRow> loadRecentNews(CompareCandidate c, LocalDate fromDate) {
+        if (newsRadarRepository == null || c == null || c.code() == null) return List.of();
+        String code = c.code().trim();
         try {
-            return newsRadarRepository.queryRecentForCode(null, code, fromDate, 3);
+            String canon = c.isEtf() ? NewsRadarRuleEngine.canonicalTargetCode(code, c.name()) : null;
+            return newsRadarRepository.queryRecentForCode(canon, code, fromDate, 3);
         } catch (Exception e) {
-            log.debug("读取个股 {} 近 7 天资讯跳过：{}", code, e.getMessage());
+            log.debug("读取标的 {} 近 7 天资讯跳过：{}", code, e.getMessage());
             return List.of();
         }
     }
 
     static CandidateBrief buildBrief(CompareCandidate c, List<StoredNewsRow> news) {
         String name = c.name() != null && !c.name().isBlank() ? c.name().trim() : c.code();
-        String industry = c.industry() != null && !c.industry().isBlank() ? c.industry().trim() : "行业待核";
-        String bucketLabel = "GROWTH".equalsIgnoreCase(c.bucket()) ? "低估成长" : "稳健低估";
+        String industry = c.industry() != null && !c.industry().isBlank() ? c.industry().trim() : (c.isEtf() ? "指数ETF" : "行业待核");
+        String bucketLabel = c.isEtf()
+                ? (c.roleLabel() != null && !c.roleLabel().isBlank() ? c.roleLabel() : "ETF策略")
+                : ("GROWTH".equalsIgnoreCase(c.bucket()) ? "低估成长" : "稳健低估");
 
-        String valTag = String.format(Locale.ROOT, "PE %s%s",
-                fmtNum(c.peTtm(), 1),
-                c.pePercentile() != null ? "（" + Math.round(c.pePercentile()) + "%分位）" : "");
-        String growthTag = String.format(Locale.ROOT, "营收 %s / 净利 %s",
-                fmtSignedPct(c.revenueGrowth()), fmtSignedPct(c.profitGrowth()));
+        String valTag = c.isEtf()
+                ? String.format(Locale.ROOT, "PE分位 %s / 1年价位 %s",
+                        c.pePercentile() != null ? Math.round(c.pePercentile()) + "%" : "—",
+                        c.pricePercentile() != null ? Math.round(c.pricePercentile()) + "%" : "—")
+                : String.format(Locale.ROOT, "PE %s%s",
+                        fmtNum(c.peTtm(), 1),
+                        c.pePercentile() != null ? "（" + Math.round(c.pePercentile()) + "%分位）" : "");
+        String growthTag = c.isEtf()
+                ? String.format(Locale.ROOT, "3年年化 %s · 规模 %s亿",
+                        fmtSignedPct(c.threeYearCagr()),
+                        c.scaleYi() != null ? fmtNum(c.scaleYi(), 1) : "—")
+                : String.format(Locale.ROOT, "营收 %s / 净利 %s",
+                        fmtSignedPct(c.revenueGrowth()), fmtSignedPct(c.profitGrowth()));
 
         List<String> flags = new ArrayList<>();
-        if (c.ocfToNetProfit() != null && c.ocfToNetProfit() < 0.7) {
-            flags.add("现金流偏弱(OCF/净利 " + fmtNum(c.ocfToNetProfit(), 2) + ")");
-        }
-        if (c.goodwillRatio() != null && c.goodwillRatio() >= 15.0) {
-            flags.add("商誉占净资产偏高(" + fmtNum(c.goodwillRatio(), 1) + "%)");
-        }
-        if (c.receivableRatio() != null && c.receivableRatio() >= 25.0) {
-            flags.add("应收占比偏高(" + fmtNum(c.receivableRatio(), 1) + "%)");
-        }
-        if (c.debtRatio() != null && c.debtRatio() >= 60.0) {
-            flags.add("资产负债率偏高(" + fmtNum(c.debtRatio(), 1) + "%)");
-        }
-        if (c.profitCagr3y() != null && c.profitCagr3y() < 0) {
-            flags.add("3年净利CAGR为负(" + fmtNum(c.profitCagr3y(), 1) + "%)");
+        if (c.isEtf()) {
+            if (c.scaleYi() != null && c.scaleYi() < 2.0) {
+                flags.add("规模偏小(" + fmtNum(c.scaleYi(), 1) + "亿)");
+            }
+            if (c.amountYi() != null && c.amountYi() < 0.1) {
+                flags.add("日成交清淡(" + fmtNum(c.amountYi(), 2) + "亿)");
+            }
+            if (c.threeYearCagr() != null && c.threeYearCagr() < -5.0) {
+                flags.add("3年年化走弱(" + fmtSignedPct(c.threeYearCagr()) + ")");
+            }
+        } else {
+            if (c.ocfToNetProfit() != null && c.ocfToNetProfit() < 0.7) {
+                flags.add("现金流偏弱(OCF/净利 " + fmtNum(c.ocfToNetProfit(), 2) + ")");
+            }
+            if (c.goodwillRatio() != null && c.goodwillRatio() >= 15.0) {
+                flags.add("商誉占净资产偏高(" + fmtNum(c.goodwillRatio(), 1) + "%)");
+            }
+            if (c.receivableRatio() != null && c.receivableRatio() >= 25.0) {
+                flags.add("应收占比偏高(" + fmtNum(c.receivableRatio(), 1) + "%)");
+            }
+            if (c.debtRatio() != null && c.debtRatio() >= 60.0) {
+                flags.add("资产负债率偏高(" + fmtNum(c.debtRatio(), 1) + "%)");
+            }
+            if (c.profitCagr3y() != null && c.profitCagr3y() < 0) {
+                flags.add("3年净利CAGR为负(" + fmtNum(c.profitCagr3y(), 1) + "%)");
+            }
         }
         if (c.warnings() != null) {
             for (String w : c.warnings()) {
@@ -227,12 +286,12 @@ public class ScreenerAiCompareService {
         }
 
         String qualityTag = flags.isEmpty()
-                ? "财报指标较健康"
+                ? (c.isEtf() ? "规则排雷较健康" : "财报指标较健康")
                 : ("需核查 " + flags.size() + " 项风险");
 
         String headline = (news != null && !news.isEmpty() && news.get(0).news() != null)
                 ? ("[" + news.get(0).news().polarityLabel() + "] " + news.get(0).news().title())
-                : "近7日无直接个股快讯";
+                : (c.isEtf() ? "近7日无直接赛道快讯" : "近7日无直接个股快讯");
 
         return new CandidateBrief(
                 c.code(), name, industry, bucketLabel,

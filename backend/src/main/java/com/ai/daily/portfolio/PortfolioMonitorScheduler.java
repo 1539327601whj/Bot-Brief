@@ -42,7 +42,7 @@ public class PortfolioMonitorScheduler {
         runSession(PortfolioBriefingDTO.SESSION_MIDDAY, "午间盘中");
     }
 
-    @Scheduled(cron = "0 20 15 * * MON-FRI", zone = "Asia/Shanghai")
+    @Scheduled(cron = "0 38 15 * * MON-FRI", zone = "Asia/Shanghai")
     public void runPostMarketBriefing() {
         runSession(PortfolioBriefingDTO.SESSION_POST_MARKET, "盘后复盘");
     }
@@ -111,9 +111,8 @@ public class PortfolioMonitorScheduler {
         }
         try {
             int count = portfolioService.dispatchIntradayHighRiskAlerts();
-            int condAlerts = analyticsService.checkAndPushConditionAlerts();
-            if (count > 0 || condAlerts > 0) {
-                log.info("{}个人持仓风控与条件预警完成：高优风控 {} 位、条件闹钟 {} 位", label, count, condAlerts);
+            if (count > 0) {
+                log.info("{}个人持仓高优风控巡检完成：触达 {} 位用户", label, count);
             }
         } catch (Exception e) {
             log.warn("{}个人持仓高优风控巡检异常: {}", label, e.getMessage());

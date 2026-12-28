@@ -170,9 +170,8 @@ public class ScreenerPrefetchTask implements ApplicationRunner {
             // 而读侧只在周五找它（见 ScreenerPrefetchPolicy），等于白打 4 次外呼。
             // 定时那两条 cron 已经限了 MON-FRI，这里的判断是给启动补跑兜底：
             // 免得「哪天把 cron 改宽了」时这条保护也跟着一起消失。
-            if (!force && (today.getDayOfWeek() == DayOfWeek.SATURDAY
-                    || today.getDayOfWeek() == DayOfWeek.SUNDAY)) {
-                log.debug("周末不预取 date={}", today);
+            if (!force && !ChinaTradingCalendar.isTradingDay(today)) {
+                log.debug("非交易日不预取 date={} reason={}", today, ChinaTradingCalendar.nonTradingReason(today));
                 return;
             }
             if (!force && prefetchService.hasPrefetchedOn(today)) {

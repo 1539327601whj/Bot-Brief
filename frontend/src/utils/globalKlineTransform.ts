@@ -574,6 +574,40 @@ export function computeTightFlowAxisBounds(
   return { min: -bottom, max: top }
 }
 
+/**
+ * 对齐资金流副图左右双纵轴（左轴单日净流、右轴 5 日累计）的 0 刻度线：
+ * 保留各自独立量纲不压扁单日柱子，同时保证两轴负半区占比严格一致，使 0 轴在视觉上完全重合。
+ */
+export function alignDualFlowAxisBounds(
+  leftMin: number,
+  leftMax: number,
+  rightMin: number,
+  rightMax: number,
+  mode: FlowScaleMode,
+): { left: { min: number; max: number }; right: { min: number; max: number } } {
+  const lb = computeTightFlowAxisBounds(leftMin, leftMax, mode)
+  const rb = computeTightFlowAxisBounds(rightMin, rightMax, mode)
+  const lSpan = lb.max - lb.min
+  const rSpan = rb.max - rb.min
+  if (lSpan <= 0 || rSpan <= 0) {
+    return { left: lb, right: rb }
+  }
+  const lNegFrac = Math.max(0.08, Math.min(0.92, -lb.min / lSpan))
+  const rNegFrac = Math.max(0.08, Math.min(0.92, -rb.min / rSpan))
+  // 取两者偏居中且能覆盖两轴极值的统一零线比例
+  const negFrac = Math.max(0.12, Math.min(0.88, (lNegFrac + rNegFrac) / 2))
+  const posFrac = 1 - negFrac
+
+  const expand = (b: { min: number; max: number }) => {
+    const reqSpan = Math.max(b.max / posFrac, -b.min / negFrac)
+    return {
+      min: -(reqSpan * negFrac),
+      max: reqSpan * posFrac,
+    }
+  }
+  return { left: expand(lb), right: expand(rb) }
+}
+
 export interface HorizonRangeStats {
   /** 区间展示前缀：近 1 年 / 近 2 年 / 近 3 年 / 近 5 年 / 全部历史 */
   windowLabel: string

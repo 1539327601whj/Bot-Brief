@@ -271,4 +271,77 @@ class PortfolioAnalyticsServiceTest {
         assertTrue(res.hiddenOverlaps().get(0).combinedWeightPct().compareTo(new BigDecimal("20.0")) > 0);
         assertFalse(res.summaryNote().contains("未发现重叠"));
     }
+
+    @Test
+    void tradeDiffCalculatesImpliedAddPriceAndUsesLivePriceForReduceAndSellAll() {
+        LocalDate d = LocalDate.of(2026, 12, 24);
+        LocalDateTime now = d.atTime(15, 0);
+        List<HoldingRow> before = List.of(
+                new HoldingRow(1L, 1L, "ETF:510300", "510300", "ETF", "SH", "沪深300ETF", "csi300",
+                        1000L, 1000L, new BigDecimal("4.0000"), new BigDecimal("4000.00"), null, "THS", null, now),
+                new HoldingRow(2L, 1L, "ETF:159915", "159915", "ETF", "SZ", "创业板ETF", "chinext",
+                        2000L, 2000L, new BigDecimal("2.0000"), new BigDecimal("4000.00"), null, "THS", null, now));
+        // 510300 加仓 500 份，新总成本 6200 -> 本次隐含买入价 = (6200 - 4000) / 500 = 4.4000（而非摊薄均价 4.1333）
+        // 159915 清仓，现价 2.65 -> 参考卖出价 2.6500
+        List<HoldingRow> after = List.of(
+                new HoldingRow(1L, 1L, "ETF:510300", "510300", "ETF", "SH", "沪深300ETF", "csi300",
+                        1500L, 1500L, new BigDecimal("4.1333"), new BigDecimal("6200.00"), null, "THS", null, now));
+
+        List<TradeLogRow> diffs = PortfolioAnalyticsService.computeTradeDiffs(
+                1L, d, before, after, "THS_CSV", Map.of("159915", new BigDecimal("2.65")));
+        TradeLogRow addRow = diffs.stream().filter(x -> "ADD".equals(x.actionType())).findFirst().orElseThrow();
+        TradeLogRow sellRow = diffs.stream().filter(x -> "SELL_ALL".equals(x.actionType())).findFirst().orElseThrow();
+        assertEquals(0, new BigDecimal("4.4000").compareTo(addRow.refPrice()));
+        assertEquals(0, new BigDecimal("2200.00").compareTo(addRow.estAmount()));
+        assertEquals(0, new BigDecimal("2.6500").compareTo(sellRow.refPrice()));
+        assertEquals(0, new BigDecimal("5300.00").compareTo(sellRow.estAmount()));
+    }
+
+    @Test
+    void recordDailySnapshotKeepsContinuityOn1459CloseAndIntradayAdd() {
+        var analyticsRepo = org.mockito.Mockito.mock(PortfolioAnalyticsRepository.class);
+        LocalDate tradeDate = LocalDate.of(2026, 12, 24);
+        var fixedClock = java.time.Clock.fixed(
+                tradeDate.atTime(15, 25).atZone(java.time.ZoneId.of("Asia/Shanghai")).toInstant(),
+                java.time.ZoneId.of("Asia/Shanghai"));
+        var service = new PortfolioAnalyticsService(analyticsRepo, null, null, null, null, null, null, null, fixedClock);
+
+        // 模拟今日 510300 原持 1000 份，盘中加仓至 1500 份，昨收 4.00 -> 今收 4.10（存量份额日盈亏应保守记 +100，而非 +150，且不置 null 断档！）
+        org.mockito.Mockito.when(analyticsRepo.hasTradesOn(1L, tradeDate)).thenReturn(true);
+        org.mockito.Mockito.when(analyticsRepo.listTradeLogs(1L, 80)).thenReturn(List.of(
+                new TradeLogRow(1L, 1L, tradeDate, "ETF:510300", "510300", "ETF", "沪深300ETF",
+                        "ADD", 500L, 1000L, 1500L, new BigDecimal("4.05"), new BigDecimal("2025"),
+                        new BigDecimal("4.00"), new BigDecimal("4.0167"), "MANUAL", "加仓", null)));
+
+        HoldingView h = new HoldingView(1L, "ETF:510300", "510300", "ETF", "SH", "沪深300ETF", "csi300", "宽基",
+                1500L, 1500L, new BigDecimal("4.0167"), new BigDecimal("6025"), new BigDecimal("4.10"),
+                new BigDecimal("4.00"), new BigDecimal("2.50"), null, null,
+                new BigDecimal("6150"), new BigDecimal("125"), new BigDecimal("2.07"), new BigDecimal("150"),
+                new BigDecimal("100"), "MANUAL", null, null, null);
+        // 尾盘冷门 14:59 最后一笔成交同样应允许记录收盘快照
+        PortfolioOverviewView ov = new PortfolioOverviewView(false, false, null, new BigDecimal("6150"),
+                new BigDecimal("6150"), new BigDecimal("6025"), BigDecimal.ZERO, new BigDecimal("100"),
+                new BigDecimal("125"), new BigDecimal("2.07"), new BigDecimal("150"), new BigDecimal("2.50"),
+                1, 1, "腾讯", "2026-12-24 14:59", null, List.of(), List.of(), List.of(h), List.of(), List.of(), null, null);
+
+        assertTrue(service.recordDailySnapshot(1L, ov));
+        var captor = org.mockito.ArgumentCaptor.forClass(DailySnapshotRow.class);
+        org.mockito.Mockito.verify(analyticsRepo).upsertDailySnapshot(captor.capture());
+        assertEquals(0, new BigDecimal("100.00").compareTo(captor.getValue().dayPnl()));
+    }
+
+    @Test
+    void cninfoClassifierRetainsImportantResolutionsAbnormalTradingAndGuarantees() {
+        var r1 = CninfoAnnouncementService.classifyImportantAnnouncement("关于董事会审议重大资产重组方案的决议公告");
+        assertNotNull(r1);
+        assertEquals("并购重组", r1.category());
+
+        var r2 = CninfoAnnouncementService.classifyImportantAnnouncement("某公司股票交易异常波动公告");
+        assertNotNull(r2);
+        assertEquals("BEARISH", r2.polarity());
+
+        var r3 = CninfoAnnouncementService.classifyImportantAnnouncement("关于子公司违规担保事项的提示性公告");
+        assertNotNull(r3);
+        assertEquals("BEARISH", r3.polarity());
+    }
 }

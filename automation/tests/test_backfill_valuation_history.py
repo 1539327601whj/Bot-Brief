@@ -342,8 +342,8 @@ class PostBatchTests(unittest.TestCase):
             def json():
                 return {"code": 200, "message": "ok", "data": None}
 
-        def fake_post(url, json=None, headers=None, timeout=None):
-            captured.update(url=url, json=json, headers=headers)
+        def fake_post(url, json=None, headers=None, timeout=None, proxies=None):
+            captured.update(url=url, json=json, headers=headers, proxies=proxies)
             return Resp()
 
         with patch.object(bf.requests, "post", fake_post):
@@ -353,6 +353,7 @@ class PostBatchTests(unittest.TestCase):
         self.assertTrue(captured["url"].endswith("/api/market-valuations/ingest-batch"))
         self.assertEqual(captured["headers"]["X-Ingest-Token"], "secret")
         self.assertEqual(captured["json"], [{"indexCode": "SH000300"}])
+        self.assertEqual(captured["proxies"], {"http": None, "https": None})
 
     def test_a_transport_error_is_a_false_not_an_exception(self):
         with patch.object(bf.requests, "post", side_effect=OSError("boom")):

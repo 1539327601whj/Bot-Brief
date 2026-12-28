@@ -521,7 +521,10 @@ public class KlinePeValuationResolver {
             String asOf = liveQuote.quoteTime() != null
                     ? liveQuote.quoteTime().toLocalDate().toString()
                     : today.toString();
-            String msg = (screenerCache != null && screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY))
+            boolean dcCooling = screenerCache != null
+                    && (screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER)
+                    || screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY));
+            String msg = dcCooling
                     ? "东财估值分析源当前处于限流冷却，暂展示腾讯实时 PE(TTM)，冷却结束后自动补齐 1/3/5/10 年 PE 分位。"
                     : "本地数仓暂无该股历史 PE 序列，当前展示腾讯实时 PE(TTM) 参考。";
             return GlobalBenchmarkKlineRules.peSnapshotOnly(
@@ -556,7 +559,9 @@ public class KlinePeValuationResolver {
         if (!coldMiss && !stale) {
             return existingRows;
         }
-        if (screenerCache != null && screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)) {
+        if (screenerCache != null
+                && (screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER)
+                || screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY))) {
             return existingRows;
         }
 
@@ -616,9 +621,9 @@ public class KlinePeValuationResolver {
             return new ArrayList<>(merged.values());
         } catch (MarketDataException.MarketDataRateLimitedException e) {
             if (screenerCache != null) {
-                screenerCache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY);
+                screenerCache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER);
             }
-            log.warn("K 线终端按需拉取个股 PE 触发限流，已进入冷却 code={}", code);
+            log.warn("K 线终端按需拉取个股 PE 触发限流，已进入 datacenter 子域冷却 code={}", code);
             return existingRows;
         } catch (Exception e) {
             log.debug("K 线终端按需拉取个股 PE 跳过 code={}: {}", code, e.getMessage());

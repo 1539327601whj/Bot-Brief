@@ -3,28 +3,36 @@ package com.ai.daily.backtest;
 import com.ai.daily.backtest.StrategyBacktestDTO.EtfOption;
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
+import com.ai.daily.screener.ChinaTradingCalendar;
 import com.ai.daily.screener.EtfPriceSeriesSelector;
+import com.ai.daily.screener.GlobalBenchmarkKlineRepository;
 import com.ai.daily.screener.IndexFundPool;
+import com.ai.daily.screener.MarketQuotesKlineRepository;
 import com.ai.daily.screener.v2.EtfLiveKlineService;
 import com.ai.daily.service.EtfPriceHistoryService;
 import com.ai.daily.service.MarketValuationHistoryService;
 import com.ai.daily.warehouse.InstrumentCode;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -36,7 +44,6 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class BacktestDataService {
 
     private static final Pattern ETF_CODE_PATTERN = Pattern.compile("^\\d{6}$");
@@ -53,6 +60,36 @@ public class BacktestDataService {
     private final EtfLiveKlineService etfLiveKlineService;
     private final MarketValuationHistoryService valuationHistoryService;
     private final IndexFundPool indexFundPool;
+    @Nullable
+    private final MarketQuotesKlineRepository marketQuotesKlineRepository;
+    /** 记录已做过长历史回补的 ETF（避免对次新 ETF 反复触发翻页抓取），按上限 512 防止无界膨胀。 */
+    private final Map<String, LocalDate> longBackfillChecked = new ConcurrentHashMap<>();
+
+    @Autowired
+    public BacktestDataService(
+            WarehouseRepository warehouseRepository,
+            EtfPriceHistoryService etfPriceHistoryService,
+            EtfLiveKlineService etfLiveKlineService,
+            MarketValuationHistoryService valuationHistoryService,
+            IndexFundPool indexFundPool,
+            @Nullable MarketQuotesKlineRepository marketQuotesKlineRepository) {
+        this.warehouseRepository = warehouseRepository;
+        this.etfPriceHistoryService = etfPriceHistoryService;
+        this.etfLiveKlineService = etfLiveKlineService;
+        this.valuationHistoryService = valuationHistoryService;
+        this.indexFundPool = indexFundPool;
+        this.marketQuotesKlineRepository = marketQuotesKlineRepository;
+    }
+
+    public BacktestDataService(
+            WarehouseRepository warehouseRepository,
+            EtfPriceHistoryService etfPriceHistoryService,
+            EtfLiveKlineService etfLiveKlineService,
+            MarketValuationHistoryService valuationHistoryService,
+            IndexFundPool indexFundPool) {
+        this(warehouseRepository, etfPriceHistoryService, etfLiveKlineService,
+                valuationHistoryService, indexFundPool, null);
+    }
 
     public record PreparedMarketData(
             Map<String, Object> marketData,
@@ -99,12 +136,31 @@ public class BacktestDataService {
             String displayName = resolveName(code, poolFund, dbInst);
             List<WarehouseRows.PriceBar> bars = loadBestLocalBars(etf, warmupFrom, effectiveEnd);
 
+            LocalDate listDate = dbInst.map(WarehouseRows.Instrument::listDate).orElse(null);
+            boolean coveredSinceListing = listDate != null && !bars.isEmpty()
+                    && !bars.get(0).tradeDate().isAfter(listDate.plusDays(15));
+            LocalDate lastChecked = longBackfillChecked.get(code);
+            boolean checkedRecently = lastChecked != null && !lastChecked.isBefore(today.minusDays(7));
             boolean needsLongBackfill = bars.isEmpty()
-                    || (bars.size() < 600 && bars.get(0).tradeDate().isAfter(startDate.plusDays(20)));
+                    || (!coveredSinceListing && !checkedRecently && bars.get(0).tradeDate().isAfter(startDate.plusDays(20)));
+
+            LocalDateTime nowTs = LocalDateTime.now(SHANGHAI);
+            LocalDate expectedClosed = (ChinaTradingCalendar.isTradingDay(today)
+                    && !nowTs.toLocalTime().isBefore(LocalTime.of(15, 10)))
+                    ? today
+                    : ChinaTradingCalendar.previousTradingDay(today);
+            LocalDate expectedTail = effectiveEnd.isBefore(expectedClosed) ? effectiveEnd : expectedClosed;
             boolean needsTailRefresh = !bars.isEmpty()
-                    && ChronoUnit.DAYS.between(bars.get(bars.size() - 1).tradeDate(), effectiveEnd) > 5;
+                    && (bars.get(bars.size() - 1).tradeDate().isBefore(expectedTail)
+                    && (ChronoUnit.DAYS.between(bars.get(bars.size() - 1).tradeDate(), effectiveEnd) > 5
+                    || (effectiveEnd.equals(today) && ChinaTradingCalendar.isTradingDay(today)
+                    && !nowTs.toLocalTime().isBefore(LocalTime.of(15, 10)))));
 
             if (needsLongBackfill || needsTailRefresh) {
+                if (needsLongBackfill) {
+                    if (longBackfillChecked.size() >= 512) longBackfillChecked.clear();
+                    longBackfillChecked.put(code, today);
+                }
                 List<WarehouseRows.PriceBar> fetched = etfLiveKlineService.fetchAndStore(
                         etf, displayName, needsLongBackfill);
                 if (!fetched.isEmpty()) {
@@ -216,13 +272,52 @@ public class BacktestDataService {
             log.debug("读取 etf_price_history 跳过 {}: {}", etf.rawCode(), e.getMessage());
         }
 
-        boolean preferHistory = EtfPriceSeriesSelector.preferCandidate(
+        List<WarehouseRows.PriceBar> best = warehouseBars;
+        if (EtfPriceSeriesSelector.preferCandidate(
                 historyBars.isEmpty() ? null : historyBars.get(historyBars.size() - 1).tradeDate(),
                 historyBars.size(),
-                warehouseBars.isEmpty() ? null : warehouseBars.get(warehouseBars.size() - 1).tradeDate(),
-                warehouseBars.size()
-        );
-        return preferHistory ? historyBars : warehouseBars;
+                best.isEmpty() ? null : best.get(best.size() - 1).tradeDate(),
+                best.size())) {
+            best = historyBars;
+        }
+
+        // 第三路：复用 15:15 已落库的 market_quotes_kline_daily（全历史前复权日 K），避免 15:25/15:48 模拟盘滞后 T-1
+        List<WarehouseRows.PriceBar> quotesBars = loadMarketQuotesBars(etf, from, to);
+        if (EtfPriceSeriesSelector.preferCandidate(
+                quotesBars.isEmpty() ? null : quotesBars.get(quotesBars.size() - 1).tradeDate(),
+                quotesBars.size(),
+                best.isEmpty() ? null : best.get(best.size() - 1).tradeDate(),
+                best.size())) {
+            best = quotesBars;
+        }
+        return best;
+    }
+
+    private List<WarehouseRows.PriceBar> loadMarketQuotesBars(InstrumentCode etf, LocalDate from, LocalDate to) {
+        if (marketQuotesKlineRepository == null || etf == null || etf.market() == null || etf.market().isBlank()) {
+            return List.of();
+        }
+        String sym = etf.market().toLowerCase(Locale.ROOT) + etf.rawCode();
+        try {
+            List<GlobalBenchmarkKlineRepository.DailyBarRow> rows =
+                    marketQuotesKlineRepository.findFromAsc(sym, from, sym);
+            if (rows == null || rows.isEmpty()) return List.of();
+            List<WarehouseRows.PriceBar> out = new ArrayList<>(rows.size());
+            for (GlobalBenchmarkKlineRepository.DailyBarRow r : rows) {
+                if (r == null || r.tradeDate() == null || r.tradeDate().isAfter(to)
+                        || r.closePrice() == null || r.closePrice().signum() <= 0) {
+                    continue;
+                }
+                out.add(new WarehouseRows.PriceBar(
+                        etf.key(), r.tradeDate(), EtfPriceSeriesSelector.QFQ,
+                        r.openPrice(), r.highPrice(), r.lowPrice(), r.closePrice(),
+                        r.volume(), null, null, r.pctChange(), r.source(), r.fetchedAt()));
+            }
+            return out;
+        } catch (RuntimeException e) {
+            log.debug("读取 market_quotes_kline_daily 跳过 {}: {}", sym, e.getMessage());
+            return List.of();
+        }
     }
 
     private static List<WarehouseRows.PriceBar> sameSourceWarehouseBars(List<WarehouseRows.PriceBar> rows) {

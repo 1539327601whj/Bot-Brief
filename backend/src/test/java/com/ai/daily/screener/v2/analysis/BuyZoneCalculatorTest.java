@@ -4,6 +4,7 @@ import com.ai.daily.screener.v2.FactsSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -108,5 +109,42 @@ class BuyZoneCalculatorTest {
         BuyZone first = InvestmentAnalysisService.analyze(facts, AnalysisFixtures.TODAY).buyZone();
         BuyZone second = InvestmentAnalysisService.analyze(facts, AnalysisFixtures.TODAY).buyZone();
         assertThat(first).isEqualTo(second);
+    }
+
+    @Test
+    void fairlyValuedEtfEntersInZoneInsteadOfForcedAboveZone() {
+        // 构造回踩至 MA20/MA60 附近横盘、且 PE(10.5) 落在历史 q25(10)–q40(11) 区间内的 ETF：
+        // 估值反推 [3.810, 4.190]，现价 4.000 同时落在估值锚与技术支撑带内，必须返回 IN_ZONE。
+        FactsSnapshot base = AnalysisFixtures.etf();
+        List<com.ai.daily.warehouse.WarehouseRows.PriceBar> flatBars = new java.util.ArrayList<>();
+        List<com.ai.daily.warehouse.WarehouseRows.PriceBar> orig = base.prices().data();
+        for (int i = 0; i < orig.size(); i++) {
+            var b = orig.get(i);
+            BigDecimal close = BigDecimal.valueOf(4.000 + ((i % 4) - 1.5) * 0.02);
+            flatBars.add(new com.ai.daily.warehouse.WarehouseRows.PriceBar(
+                    b.instrumentCode(), b.tradeDate(), b.adjType(),
+                    close, close.add(BigDecimal.valueOf(0.03)), close.subtract(BigDecimal.valueOf(0.03)),
+                    close, b.volume(), b.amount(), b.turnoverRate(), b.pctChange(), b.source(), b.fetchedAt()));
+        }
+        FactsSnapshot.IndexValuation v0 = base.indexValuation().data();
+        FactsSnapshot.IndexValuation inZoneVal = new FactsSnapshot.IndexValuation(
+                v0.source(), v0.sourceLabel(), v0.percentileMethod(),
+                BigDecimal.valueOf(10.5), BigDecimal.valueOf(30),
+                v0.peQ25(), v0.peQ40(), v0.peMedian(), v0.pbPercentile(),
+                v0.tradeDate(), v0.historyLength(), v0.historyFrom(), v0.historyTo());
+        FactsSnapshot inZoneEtf = new FactsSnapshot(
+                base.inputCode(), base.instrument(), base.identity(), base.quote(), base.fundProfile(),
+                com.ai.daily.screener.v2.FactsSnapshot.Domain.ok(flatBars, AnalysisFixtures.PRICE_AS_OF.toString()),
+                base.valuations(),
+                com.ai.daily.screener.v2.FactsSnapshot.Domain.ok(inZoneVal, AnalysisFixtures.PRICE_AS_OF.toString()),
+                base.financials(), base.moneyflow(),
+                base.indexProfile(), base.industry(), base.events(),
+                base.syncPending(), base.retryAfterMs(), base.fromCache(),
+                base.snapshotId(), base.snapshotAt(), base.etfResearch());
+        BuyZone zone = InvestmentAnalysisService.analyze(inZoneEtf, AnalysisFixtures.TODAY).buyZone();
+
+        assertThat(zone.status()).isEqualTo("IN_ZONE");
+        assertThat(zone.low()).isLessThanOrEqualTo(BigDecimal.valueOf(4.000));
+        assertThat(zone.high()).isGreaterThanOrEqualTo(BigDecimal.valueOf(4.000));
     }
 }

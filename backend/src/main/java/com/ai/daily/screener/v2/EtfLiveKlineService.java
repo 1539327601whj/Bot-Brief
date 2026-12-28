@@ -181,19 +181,27 @@ public class EtfLiveKlineService {
 
         if (byDate.isEmpty()) {
             if (incomplete) {
-                failureUntil.put(code, now + FAILURE_TTL_MS);
+                putFailureUntil(code, now + FAILURE_TTL_MS, now);
             }
             return List.of();
         }
         if (incomplete) {
             // 拿到了连续的一段，但后面没翻完：保留数据，同时压住十分钟内的重复外呼。
-            failureUntil.put(code, now + FAILURE_TTL_MS);
+            putFailureUntil(code, now + FAILURE_TTL_MS, now);
         }
 
         LocalDateTime fetchedAt = LocalDateTime.now(SHANGHAI);
         List<EtfPriceHistoryIngestDTO> dtos = toIngest(etf, fundName, byDate, fetchedAt);
         persist(code, dtos);
         return toPriceBars(etf, byDate, fetchedAt);
+    }
+
+    private void putFailureUntil(String code, long untilMs, long nowMs) {
+        if (failureUntil.size() >= 400) {
+            failureUntil.entrySet().removeIf(e -> e.getValue() <= nowMs);
+            if (failureUntil.size() >= 400) failureUntil.clear();
+        }
+        failureUntil.put(code, untilMs);
     }
 
     /**

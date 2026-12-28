@@ -164,6 +164,7 @@ public class SharedRateLimitStore {
             case "eastmoney" -> "eastmoney:interactive";
             case "eastmoney-kline" -> "eastmoney:push2his";
             case "eastmoney-datacenter" -> "eastmoney:datacenter-web";
+            case "eastmoney-fund" -> "eastmoney:fund";
             case "eastmoney-notice" -> "eastmoney:notice";
             case "eastmoney-news" -> "eastmoney:search";
             default -> key;

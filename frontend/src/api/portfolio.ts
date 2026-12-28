@@ -99,6 +99,7 @@ export interface UpsertHoldingRequest {
   avgCost: number
   totalCost?: number | null
   note?: string
+  skipTradeLog?: boolean
 }
 
 export interface ImportCodeCandidate {
@@ -877,4 +878,90 @@ export async function fetchPortfolioAnnouncements(days = 30, refresh = false): P
     timeout: 45_000,
   })
   return unwrap(res.data, '加载巨潮官方公告失败')
+}
+
+// ------------------------------------------------------------------
+// V33: 交易纪律（买入逻辑 / 补仓跌幅台阶 / 冷静期）与出入金/分红/已实现盈亏账本
+// ------------------------------------------------------------------
+
+export interface HoldingDisciplineItem {
+  rawCode: string
+  name: string
+  thesis: string | null
+  addStepPct: number
+  minAddIntervalDays: number
+  maxWeightPct: number | null
+  lastBuyDate: string | null
+  lastBuyPrice: number | null
+  daysSinceLastBuy: number | null
+  dropFromLastBuyPct: number | null
+  inCooldown: boolean
+  cooldownNotice: string
+  updatedAt: string | null
+}
+
+export interface CashflowItemView {
+  id: number
+  flowDate: string
+  flowType: 'DEPOSIT' | 'WITHDRAW' | 'DIVIDEND' | 'REALIZED_PNL' | string
+  flowTypeLabel: string
+  rawCode: string | null
+  name: string | null
+  amount: number
+  note: string | null
+  createdAt: string
+}
+
+export interface LedgerSummary {
+  totalDeposit: number
+  totalWithdraw: number
+  netCashIn: number
+  totalDividend: number
+  totalRealizedPnl: number
+  currentUnrealizedPnl: number
+  trueTotalReturnYuan: number
+}
+
+export interface DisciplineDashboardView {
+  plans: HoldingDisciplineItem[]
+  cashflows: CashflowItemView[]
+  summary: LedgerSummary
+}
+
+export interface UpsertHoldingPlanRequest {
+  rawCode: string
+  name?: string
+  thesis?: string
+  addStepPct?: number
+  minAddIntervalDays?: number
+  maxWeightPct?: number | null
+}
+
+export interface CreateCashflowRequest {
+  flowDate?: string
+  flowType: 'DEPOSIT' | 'WITHDRAW' | 'DIVIDEND' | 'REALIZED_PNL'
+  rawCode?: string
+  name?: string
+  amount: number
+  note?: string
+}
+
+export async function fetchPortfolioDiscipline(): Promise<DisciplineDashboardView> {
+  const res = await api.get<ApiEnvelope<DisciplineDashboardView>>('/portfolio/discipline')
+  return unwrap(res.data, '加载实盘交易纪律与账本失败')
+}
+
+export async function upsertPortfolioHoldingPlan(req: UpsertHoldingPlanRequest): Promise<DisciplineDashboardView> {
+  const res = await api.put<ApiEnvelope<DisciplineDashboardView>>('/portfolio/discipline/plan', req)
+  return unwrap(res.data, '保存交易纪律计划失败')
+}
+
+export async function addPortfolioCashflow(req: CreateCashflowRequest): Promise<DisciplineDashboardView> {
+  const res = await api.post<ApiEnvelope<DisciplineDashboardView>>('/portfolio/discipline/cashflow', req)
+  return unwrap(res.data, '登记资金/分红账本失败')
+}
+
+export async function deletePortfolioCashflow(id: number): Promise<DisciplineDashboardView> {
+  const res = await api.delete<ApiEnvelope<DisciplineDashboardView>>(`/portfolio/discipline/cashflow/${id}`)
+  return unwrap(res.data, '删除账本记录失败')
 }
