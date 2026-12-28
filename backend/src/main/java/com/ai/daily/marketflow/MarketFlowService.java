@@ -8,11 +8,13 @@ import com.ai.daily.marketflow.MarketFlowDTO.*;
 import com.ai.daily.marketflow.MarketFlowRepository.EtfDailyAmountBar;
 import com.ai.daily.marketflow.MarketFlowRepository.EtfPriceRef;
 import com.ai.daily.screener.ChinaTradingCalendar;
+import com.ai.daily.screener.GlobalBenchmarkKlineRepository.DailyBarRow;
 import com.ai.daily.screener.IndexFundPool;
 import com.ai.daily.screener.MarketDataClient;
 import com.ai.daily.screener.MarketPulseClient;
 import com.ai.daily.screener.MarketPulseRuleEngine.RawBreadthFlow;
 import com.ai.daily.screener.MarketPulseRuleEngine.RawQuote;
+import com.ai.daily.screener.MarketQuotesKlineRepository;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
 import lombok.extern.slf4j.Slf4j;
@@ -56,6 +58,13 @@ public class MarketFlowService {
     private static final int COMPLETE_EXCHANGE_ETF_MIN_COUNT = 135;
     private static final int SSE_COLD_BACKFILL_DAYS = 10;
     private static final int HISTORY_TARGET_YEARS = 2;
+    private static final LocalDate FULL_TURNOVER_START_DATE = LocalDate.of(2010, 1, 1);
+    private static final int MAX_DISPLAY_DAYS = 5000;
+    private static final List<String> FALLBACK_BROAD_ETF_CODES = List.of(
+            "510300", "510310", "510330", "159919",
+            "510500", "512100", "159845",
+            "159915", "588000", "588080", "510050"
+    );
 
     private final MarketFlowRepository repository;
     private final MarketFlowClient client;
@@ -63,6 +72,8 @@ public class MarketFlowService {
     private final IndexFundPool indexFundPool;
     @Nullable
     private final WarehouseRepository warehouseRepository;
+    @Nullable
+    private final MarketQuotesKlineRepository klineRepository;
 
     private final AtomicBoolean historyBackfillRunning = new AtomicBoolean(false);
     private final AtomicBoolean syncAllRunning = new AtomicBoolean(false);
@@ -80,12 +91,24 @@ public class MarketFlowService {
             MarketFlowClient client,
             MarketPulseClient pulseClient,
             IndexFundPool indexFundPool,
-            @Nullable WarehouseRepository warehouseRepository) {
+            @Nullable WarehouseRepository warehouseRepository,
+            @Nullable MarketQuotesKlineRepository klineRepository) {
         this.repository = repository;
         this.client = client;
         this.pulseClient = pulseClient;
         this.indexFundPool = indexFundPool;
         this.warehouseRepository = warehouseRepository;
+        this.klineRepository = klineRepository;
+    }
+
+    /** 兼容 5 参单测构造器。 */
+    public MarketFlowService(
+            MarketFlowRepository repository,
+            MarketFlowClient client,
+            MarketPulseClient pulseClient,
+            IndexFundPool indexFundPool,
+            @Nullable WarehouseRepository warehouseRepository) {
+        this(repository, client, pulseClient, indexFundPool, warehouseRepository, null);
     }
 
     /** 兼容 4 参单测构造器。 */
@@ -94,7 +117,7 @@ public class MarketFlowService {
             MarketFlowClient client,
             MarketPulseClient pulseClient,
             IndexFundPool indexFundPool) {
-        this(repository, client, pulseClient, indexFundPool, null);
+        this(repository, client, pulseClient, indexFundPool, null, null);
     }
 
     /** 温和定量历史回补结果报告。 */
@@ -117,17 +140,23 @@ public class MarketFlowService {
     // =========================================================================
 
     public LedgerDashboard dashboard(int requestedDays) {
-        int displayDays = Math.max(20, Math.min(requestedDays, 260));
-        // 多读 260 天以保证 1 年历史分位与 20 日均线准确
-        List<MarketFlowRow> allMarketRows = repository.findRecentMarketDays(Math.max(280, displayDays + 30));
-        MarketOverview marketOverview = buildMarketOverview(allMarketRows, displayDays);
+        boolean fullHistory = requestedDays <= 0;
+        int displayDays = fullHistory ? MAX_DISPLAY_DAYS : Math.max(20, Math.min(requestedDays, MAX_DISPLAY_DAYS));
+        // 多读 30 天以保证 20 日均线与 1 年历史分位准确
+        int fetchLimit = fullHistory ? MAX_DISPLAY_DAYS : Math.min(MAX_DISPLAY_DAYS, Math.max(280, displayDays + 30));
+        List<MarketFlowRow> allMarketRows = repository.findRecentMarketDays(fetchLimit);
 
         LocalDate today = LocalDate.now(CN);
+        LocalDate seriesStartDate = allMarketRows.isEmpty()
+                ? today.minusDays(400)
+                : allMarketRows.get(Math.max(0, allMarketRows.size() - displayDays)).tradeDate();
+        LocalDate sectorFrom = seriesStartDate.isBefore(today.minusDays(400)) ? seriesStartDate : today.minusDays(400);
+
         List<EtfShareFlowRow> recentEtfRows = repository.findEtfShareFlowsSince(today.minusDays(90));
         EtfFlowOverview etfOverview = buildEtfFlowOverview(recentEtfRows);
 
         List<SectorFlowRecord> industryRows = repository.findSectorFlowsSince(
-                MarketFlowRules.SCOPE_A_INDUSTRY, today.minusDays(400));
+                MarketFlowRules.SCOPE_A_INDUSTRY, sectorFrom);
         SectorCrowdingOverview industryOverview = buildSectorCrowding(
                 MarketFlowRules.SCOPE_A_INDUSTRY, "A股细分行业（本地预取快照）", industryRows);
 
@@ -135,6 +164,16 @@ public class MarketFlowService {
                 MarketFlowRules.SCOPE_ETF_CATEGORY, today.minusDays(400));
         SectorCrowdingOverview etfCatOverview = buildSectorCrowding(
                 MarketFlowRules.SCOPE_ETF_CATEGORY, "核心 ETF 资产赛道（本地日线）", etfCatRows);
+
+        // 零外呼补齐联动指标：宽基 ETF 每日汇总净申赎、沪深300/中证1000 收盘点位、Top5 行业成交集中度
+        Map<LocalDate, BigDecimal> broadEtfFlowByDate = repository.findDailyEtfNetFlowSum(broadEtfCodes(), seriesStartDate);
+        Map<LocalDate, BigDecimal> hs300ByDate = new HashMap<>();
+        Map<LocalDate, BigDecimal> csi1000ByDate = new HashMap<>();
+        loadIndexCloses(seriesStartDate, hs300ByDate, csi1000ByDate);
+        Map<LocalDate, BigDecimal> top5IndShareByDate = computeTopNIndustryShareByDate(industryRows, 5);
+
+        MarketOverview marketOverview = buildMarketOverview(
+                allMarketRows, displayDays, broadEtfFlowByDate, hs300ByDate, csi1000ByDate, top5IndShareByDate);
 
         List<String> notes = new ArrayList<>();
         if (allMarketRows.isEmpty()) {
@@ -240,15 +279,17 @@ public class MarketFlowService {
             return new SyncReport(now.format(TS_FMT), backfill, 0, false, 0, 0, 0, 0, 0, 0, 0, List.copyOf(notes));
         }
         try {
-            boolean needTurnoverBackfill = backfill || repository.countMarketDaysWithTurnover() < 60;
-            int turnoverWritten = syncTurnover(today, needTurnoverBackfill, notes);
+            boolean needTurnoverCold = repository.countMarketDaysWithTurnover() < 60;
+            int turnoverWritten = syncTurnover(today, backfill, needTurnoverCold, notes);
             boolean breadthUpdated = syncBreadth(now, notes);
 
-            boolean needMarginBackfill = backfill || repository.countMarketDaysWithMargin() < 60;
-            int marginWritten = syncMargin(needMarginBackfill ? 260 : 25, notes);
+            boolean needMarginCold = repository.countMarketDaysWithMargin() < 60;
+            int marginTargetDays = backfill ? 5000 : (needMarginCold ? 260 : 25);
+            int marginWritten = syncMargin(marginTargetDays, notes);
 
-            boolean needSouthboundBackfill = backfill || repository.countMarketDaysWithSouthbound() < 60;
-            int southboundWritten = syncSouthbound(needSouthboundBackfill ? 240 : 25, notes);
+            boolean needSouthboundCold = repository.countMarketDaysWithSouthbound() < 60;
+            int southTargetDays = backfill ? 3500 : (needSouthboundCold ? 240 : 25);
+            int southboundWritten = syncSouthbound(southTargetDays, notes);
 
             boolean needSseBackfill = backfill || repository.countEtfFlowDatesByExchange("SSE") < 5;
             int[] etfCounts = syncExchangeEtfShares(now, needSseBackfill, notes);
@@ -296,12 +337,12 @@ public class MarketFlowService {
                 etfCounts[0], etfCounts[1], etfCounts[2], sectorCounts[0], sectorCounts[1], List.copyOf(notes));
     }
 
-    /** 盘后收盘同步（15:40）：两市成交量/成交额 + 涨跌宽度 + 南向资金 + 本地行业拥挤度聚合。 */
+    /** 盘后收盘同步（15:25）：两市成交量/成交额（含腾讯已收盘兜底）+ 涨跌宽度 + 南向资金 + 本地行业拥挤度聚合。 */
     public SyncReport syncCloseMarket() {
         LocalDateTime now = LocalDateTime.now(CN);
         LocalDate today = now.toLocalDate();
         List<String> notes = new ArrayList<>();
-        int turnoverWritten = syncTurnover(today, repository.countMarketDaysWithTurnover() < 60, notes);
+        int turnoverWritten = syncTurnover(today, false, repository.countMarketDaysWithTurnover() < 60, notes);
         boolean breadthUpdated = syncBreadth(now, notes);
         int southboundWritten = syncSouthbound(repository.countMarketDaysWithSouthbound() < 60 ? 240 : 20, notes);
         int[] sectorCounts = refreshLocalSectorCrowding(today);
@@ -309,6 +350,21 @@ public class MarketFlowService {
         syncTrackedStockMoneyflows(false, 25, notes);
         return new SyncReport(now.format(TS_FMT), false, turnoverWritten, breadthUpdated, 0, southboundWritten,
                 0, 0, 0, sectorCounts[0], sectorCounts[1], List.copyOf(notes));
+    }
+
+    /** 晚间补充归档与校准（19:30）：用搜狐盘后终值校准当日成交额/成交量，并同步南向、两融与 ETF 官方份额。 */
+    public SyncReport syncEveningCatchup() {
+        LocalDateTime now = LocalDateTime.now(CN);
+        LocalDate today = now.toLocalDate();
+        List<String> notes = new ArrayList<>();
+        int turnoverWritten = syncTurnover(today, false, false, notes);
+        int marginWritten = syncMargin(repository.countMarketDaysWithMargin() < 60 ? 260 : 20, notes);
+        int southboundWritten = syncSouthbound(10, notes);
+        boolean needSseBackfill = repository.countEtfFlowDatesByExchange("SSE") < 5;
+        int[] etfCounts = syncExchangeEtfShares(now, needSseBackfill, notes);
+        int[] sectorCounts = refreshLocalSectorCrowding(today);
+        return new SyncReport(now.format(TS_FMT), false, turnoverWritten, false, marginWritten, southboundWritten,
+                etfCounts[0], etfCounts[1], etfCounts[2], sectorCounts[0], sectorCounts[1], List.copyOf(notes));
     }
 
     /**
@@ -590,11 +646,73 @@ public class MarketFlowService {
     // 3. 分模块采集实现
     // =========================================================================
 
-    private int syncTurnover(LocalDate today, boolean backfill, List<String> notes) {
-        LocalDate from = backfill ? today.minusDays(420) : today.minusDays(25);
+    private int syncTurnover(LocalDate today, boolean fullBackfill, boolean coldStartBackfill, List<String> notes) {
+        LocalDate from = fullBackfill
+                ? FULL_TURNOVER_START_DATE
+                : (coldStartBackfill ? today.minusDays(420) : today.minusDays(25));
         List<DailyTurnoverBar> bars = client.fetchTurnoverHistory(from, today, notes);
-        if (bars.isEmpty()) return 0;
-        return repository.upsertTurnoverBars(bars, MarketFlowClient.SOURCE_SOHU);
+        int written = 0;
+        LocalDate latestSohuDate = null;
+        if (!bars.isEmpty()) {
+            written = repository.upsertTurnoverBars(bars, MarketFlowClient.SOURCE_SOHU);
+            for (DailyTurnoverBar b : bars) {
+                if (b.tradeDate() != null && (latestSohuDate == null || b.tradeDate().isAfter(latestSohuDate))) {
+                    latestSohuDate = b.tradeDate();
+                }
+            }
+        }
+        // 搜狐盘后日线常延迟至晚间更新：若交易日已过 15:00 且搜狐尚无当日条，使用腾讯已收盘报价实时兜底当日记录（19:30 再由搜狐校准）
+        LocalTime nowTime = LocalTime.now(CN);
+        if (ChinaTradingCalendar.isTradingDay(today)
+                && nowTime.isAfter(LocalTime.of(15, 0))
+                && (latestSohuDate == null || latestSohuDate.isBefore(today))) {
+            written += syncTodayTurnoverFromLiveQuotes(today, notes);
+        }
+        return written;
+    }
+
+    private int syncTodayTurnoverFromLiveQuotes(LocalDate today, List<String> notes) {
+        if (pulseClient == null) return 0;
+        try {
+            List<String> qNotes = new ArrayList<>();
+            Map<String, RawQuote> quotes = pulseClient.fetchQuotes(
+                    List.of("sh000001", "sz399001", "bj899050"), qNotes);
+            RawQuote sh = quotes.get("sh000001");
+            RawQuote sz = quotes.get("sz399001");
+            RawQuote bj = quotes.get("bj899050");
+            if (sh == null || sz == null || sh.amountYuan() == null || sz.amountYuan() == null
+                    || sh.amountYuan().signum() <= 0 || sz.amountYuan().signum() <= 0) {
+                return 0;
+            }
+            // 严格校对报价日期就是今日，绝不把上一交易日旧行情误写成今天
+            if (sh.quoteTime() == null || sz.quoteTime() == null
+                    || !today.equals(sh.quoteTime().toLocalDate())
+                    || !today.equals(sz.quoteTime().toLocalDate())) {
+                return 0;
+            }
+            BigDecimal bjAmt = (bj != null && bj.amountYuan() != null && bj.amountYuan().signum() > 0
+                    && bj.quoteTime() != null && today.equals(bj.quoteTime().toLocalDate()))
+                    ? bj.amountYuan()
+                    : null;
+            DailyTurnoverBar todayBar = new DailyTurnoverBar(
+                    today,
+                    sh.amountYuan(),
+                    sz.amountYuan(),
+                    bjAmt,
+                    sh.amountYuan().add(sz.amountYuan()),
+                    null,
+                    null,
+                    null,
+                    sh.price(),
+                    sh.pctChange(),
+                    sz.price(),
+                    sz.pctChange()
+            );
+            return repository.upsertTurnoverBars(List.of(todayBar), "tencent-close-fallback");
+        } catch (Exception e) {
+            log.debug("收盘腾讯实时指数成交兜底跳过：{}", e.getMessage());
+            return 0;
+        }
     }
 
     private boolean syncBreadth(LocalDateTime now, List<String> notes) {
@@ -609,13 +727,16 @@ public class MarketFlowService {
         if (bf == null || (bf.upCount() + bf.downCount() + bf.flatCount() == 0 && bf.netInflowYuan() == null)) {
             return false;
         }
+        String breadthSource = (bf.source() != null && !bf.source().isBlank())
+                ? bf.source()
+                : MarketDataClient.PROVIDER_EASTMONEY;
         repository.upsertBreadth(
                 today,
                 bf.upCount() > 0 || bf.downCount() > 0 ? bf.upCount() : null,
                 bf.upCount() > 0 || bf.downCount() > 0 ? bf.downCount() : null,
                 bf.upCount() > 0 || bf.downCount() > 0 ? bf.flatCount() : null,
                 bf.netInflowYuan(),
-                MarketDataClient.PROVIDER_EASTMONEY
+                breadthSource
         );
         return true;
     }
@@ -884,14 +1005,24 @@ public class MarketFlowService {
     }
 
     MarketOverview buildMarketOverview(List<MarketFlowRow> rows, int displayDays) {
+        return buildMarketOverview(rows, displayDays, Map.of(), Map.of(), Map.of(), Map.of());
+    }
+
+    MarketOverview buildMarketOverview(
+            List<MarketFlowRow> rows,
+            int displayDays,
+            Map<LocalDate, BigDecimal> broadEtfFlowByDate,
+            Map<LocalDate, BigDecimal> hs300ByDate,
+            Map<LocalDate, BigDecimal> csi1000ByDate,
+            Map<LocalDate, BigDecimal> top5IndShareByDate) {
         if (rows == null || rows.isEmpty()) {
             return new MarketOverview(
-                    null, null, null, null, null, null, null, null, 0,
+                    null, null, null, null, null, null, null, null, null, null, 0,
                     "INSUFFICIENT", "样本积累中",
-                    null, null, null, null, null, null,
-                    null, null, null, null, null, null,
-                    null, null, null, null,
-                    List.of()
+                    null, null, null, null, null, null, null,
+                    null, null, null, null, null, null, null,
+                    null, null, null, null, null,
+                    List.of(), List.of()
             );
         }
 
@@ -906,6 +1037,7 @@ public class MarketFlowService {
                 ? validAmounts.subList(validAmounts.size() - 250, validAmounts.size())
                 : validAmounts;
 
+        MarketFlowRow earliestTurnoverRow = firstMatching(rows, r -> r.totalAmount() != null);
         MarketFlowRow latestTurnoverRow = lastMatching(rows, r -> r.totalAmount() != null);
         MarketFlowRow prevTurnoverRow = prevMatching(rows, r -> r.totalAmount() != null);
         BigDecimal latestAmt = latestTurnoverRow == null ? null : latestTurnoverRow.totalAmount();
@@ -915,9 +1047,15 @@ public class MarketFlowService {
         BigDecimal latestMa20 = MarketFlowRules.averageLast(validAmounts, 20, 2);
         BigDecimal vsMa20 = MarketFlowRules.safeRatio(latestAmt, latestMa20, 3);
         BigDecimal pct1Y = MarketFlowRules.percentileRank(window1Y, latestAmt, 30);
+        BigDecimal pctAll = validAmounts.size() > 260
+                ? MarketFlowRules.percentileRank(validAmounts, latestAmt, 260)
+                : null;
         MarketFlowRules.Temperature temp = MarketFlowRules.evaluateTurnoverTemperature(pct1Y, vsMa20);
 
         MarketFlowRow latestBreadthRow = lastMatching(rows, r -> r.upCount() != null || r.downCount() != null);
+        BigDecimal latestUpRatio = latestBreadthRow == null
+                ? null
+                : MarketFlowRules.computeUpRatioPct(latestBreadthRow.upCount(), latestBreadthRow.downCount());
         MarketFlowRow latestMainRow = lastMatching(rows, r -> r.mainNetInflow() != null);
 
         List<BigDecimal> validMarginNets = rows.stream()
@@ -925,6 +1063,12 @@ public class MarketFlowService {
                 .filter(Objects::nonNull)
                 .toList();
         MarketFlowRow latestMarginRow = lastMatching(rows, r -> r.marginBalance() != null || r.marginNetBuy() != null);
+        MarketFlowRow latestMarginRatioRow = lastMatching(
+                rows, r -> MarketFlowRules.computeMarginBuyRatioPct(r.marginBuyAmount(), r.totalAmount()) != null);
+        BigDecimal latestMarginBuyRatio = latestMarginRatioRow == null
+                ? null
+                : MarketFlowRules.computeMarginBuyRatioPct(
+                        latestMarginRatioRow.marginBuyAmount(), latestMarginRatioRow.totalAmount());
 
         List<BigDecimal> validSouthNets = rows.stream()
                 .map(MarketFlowRow::southboundNetInflow)
@@ -932,12 +1076,48 @@ public class MarketFlowService {
                 .toList();
         MarketFlowRow latestSouthRow = lastMatching(rows, r -> r.southboundNetInflow() != null);
 
+        List<BigDecimal> broadFlowsChronological = new ArrayList<>();
+        if (broadEtfFlowByDate != null && !broadEtfFlowByDate.isEmpty()) {
+            TreeMap<LocalDate, BigDecimal> sortedBroad = new TreeMap<>(broadEtfFlowByDate);
+            broadFlowsChronological.addAll(sortedBroad.values());
+        }
+        BigDecimal broadEtf5D = MarketFlowRules.sumLast(broadFlowsChronological, 5);
+
+        List<RegimeSignalItem> regimeSignals = MarketFlowRules.buildRegimeSignals(
+                temp, vsMa20, pct1Y, latestUpRatio, latestMarginBuyRatio, broadEtf5D);
+
         int start = Math.max(0, rows.size() - displayDays);
+        // 计算展示区间内首日归一化大小盘相对强弱基数（沪深300 / 中证1000 = 100.0）
+        BigDecimal baseStyleRatio = null;
+        for (int i = start; i < rows.size(); i++) {
+            LocalDate d = rows.get(i).tradeDate();
+            BigDecimal h = hs300ByDate == null ? null : hs300ByDate.get(d);
+            BigDecimal c = csi1000ByDate == null ? null : csi1000ByDate.get(d);
+            if (h != null && c != null && h.signum() > 0 && c.signum() > 0) {
+                baseStyleRatio = h.divide(c, 8, RoundingMode.HALF_UP);
+                break;
+            }
+        }
+
         List<MarketFlowPoint> series = new ArrayList<>(rows.size() - start);
         for (int i = start; i < rows.size(); i++) {
             MarketFlowRow r = rows.get(i);
+            LocalDate d = r.tradeDate();
+            BigDecimal upRatio = MarketFlowRules.computeUpRatioPct(r.upCount(), r.downCount());
+            BigDecimal marginBuyRatio = MarketFlowRules.computeMarginBuyRatioPct(r.marginBuyAmount(), r.totalAmount());
+            BigDecimal h300 = hs300ByDate == null ? null : hs300ByDate.get(d);
+            BigDecimal c1000 = csi1000ByDate == null ? null : csi1000ByDate.get(d);
+            BigDecimal styleRatio = null;
+            if (baseStyleRatio != null && baseStyleRatio.signum() > 0
+                    && h300 != null && c1000 != null && h300.signum() > 0 && c1000.signum() > 0) {
+                BigDecimal curRatio = h300.divide(c1000, 8, RoundingMode.HALF_UP);
+                styleRatio = curRatio.multiply(HUNDRED).divide(baseStyleRatio, 2, RoundingMode.HALF_UP);
+            }
+            BigDecimal broadFlow = broadEtfFlowByDate == null ? null : broadEtfFlowByDate.get(d);
+            BigDecimal top5Ind = top5IndShareByDate == null ? null : top5IndShareByDate.get(d);
+
             series.add(new MarketFlowPoint(
-                    r.tradeDate().toString(),
+                    d.toString(),
                     r.shAmount(),
                     r.szAmount(),
                     r.bjAmount(),
@@ -951,18 +1131,27 @@ public class MarketFlowService {
                     r.upCount(),
                     r.downCount(),
                     r.flatCount(),
+                    upRatio,
                     r.mainNetInflow(),
                     r.marginBalance(),
                     r.marginFinanceBalance(),
+                    r.marginBuyAmount(),
+                    marginBuyRatio,
                     r.marginNetBuy(),
                     r.southboundNetInflow(),
                     r.southboundShNet(),
                     r.southboundSzNet(),
-                    r.southboundDealAmount()
+                    r.southboundDealAmount(),
+                    h300,
+                    c1000,
+                    styleRatio,
+                    broadFlow,
+                    top5Ind
             ));
         }
 
         return new MarketOverview(
+                earliestTurnoverRow == null ? null : earliestTurnoverRow.tradeDate().toString(),
                 latestTurnoverRow == null ? null : latestTurnoverRow.tradeDate().toString(),
                 latestAmt,
                 prevAmt,
@@ -971,6 +1160,7 @@ public class MarketFlowService {
                 latestMa20,
                 vsMa20,
                 pct1Y,
+                pctAll,
                 validAmounts.size(),
                 temp.code(),
                 temp.label(),
@@ -979,10 +1169,12 @@ public class MarketFlowService {
                 latestBreadthRow == null ? null : latestBreadthRow.upCount(),
                 latestBreadthRow == null ? null : latestBreadthRow.downCount(),
                 latestBreadthRow == null ? null : latestBreadthRow.flatCount(),
+                latestUpRatio,
                 latestMainRow == null ? null : latestMainRow.mainNetInflow(),
                 latestMarginRow == null ? null : latestMarginRow.tradeDate().toString(),
                 latestMarginRow == null ? null : latestMarginRow.marginBalance(),
                 latestMarginRow == null ? null : latestMarginRow.marginFinanceBalance(),
+                latestMarginBuyRatio,
                 latestMarginRow == null ? null : latestMarginRow.marginNetBuy(),
                 MarketFlowRules.sumLast(validMarginNets, 5),
                 MarketFlowRules.sumLast(validMarginNets, 20),
@@ -990,6 +1182,8 @@ public class MarketFlowService {
                 latestSouthRow == null ? null : latestSouthRow.southboundNetInflow(),
                 MarketFlowRules.sumLast(validSouthNets, 5),
                 MarketFlowRules.sumLast(validSouthNets, 20),
+                broadEtf5D,
+                regimeSignals,
                 series
         );
     }
@@ -1230,6 +1424,70 @@ public class MarketFlowService {
             }
         }
         return map;
+    }
+
+    private Set<String> broadEtfCodes() {
+        Set<String> codes = new LinkedHashSet<>(FALLBACK_BROAD_ETF_CODES);
+        if (indexFundPool != null) {
+            for (IndexFundPool.Fund f : indexFundPool.withEtf()) {
+                if ("broad".equalsIgnoreCase(f.category())
+                        && f.etfCode() != null && f.etfCode().matches("[0-9]{6}")) {
+                    codes.add(f.etfCode());
+                }
+            }
+        }
+        return codes;
+    }
+
+    private void loadIndexCloses(
+            LocalDate fromDate,
+            Map<LocalDate, BigDecimal> hs300ByDate,
+            Map<LocalDate, BigDecimal> csi1000ByDate) {
+        if (klineRepository == null) return;
+        try {
+            Map<String, List<DailyBarRow>> batch = klineRepository.findFromBatchAsc(
+                    List.of("sh000300", "sh000852"), fromDate);
+            for (DailyBarRow bar : batch.getOrDefault("sh000300", List.of())) {
+                if (bar.tradeDate() != null && bar.closePrice() != null && bar.closePrice().signum() > 0) {
+                    hs300ByDate.put(bar.tradeDate(), bar.closePrice());
+                }
+            }
+            for (DailyBarRow bar : batch.getOrDefault("sh000852", List.of())) {
+                if (bar.tradeDate() != null && bar.closePrice() != null && bar.closePrice().signum() > 0) {
+                    csi1000ByDate.put(bar.tradeDate(), bar.closePrice());
+                }
+            }
+        } catch (Exception e) {
+            log.debug("读取沪深300/中证1000历史日线跳过：{}", e.getMessage());
+        }
+    }
+
+    static Map<LocalDate, BigDecimal> computeTopNIndustryShareByDate(List<SectorFlowRecord> rows, int topN) {
+        Map<LocalDate, BigDecimal> out = new HashMap<>();
+        if (rows == null || rows.isEmpty() || topN <= 0) return out;
+        Map<LocalDate, List<BigDecimal>> byDate = new HashMap<>();
+        for (SectorFlowRecord r : rows) {
+            if (r.tradeDate() == null || r.amountSharePct() == null || r.amountSharePct().signum() <= 0) continue;
+            byDate.computeIfAbsent(r.tradeDate(), k -> new ArrayList<>()).add(r.amountSharePct());
+        }
+        for (Map.Entry<LocalDate, List<BigDecimal>> e : byDate.entrySet()) {
+            List<BigDecimal> shares = e.getValue();
+            if (shares.size() < topN) continue;
+            shares.sort(Comparator.reverseOrder());
+            BigDecimal sum = BigDecimal.ZERO;
+            for (int i = 0; i < topN; i++) {
+                sum = sum.add(shares.get(i));
+            }
+            out.put(e.getKey(), sum.setScale(2, RoundingMode.HALF_UP));
+        }
+        return out;
+    }
+
+    private static <T> T firstMatching(List<T> list, java.util.function.Predicate<T> pred) {
+        for (T item : list) {
+            if (pred.test(item)) return item;
+        }
+        return null;
     }
 
     private static <T> T lastMatching(List<T> list, java.util.function.Predicate<T> pred) {

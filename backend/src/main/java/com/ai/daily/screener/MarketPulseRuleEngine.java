@@ -280,8 +280,12 @@ public final class MarketPulseRuleEngine {
             int downCount,
             int flatCount,
             BigDecimal netInflowYuan,
-            String note
+            String note,
+            String source
     ) {
+        public RawBreadthFlow(int upCount, int downCount, int flatCount, BigDecimal netInflowYuan, String note) {
+            this(upCount, downCount, flatCount, netInflowYuan, note, null);
+        }
     }
 
     public record RawTurnoverHistory(
@@ -1442,6 +1446,13 @@ public final class MarketPulseRuleEngine {
         return new BreadthView(bf.upCount(), bf.downCount(), bf.flatCount(), upRatio, downRatio, bf.note());
     }
 
+    /**
+     * A 股日内累计成交额经验 U 型分布节点（按每 30 分钟交易时长分桶：早盘首小时约占 39%、上半场约占 61%、尾盘放量）。
+     * 用于替代线性均摊，消除早盘系统性误报“大幅放量”。
+     */
+    private static final int[] INTRADAY_VOL_MINUTES = {0, 30, 60, 90, 120, 150, 180, 210, 240};
+    private static final double[] INTRADAY_VOL_CUM_RATIO = {0.00, 0.23, 0.39, 0.51, 0.61, 0.71, 0.79, 0.87, 1.00};
+
     private static TurnoverView buildTurnover(
             LocalDateTime now,
             LocalDate marketDate,
@@ -1453,13 +1464,15 @@ public final class MarketPulseRuleEngine {
         BigDecimal szAmt = quoteAmount(quotes.get("sz399001"));
         BigDecimal bjAmt = quoteAmount(quotes.get("bj899050"));
 
-        BigDecimal totalYuan = null;
+        // 统一主口径为沪深两市（sh000001 + sz399001），与放缩量基准及 market_flow_daily 完全对齐；北证50独立列示
+        BigDecimal currentShSzYuan = null;
         if (shAmt != null && szAmt != null) {
-            totalYuan = shAmt.add(szAmt).add(bjAmt == null ? BigDecimal.ZERO : bjAmt);
+            currentShSzYuan = shAmt.add(szAmt);
         } else if (history != null && history.latestShSzAmountYuan() != null) {
-            totalYuan = history.latestShSzAmountYuan();
+            currentShSzYuan = history.latestShSzAmountYuan();
         }
-        BigDecimal totalYi = toYi(totalYuan, 0);
+        BigDecimal totalYi = toYi(currentShSzYuan, 0);
+        BigDecimal bjYi = toYi(bjAmt, 0);
 
         // 搜狐日线在盘中尚不含当日，此时 history.latestDate < marketDate，昨日(T-1)全天成交额是 latest 而非 prev(T-2)
         BigDecimal prevDayFullYuan = null;
@@ -1473,46 +1486,71 @@ public final class MarketPulseRuleEngine {
         }
 
         if (totalYi == null || prevDayFullYuan == null || prevDayFullYuan.signum() <= 0) {
-            return new TurnoverView(totalYi, null, null, "UNKNOWN", "上一日成交额对比待更新", false);
+            return new TurnoverView(totalYi, bjYi, null, null, "UNKNOWN", "上一日成交额对比待更新",
+                    false, null, null, null, null, null);
         }
 
-        BigDecimal currentShSzYuan = (shAmt != null && szAmt != null) ? shAmt.add(szAmt) : history.latestShSzAmountYuan();
         if (currentShSzYuan == null) {
-            return new TurnoverView(totalYi, toYi(prevDayFullYuan, 0), null, "UNKNOWN", "成交额对比待确认", false);
+            return new TurnoverView(totalYi, bjYi, toYi(prevDayFullYuan, 0), null, "UNKNOWN", "成交额对比待确认",
+                    false, null, null, null, null, null);
         }
 
         boolean intraday = ("TRADING".equals(marketStatus) || "LUNCH_BREAK".equals(marketStatus))
                 && marketDate.equals(now.toLocalDate());
         BigDecimal comparePrevYuan = prevDayFullYuan;
+        BigDecimal estimatedFullDayYi = null;
         if (intraday) {
             int elapsedMinutes = elapsedTradingMinutes(now.toLocalTime());
             if (elapsedMinutes < 10) {
-                return new TurnoverView(totalYi, toYi(prevDayFullYuan, 0), null, "UNKNOWN", "早盘放缩量待 09:40 确认", true);
+                return new TurnoverView(totalYi, bjYi, toYi(prevDayFullYuan, 0), null, "UNKNOWN",
+                        "早盘放缩量待 09:40 确认", true, null, null, null, null, null);
             }
             if (elapsedMinutes < 240) {
-                comparePrevYuan = prevDayFullYuan
-                        .multiply(BigDecimal.valueOf(elapsedMinutes))
-                        .divide(BigDecimal.valueOf(240L), 0, RoundingMode.HALF_UP);
+                double frac = intradayVolumeFraction(elapsedMinutes);
+                BigDecimal fracDec = BigDecimal.valueOf(frac);
+                comparePrevYuan = prevDayFullYuan.multiply(fracDec).setScale(0, RoundingMode.HALF_UP);
+                if (frac > 0.0) {
+                    BigDecimal estFullYuan = currentShSzYuan.divide(fracDec, 0, RoundingMode.HALF_UP);
+                    estimatedFullDayYi = toYi(estFullYuan, 0);
+                }
             }
         }
 
         BigDecimal diffYi = toYi(currentShSzYuan.subtract(comparePrevYuan), 0);
         if (diffYi == null) {
-            return new TurnoverView(totalYi, toYi(prevDayFullYuan, 0), null, "UNKNOWN", "", intraday);
+            return new TurnoverView(totalYi, bjYi, toYi(prevDayFullYuan, 0), null, "UNKNOWN", "",
+                    intraday, estimatedFullDayYi, null, null, null, null);
         }
         String dir;
         String label;
         if (diffYi.compareTo(BigDecimal.valueOf(15)) > 0) {
             dir = "EXPAND";
-            label = (intraday ? "较上日同期放量 +" : "较上一日放量 +") + diffYi.toPlainString() + "亿";
+            label = (intraday ? "较上日同期估算放量 +" : "较上一日放量 +") + diffYi.toPlainString() + "亿";
         } else if (diffYi.compareTo(BigDecimal.valueOf(-15)) < 0) {
             dir = "SHRINK";
-            label = (intraday ? "较上日同期缩量 " : "较上一日缩量 ") + diffYi.toPlainString() + "亿";
+            label = (intraday ? "较上日同期估算缩量 " : "较上一日缩量 ") + diffYi.toPlainString() + "亿";
         } else {
             dir = "FLAT";
-            label = "与上一日量能基本持平";
+            label = intraday ? "与上日同期量能基本持平" : "与上一日量能基本持平";
         }
-        return new TurnoverView(totalYi, toYi(prevDayFullYuan, 0), diffYi, dir, label, intraday);
+        return new TurnoverView(totalYi, bjYi, toYi(prevDayFullYuan, 0), diffYi, dir, label,
+                intraday, estimatedFullDayYi, null, null, null, null);
+    }
+
+    /** 按 A 股日内 U 型分段曲线返回累计成交额占比（0.0 ~ 1.0）。 */
+    static double intradayVolumeFraction(int elapsedMinutes) {
+        if (elapsedMinutes <= 0) return 0.0;
+        if (elapsedMinutes >= 240) return 1.0;
+        for (int i = 1; i < INTRADAY_VOL_MINUTES.length; i++) {
+            int x1 = INTRADAY_VOL_MINUTES[i];
+            if (elapsedMinutes <= x1) {
+                int x0 = INTRADAY_VOL_MINUTES[i - 1];
+                double y0 = INTRADAY_VOL_CUM_RATIO[i - 1];
+                double y1 = INTRADAY_VOL_CUM_RATIO[i];
+                return y0 + (y1 - y0) * ((double) (elapsedMinutes - x0) / (double) (x1 - x0));
+            }
+        }
+        return 1.0;
     }
 
     static int elapsedTradingMinutes(LocalTime t) {
@@ -1595,7 +1633,7 @@ public final class MarketPulseRuleEngine {
         }
         if (turnover != null && turnover.totalAmountYi() != null) {
             if (!sb.isEmpty()) sb.append("，");
-            sb.append("成交额 ").append(turnover.totalAmountYi().toPlainString()).append(" 亿");
+            sb.append("两市成交 ").append(turnover.totalAmountYi().toPlainString()).append(" 亿");
             if (turnover.changeLabel() != null && !turnover.changeLabel().isBlank()) {
                 sb.append("（").append(turnover.changeLabel()).append("）");
             }

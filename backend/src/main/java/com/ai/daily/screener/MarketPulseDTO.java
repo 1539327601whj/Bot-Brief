@@ -67,6 +67,14 @@ public final class MarketPulseDTO {
                     analysisMode, fromCache, overview, signalSummary, enrichedEtfs, liveFeed,
                     sentinel, degradations, disclaimer);
         }
+
+        public PulseSnapshot withTurnover(TurnoverView turnover) {
+            if (overview == null) return this;
+            return new PulseSnapshot(
+                    generatedAt, marketDate, weekdayLabel, marketStatus, marketStatusLabel,
+                    analysisMode, fromCache, overview.withTurnover(turnover), signalSummary, etfs, liveFeed,
+                    sentinelStatus, degradations, disclaimer);
+        }
     }
 
     /** 顶部大盘概览区（含全球隔夜与跨市场风向条）。 */
@@ -80,6 +88,11 @@ public final class MarketPulseDTO {
             String marketHeadline,
             List<PulseNewsItem> spotlightNews
     ) {
+        public MarketOverview withTurnover(TurnoverView nextTurnover) {
+            return new MarketOverview(
+                    indices, globalBenchmarks, breadth, nextTurnover,
+                    netInflowYi, styleCompare, marketHeadline, spotlightNews);
+        }
     }
 
     /** 单张大盘指数点位卡。 */
@@ -120,15 +133,43 @@ public final class MarketPulseDTO {
         }
     }
 
-    /** 两市/三市成交额与较上一交易日放量/缩量对比。 */
+    /** 沪深两市成交额（独立附带北证50）、较上一交易日放缩量对比及历史量能水位。 */
     public record TurnoverView(
             BigDecimal totalAmountYi,
+            BigDecimal bjAmountYi,
             BigDecimal prevAmountYi,
             BigDecimal changeVsPrevYi,
             String changeDirection,
             String changeLabel,
-            boolean intradayEstimated
+            boolean intradayEstimated,
+            BigDecimal estimatedFullDayYi,
+            BigDecimal vsMa20Ratio,
+            BigDecimal percentile1Y,
+            String temperatureCode,
+            String temperatureLabel
     ) {
+        /** 兼容旧 6 参构造器。 */
+        public TurnoverView(
+                BigDecimal totalAmountYi,
+                BigDecimal prevAmountYi,
+                BigDecimal changeVsPrevYi,
+                String changeDirection,
+                String changeLabel,
+                boolean intradayEstimated) {
+            this(totalAmountYi, null, prevAmountYi, changeVsPrevYi, changeDirection, changeLabel,
+                    intradayEstimated, null, null, null, null, null);
+        }
+
+        public TurnoverView withTemperature(
+                BigDecimal nextVsMa20Ratio,
+                BigDecimal nextPercentile1Y,
+                String nextTempCode,
+                String nextTempLabel) {
+            return new TurnoverView(
+                    totalAmountYi, bjAmountYi, prevAmountYi, changeVsPrevYi,
+                    changeDirection, changeLabel, intradayEstimated, estimatedFullDayYi,
+                    nextVsMa20Ratio, nextPercentile1Y, nextTempCode, nextTempLabel);
+        }
     }
 
     /** 大小盘强弱对比（沪深300 vs 中证1000）。 */

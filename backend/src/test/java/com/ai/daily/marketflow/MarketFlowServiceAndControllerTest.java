@@ -114,6 +114,62 @@ class MarketFlowServiceAndControllerTest {
         assertThat(sectorView.topCold().get(0).crowdingCode()).isEqualTo("EXTREME_COLD");
     }
 
+    @Test
+    void buildsMultiDimensionalMarketOverviewAndFullHistoryPercentiles() {
+        MarketFlowService service = new MarketFlowService(null, null, null, null);
+        List<MarketFlowRow> rows = new java.util.ArrayList<>();
+        java.util.Map<LocalDate, BigDecimal> broadFlows = new java.util.LinkedHashMap<>();
+        java.util.Map<LocalDate, BigDecimal> hs300 = new java.util.LinkedHashMap<>();
+        java.util.Map<LocalDate, BigDecimal> csi1000 = new java.util.LinkedHashMap<>();
+        java.util.Map<LocalDate, BigDecimal> top5 = new java.util.LinkedHashMap<>();
+
+        LocalDate base = LocalDate.of(2025, 1, 2);
+        for (int i = 0; i < 270; i++) {
+            LocalDate d = base.plusDays(i);
+            BigDecimal totalAmt = BigDecimal.valueOf((10000L + i * 20L) * 100_000_000L);
+            BigDecimal marginBuy = BigDecimal.valueOf((900L + i * 2L) * 100_000_000L);
+            rows.add(new MarketFlowRow(
+                    d,
+                    totalAmt.multiply(new BigDecimal("0.45")),
+                    totalAmt.multiply(new BigDecimal("0.55")),
+                    new BigDecimal("8000000000"),
+                    totalAmt,
+                    null, null, null,
+                    new BigDecimal("3500"), new BigDecimal("0.35"),
+                    new BigDecimal("10500"), new BigDecimal("0.50"),
+                    3200, 1800, 100, null,
+                    new BigDecimal("2100000000000"), new BigDecimal("2080000000000"), null,
+                    marginBuy, null, new BigDecimal("3500000000"),
+                    new BigDecimal("5000000000"), null, null, null,
+                    "sohu-index", "cls-breadth", "eastmoney-rzrq", "eastmoney-southbound"
+            ));
+            hs300.put(d, BigDecimal.valueOf(3800 + i));
+            csi1000.put(d, BigDecimal.valueOf(6000 + i * 2));
+            if (i >= 260) {
+                broadFlows.put(d, new BigDecimal("1200000000"));
+                top5.put(d, new BigDecimal("34.50"));
+            }
+        }
+
+        MarketOverview ov = service.buildMarketOverview(rows, 5000, broadFlows, hs300, csi1000, top5);
+        assertThat(ov.earliestTurnoverDate()).isEqualTo(base.toString());
+        assertThat(ov.series()).hasSize(270);
+        assertThat(ov.turnoverPercentile1Y()).isEqualByComparingTo("100.0");
+        assertThat(ov.turnoverPercentileAll()).isEqualByComparingTo("100.0");
+        assertThat(ov.latestUpRatioPct()).isEqualByComparingTo("64.00");
+        assertThat(ov.latestMarginBuyRatioPct()).isNotNull();
+        assertThat(ov.broadEtfNetFlow5D()).isEqualByComparingTo("6000000000");
+        assertThat(ov.regimeSignals()).hasSize(4);
+
+        MarketFlowPoint first = ov.series().get(0);
+        MarketFlowPoint last = ov.series().get(ov.series().size() - 1);
+        assertThat(first.styleRatio()).isEqualByComparingTo("100.00");
+        // 中证1000 涨幅快于沪深300 -> 大小盘比值低于 100
+        assertThat(last.styleRatio()).isLessThan(new BigDecimal("100.00"));
+        assertThat(last.broadEtfNetFlow()).isEqualByComparingTo("1200000000");
+        assertThat(last.top5IndustrySharePct()).isEqualByComparingTo("34.50");
+    }
+
     private static void setAuth(String role, String accountType) {
         UserPrincipal principal = new UserPrincipal(1L, "tester@example.com", role, accountType, "x", true);
         SecurityContextHolder.getContext().setAuthentication(

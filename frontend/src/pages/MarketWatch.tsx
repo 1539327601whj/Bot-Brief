@@ -1104,10 +1104,21 @@ export default function MarketWatch() {
               </button>
             ))}
             {ov.turnover?.totalAmountYi != null && (
-              <span className="mp-compact-turnover">
-                两市成交 <b>{plainNum(ov.turnover.totalAmountYi, 0, '亿')}</b>
-                {ov.turnover.changeLabel ? `（${ov.turnover.changeLabel}）` : ''}
-              </span>
+              isAdmin || isDemo ? (
+                <Link
+                  to="/market-flow?tab=turnover"
+                  className="mp-compact-turnover is-link"
+                  title="点击查看两市全历史成交量、市场宽度与资金联动图"
+                >
+                  两市成交 <b>{plainNum(ov.turnover.totalAmountYi, 0, '亿')}</b>
+                  {ov.turnover.changeLabel ? `（${ov.turnover.changeLabel}）` : ''}
+                </Link>
+              ) : (
+                <span className="mp-compact-turnover">
+                  两市成交 <b>{plainNum(ov.turnover.totalAmountYi, 0, '亿')}</b>
+                  {ov.turnover.changeLabel ? `（${ov.turnover.changeLabel}）` : ''}
+                </span>
+              )
             )}
           </div>
           <button
@@ -1362,10 +1373,56 @@ export default function MarketWatch() {
               )}
 
               <div className="mp-turnover-row">
-                <span className="mp-turnover-total">
-                  今日成交额总计{' '}
-                  <strong>{ov.turnover?.totalAmountYi !== null ? `${ov.turnover.totalAmountYi}亿` : '--'}</strong>
-                </span>
+                <div className="mp-turnover-left">
+                  <span
+                    className="mp-turnover-total"
+                    title="沪深两市总成交额（上证指数 + 深证成指），与放缩量基准及「成交与资金」历史账本口径一致"
+                  >
+                    沪深两市成交{' '}
+                    <strong>{ov.turnover?.totalAmountYi != null ? `${ov.turnover.totalAmountYi}亿` : '--'}</strong>
+                  </span>
+                  {ov.turnover?.totalAmountYi != null && ov.turnover?.bjAmountYi != null && (
+                    <span className="mp-turnover-sub" title="叠加北证50指数成交额后的参考合计">
+                      含北证50 {ov.turnover.totalAmountYi + ov.turnover.bjAmountYi}亿
+                    </span>
+                  )}
+                  {ov.turnover?.intradayEstimated && ov.turnover?.estimatedFullDayYi != null && (
+                    <span
+                      className="mp-turnover-sub"
+                      title="基于 A 股日内 U 型量能分布曲线按当前交易时段估算的全天沪深两市成交额"
+                    >
+                      全天预估 ~{ov.turnover.estimatedFullDayYi}亿
+                    </span>
+                  )}
+                  {ov.turnover?.temperatureLabel && (
+                    <span
+                      className={`mp-turnover-temp ${
+                        ov.turnover.temperatureCode === 'OVERHEATED'
+                          ? 'is-hot'
+                          : ov.turnover.temperatureCode === 'ACTIVE'
+                            ? 'is-warm'
+                            : ov.turnover.temperatureCode === 'ICE_COLD' || ov.turnover.temperatureCode === 'COOL'
+                              ? 'is-cold'
+                              : 'is-neutral'
+                      }`}
+                      title="基于本地近 1 年（250 交易日）沪深两市成交额基线零外呼测算的量能水位"
+                    >
+                      {ov.turnover.temperatureLabel}
+                      {ov.turnover.vsMa20Ratio != null ? ` · 20日均 ${ov.turnover.vsMa20Ratio.toFixed(2)}x` : ''}
+                      {ov.turnover.percentile1Y != null ? ` · 1年${ov.turnover.percentile1Y.toFixed(0)}%分位` : ''}
+                      {ov.turnover.intradayEstimated ? '（预估）' : ''}
+                    </span>
+                  )}
+                  {(isAdmin || isDemo) && (
+                    <Link
+                      to="/market-flow?tab=turnover"
+                      className="mp-turnover-history-link"
+                      title="跳转到「成交与资金」查看全历史成交量走势、市场宽度、融资交易占比与宽基 ETF 净申赎联动图"
+                    >
+                      历史走势 →
+                    </Link>
+                  )}
+                </div>
                 {ov.turnover?.changeLabel && (
                   <span
                     className={`mp-turnover-diff ${

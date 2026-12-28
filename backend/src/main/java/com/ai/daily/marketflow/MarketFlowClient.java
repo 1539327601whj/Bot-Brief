@@ -75,17 +75,19 @@ public class MarketFlowClient {
     private static final String SPREADSHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
     static final String SOHU_HIS_HQ_URL = "https://q.stock.sohu.com/hisHq";
-    static final String EM_MARGIN_URL =
+    static final String EM_MARGIN_BASE_URL =
             "https://datacenter-web.eastmoney.com/api/data/v1/get"
                     + "?reportName=RPTA_RZRQ_LSHJ"
                     + "&columns=DIM_DATE,RZYE,RZMRE,RZCHE,RZJME,RQYE,RZRQYE"
-                    + "&pageNumber=1&sortColumns=DIM_DATE&sortTypes=-1&pageSize=";
-    static final String EM_SOUTHBOUND_URL =
+                    + "&sortColumns=DIM_DATE&sortTypes=-1";
+    static final String EM_MARGIN_URL = EM_MARGIN_BASE_URL + "&pageNumber=1&pageSize=";
+    static final String EM_SOUTHBOUND_BASE_URL =
             "https://datacenter-web.eastmoney.com/api/data/v1/get"
                     + "?reportName=RPT_MUTUAL_DEAL_HISTORY"
                     + "&columns=MUTUAL_TYPE,TRADE_DATE,NET_DEAL_AMT,BUY_AMT,SELL_AMT,DEAL_AMT"
-                    + "&pageNumber=1&sortColumns=TRADE_DATE&sortTypes=-1"
-                    + "&filter=(MUTUAL_TYPE%20in%20(%22002%22,%22004%22))&pageSize=";
+                    + "&sortColumns=TRADE_DATE&sortTypes=-1"
+                    + "&filter=(MUTUAL_TYPE%20in%20(%22002%22,%22004%22))";
+    static final String EM_SOUTHBOUND_URL = EM_SOUTHBOUND_BASE_URL + "&pageNumber=1&pageSize=";
     static final String SSE_ETF_URL =
             "https://query.sse.com.cn/commonQuery.do"
                     + "?sqlId=COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L&isPagination=false";
@@ -253,25 +255,44 @@ public class MarketFlowClient {
     }
 
     // =========================================================================
-    // 2. 沪深两融汇总历史（东财 datacenter-web RPTA_RZRQ_LSHJ，元）
+    // 2. 沪深两融汇总历史（东财 datacenter-web RPTA_RZRQ_LSHJ，元；支持温和分页回补全历史）
     // =========================================================================
 
-    public List<DailyMarginBar> fetchMarginHistory(int pageSize, List<String> notes) {
+    public List<DailyMarginBar> fetchMarginHistory(int targetDays, List<String> notes) {
         if (screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER)) {
             notes.add("两融数据中心源处于冷却期，本次跳过");
             return List.of();
         }
-        int safeSize = Math.max(5, Math.min(pageSize, 360));
-        try {
-            String body = getString(
-                    URI.create(EM_MARGIN_URL + safeSize),
-                    "https://data.eastmoney.com/rzrq/total.html",
-                    false);
-            return parseMarginHistory(body);
-        } catch (RuntimeException e) {
-            handleException(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER, "沪深两融汇总", e, notes);
-            return List.of();
+        int safeTarget = Math.max(5, Math.min(targetDays, 5500));
+        int pageSize = Math.min(safeTarget, 500);
+        int maxPages = Math.min(12, (safeTarget + pageSize - 1) / pageSize);
+        Map<LocalDate, DailyMarginBar> byDate = new TreeMap<>();
+
+        for (int page = 1; page <= maxPages; page++) {
+            String url = EM_MARGIN_BASE_URL + "&pageNumber=" + page + "&pageSize=" + pageSize;
+            try {
+                String body = getString(
+                        URI.create(url),
+                        "https://data.eastmoney.com/rzrq/total.html",
+                        false);
+                List<DailyMarginBar> batch = parseMarginHistory(body);
+                if (batch.isEmpty()) break;
+                for (DailyMarginBar bar : batch) {
+                    byDate.put(bar.tradeDate(), bar);
+                }
+                int totalPages = extractTotalPages(body);
+                if (batch.size() < pageSize || (totalPages > 0 && page >= totalPages)) {
+                    break;
+                }
+                if (page < maxPages) {
+                    sleepQuietly(320L);
+                }
+            } catch (RuntimeException e) {
+                handleException(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER, "沪深两融汇总", e, notes);
+                break;
+            }
         }
+        return new ArrayList<>(byDate.values());
     }
 
     static List<DailyMarginBar> parseMarginHistory(String jsonText) {
@@ -304,7 +325,7 @@ public class MarketFlowClient {
     }
 
     // =========================================================================
-    // 3. 港股通南向资金历史（东财 datacenter-web RPT_MUTUAL_DEAL_HISTORY，百万港元 -> 港元）
+    // 3. 港股通南向资金历史（东财 datacenter-web RPT_MUTUAL_DEAL_HISTORY，百万港元 -> 港元；支持分页全历史）
     // =========================================================================
 
     public List<DailySouthboundBar> fetchSouthboundHistory(int tradingDays, List<String> notes) {
@@ -312,32 +333,64 @@ public class MarketFlowClient {
             notes.add("港股通南向数据中心源处于冷却期，本次跳过");
             return List.of();
         }
-        // 每个交易日含沪市(002)与深市(004)两条记录
-        int pageSize = Math.max(10, Math.min(tradingDays * 2 + 10, 500));
-        try {
-            String body = getString(
-                    URI.create(EM_SOUTHBOUND_URL + pageSize),
-                    "https://data.eastmoney.com/hsgt/index.html",
-                    false);
-            return parseSouthboundHistory(body);
-        } catch (RuntimeException e) {
-            handleException(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER, "港股通南向资金", e, notes);
-            return List.of();
+        // 每个交易日含沪市(002)与深市(004)两条记录，跨页先聚合再合日避免页边界拆单
+        int targetRows = Math.max(10, Math.min(tradingDays * 2 + 10, 7000));
+        int pageSize = Math.min(targetRows, 500);
+        int maxPages = Math.min(15, (targetRows + pageSize - 1) / pageSize);
+
+        Map<LocalDate, BigDecimal> shMap = new TreeMap<>();
+        Map<LocalDate, BigDecimal> szMap = new TreeMap<>();
+        Map<LocalDate, BigDecimal> shDealMap = new TreeMap<>();
+        Map<LocalDate, BigDecimal> szDealMap = new TreeMap<>();
+
+        for (int page = 1; page <= maxPages; page++) {
+            String url = EM_SOUTHBOUND_BASE_URL + "&pageNumber=" + page + "&pageSize=" + pageSize;
+            try {
+                String body = getString(
+                        URI.create(url),
+                        "https://data.eastmoney.com/hsgt/index.html",
+                        false);
+                int parsedRows = accumulateSouthboundRows(body, shMap, szMap, shDealMap, szDealMap);
+                if (parsedRows == 0) break;
+                int totalPages = extractTotalPages(body);
+                if (parsedRows < pageSize || (totalPages > 0 && page >= totalPages)) {
+                    break;
+                }
+                if (page < maxPages) {
+                    sleepQuietly(320L);
+                }
+            } catch (RuntimeException e) {
+                handleException(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER, "港股通南向资金", e, notes);
+                break;
+            }
         }
+        return assembleSouthboundBars(shMap, szMap, shDealMap, szDealMap);
     }
 
     static List<DailySouthboundBar> parseSouthboundHistory(String jsonText) {
         if (jsonText == null || jsonText.isBlank()) return List.of();
+        Map<LocalDate, BigDecimal> shMap = new TreeMap<>();
+        Map<LocalDate, BigDecimal> szMap = new TreeMap<>();
+        Map<LocalDate, BigDecimal> shDealMap = new TreeMap<>();
+        Map<LocalDate, BigDecimal> szDealMap = new TreeMap<>();
+        accumulateSouthboundRows(jsonText, shMap, szMap, shDealMap, szDealMap);
+        return assembleSouthboundBars(shMap, szMap, shDealMap, szDealMap);
+    }
+
+    private static int accumulateSouthboundRows(
+            String jsonText,
+            Map<LocalDate, BigDecimal> shMap,
+            Map<LocalDate, BigDecimal> szMap,
+            Map<LocalDate, BigDecimal> shDealMap,
+            Map<LocalDate, BigDecimal> szDealMap) {
+        if (jsonText == null || jsonText.isBlank()) return 0;
         try {
             JsonNode root = MAPPER.readTree(jsonText);
             JsonNode data = root.path("result").path("data");
-            if (!data.isArray()) return List.of();
-
-            Map<LocalDate, BigDecimal> shMap = new TreeMap<>();
-            Map<LocalDate, BigDecimal> szMap = new TreeMap<>();
-            Map<LocalDate, BigDecimal> dealMap = new TreeMap<>();
-
+            if (!data.isArray()) return 0;
+            int rawCount = 0;
             for (JsonNode row : data) {
+                rawCount++;
                 LocalDate d = parseDateQuietly(row.path("TRADE_DATE").asText(""));
                 if (d == null) continue;
                 String mutualType = row.path("MUTUAL_TYPE").asText("");
@@ -350,39 +403,67 @@ public class MarketFlowClient {
                     }
                 }
                 BigDecimal dealMil = jsonDecimal(row.get("DEAL_AMT"));
-                if ("002".equals(mutualType) && netMil != null) {
-                    shMap.put(d, netMil.multiply(MILLION));
-                } else if ("004".equals(mutualType) && netMil != null) {
-                    szMap.put(d, netMil.multiply(MILLION));
-                }
-                if (("002".equals(mutualType) || "004".equals(mutualType)) && dealMil != null) {
-                    dealMap.merge(d, dealMil.multiply(MILLION), BigDecimal::add);
+                if ("002".equals(mutualType)) {
+                    if (netMil != null) shMap.put(d, netMil.multiply(MILLION));
+                    if (dealMil != null) shDealMap.put(d, dealMil.multiply(MILLION));
+                } else if ("004".equals(mutualType)) {
+                    if (netMil != null) szMap.put(d, netMil.multiply(MILLION));
+                    if (dealMil != null) szDealMap.put(d, dealMil.multiply(MILLION));
                 }
             }
-
-            Map<LocalDate, Boolean> allDates = new TreeMap<>();
-            shMap.keySet().forEach(d -> allDates.put(d, Boolean.TRUE));
-            szMap.keySet().forEach(d -> allDates.put(d, Boolean.TRUE));
-
-            List<DailySouthboundBar> out = new ArrayList<>(allDates.size());
-            for (LocalDate d : allDates.keySet()) {
-                BigDecimal sh = shMap.get(d);
-                BigDecimal sz = szMap.get(d);
-                BigDecimal total = null;
-                if (sh != null && sz != null) {
-                    total = sh.add(sz);
-                } else if (sh != null) {
-                    total = sh;
-                } else if (sz != null) {
-                    total = sz;
-                }
-                if (total == null) continue;
-                out.add(new DailySouthboundBar(d, total, sh, sz, dealMap.get(d)));
-            }
-            return out;
+            return rawCount;
         } catch (Exception e) {
             log.warn("解析港股通南向资金历史失败：{}", e.getMessage());
-            return List.of();
+            return 0;
+        }
+    }
+
+    private static List<DailySouthboundBar> assembleSouthboundBars(
+            Map<LocalDate, BigDecimal> shMap,
+            Map<LocalDate, BigDecimal> szMap,
+            Map<LocalDate, BigDecimal> shDealMap,
+            Map<LocalDate, BigDecimal> szDealMap) {
+        Map<LocalDate, Boolean> allDates = new TreeMap<>();
+        shMap.keySet().forEach(d -> allDates.put(d, Boolean.TRUE));
+        szMap.keySet().forEach(d -> allDates.put(d, Boolean.TRUE));
+
+        List<DailySouthboundBar> out = new ArrayList<>(allDates.size());
+        for (LocalDate d : allDates.keySet()) {
+            BigDecimal sh = shMap.get(d);
+            BigDecimal sz = szMap.get(d);
+            BigDecimal total = null;
+            if (sh != null && sz != null) {
+                total = sh.add(sz);
+            } else if (sh != null) {
+                total = sh;
+            } else if (sz != null) {
+                total = sz;
+            }
+            if (total == null) continue;
+            BigDecimal shDeal = shDealMap.get(d);
+            BigDecimal szDeal = szDealMap.get(d);
+            BigDecimal totalDeal = (shDeal != null && szDeal != null)
+                    ? shDeal.add(szDeal)
+                    : (shDeal != null ? shDeal : szDeal);
+            out.add(new DailySouthboundBar(d, total, sh, sz, totalDeal));
+        }
+        return out;
+    }
+
+    private static int extractTotalPages(String jsonText) {
+        if (jsonText == null || jsonText.isBlank()) return 0;
+        try {
+            return MAPPER.readTree(jsonText).path("result").path("pages").asInt(0);
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
     }
 

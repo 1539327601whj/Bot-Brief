@@ -263,6 +263,128 @@ public final class MarketFlowRules {
         return out;
     }
 
+    /**
+     * 计算全市场上涨家数占比 %（up / (up + down) * 100）。
+     */
+    public static BigDecimal computeUpRatioPct(Integer upCount, Integer downCount) {
+        if (upCount == null || downCount == null) return null;
+        int total = upCount + downCount;
+        if (total <= 0) return null;
+        return BigDecimal.valueOf(upCount)
+                .multiply(HUNDRED)
+                .divide(BigDecimal.valueOf(total), 2, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * 计算当日融资发生额占沪深两市总成交额比例 %（marginBuyAmount / totalAmount * 100）。
+     */
+    public static BigDecimal computeMarginBuyRatioPct(BigDecimal marginBuyAmount, BigDecimal totalAmount) {
+        if (marginBuyAmount == null || totalAmount == null
+                || marginBuyAmount.signum() <= 0 || totalAmount.signum() <= 0) {
+            return null;
+        }
+        BigDecimal ratio = marginBuyAmount.multiply(HUNDRED)
+                .divide(totalAmount, 2, RoundingMode.HALF_UP);
+        // 拦截异常脏数据（A股两融交易占比合理上限远低于 50%）
+        return ratio.compareTo(BigDecimal.valueOf(50)) > 0 ? null : ratio;
+    }
+
+    /**
+     * 产出 4 维客观量能状态摘要（仅描述统计水位与事实方向，不含任何预测或操作建议词）。
+     */
+    public static List<MarketFlowDTO.RegimeSignalItem> buildRegimeSignals(
+            Temperature temp,
+            BigDecimal vsMa20Ratio,
+            BigDecimal pct1Y,
+            BigDecimal latestUpRatioPct,
+            BigDecimal latestMarginBuyRatioPct,
+            BigDecimal broadEtfNetFlow5D) {
+        List<MarketFlowDTO.RegimeSignalItem> items = new ArrayList<>(4);
+
+        if (temp != null && !"INSUFFICIENT".equals(temp.code())) {
+            String tone = switch (temp.code()) {
+                case "OVERHEATED" -> "hot";
+                case "ACTIVE" -> "warm";
+                case "ICE_COLD", "COOL" -> "cold";
+                default -> "neutral";
+            };
+            StringBuilder val = new StringBuilder();
+            if (vsMa20Ratio != null) {
+                val.append(vsMa20Ratio.setScale(2, RoundingMode.HALF_UP)).append("x 20日均");
+            }
+            if (pct1Y != null) {
+                if (!val.isEmpty()) val.append(" · ");
+                val.append("1年 ").append(pct1Y.setScale(1, RoundingMode.HALF_UP)).append("%分位");
+            }
+            items.add(new MarketFlowDTO.RegimeSignalItem("量能水位", temp.label(), val.toString(), tone));
+        }
+
+        if (latestUpRatioPct != null) {
+            double r = latestUpRatioPct.doubleValue();
+            String label;
+            String tone;
+            if (r >= 75.0) {
+                label = "普涨高潮";
+                tone = "hot";
+            } else if (r >= 55.0) {
+                label = "宽度偏强";
+                tone = "warm";
+            } else if (r >= 40.0) {
+                label = "分化均衡";
+                tone = "neutral";
+            } else if (r >= 20.0) {
+                label = "宽度偏弱";
+                tone = "cold";
+            } else {
+                label = "宽度冰点";
+                tone = "cold";
+            }
+            items.add(new MarketFlowDTO.RegimeSignalItem(
+                    "市场宽度", label, "上涨占比 " + latestUpRatioPct.setScale(1, RoundingMode.HALF_UP) + "%", tone));
+        }
+
+        if (latestMarginBuyRatioPct != null) {
+            double r = latestMarginBuyRatioPct.doubleValue();
+            String label;
+            String tone;
+            if (r >= 11.0) {
+                label = "杠杆偏热";
+                tone = "hot";
+            } else if (r >= 9.5) {
+                label = "杠杆活跃";
+                tone = "warm";
+            } else if (r >= 7.0) {
+                label = "杠杆常态";
+                tone = "neutral";
+            } else {
+                label = "杠杆降温";
+                tone = "cold";
+            }
+            items.add(new MarketFlowDTO.RegimeSignalItem(
+                    "融资交易占比", label, latestMarginBuyRatioPct.setScale(2, RoundingMode.HALF_UP) + "%", tone));
+        }
+
+        if (broadEtfNetFlow5D != null) {
+            BigDecimal yi = broadEtfNetFlow5D.divide(BigDecimal.valueOf(100_000_000L), 1, RoundingMode.HALF_UP);
+            String label;
+            String tone;
+            if (yi.compareTo(BigDecimal.valueOf(20)) >= 0) {
+                label = "连续净申购";
+                tone = "warm";
+            } else if (yi.compareTo(BigDecimal.valueOf(-20)) <= 0) {
+                label = "连续净赎回";
+                tone = "cold";
+            } else {
+                label = "申赎均衡";
+                tone = "neutral";
+            }
+            String sign = yi.signum() > 0 ? "+" : "";
+            items.add(new MarketFlowDTO.RegimeSignalItem("宽基ETF近5日", label, sign + yi + " 亿", tone));
+        }
+
+        return List.copyOf(items);
+    }
+
     public static final Comparator<MarketFlowDTO.EtfFlowItem> BY_FLOW_DESC =
             Comparator.comparing(MarketFlowDTO.EtfFlowItem::estNetFlow1D,
                     Comparator.nullsLast(Comparator.reverseOrder()));

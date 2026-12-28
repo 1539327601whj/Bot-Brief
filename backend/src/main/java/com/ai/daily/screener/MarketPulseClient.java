@@ -513,7 +513,7 @@ public class MarketPulseClient {
                 note.append(" · 均涨 ").append(avgPct.signum() > 0 ? "+" : "").append(avgPct).append("%");
             }
             note.append("（财联社）");
-            return new RawBreadthFlow(up, down, flat, null, note.toString());
+            return new RawBreadthFlow(up, down, flat, null, note.toString(), PROVIDER_CLS_BREADTH);
         } catch (Exception e) {
             log.debug("解析财联社涨跌家数失败：{}", e.getMessage());
             return null;
@@ -546,7 +546,7 @@ public class MarketPulseClient {
                     hasFlow = true;
                 }
             }
-            return new RawBreadthFlow(up, down, flat, hasFlow ? netInflow : null, null);
+            return new RawBreadthFlow(up, down, flat, hasFlow ? netInflow : null, null, MarketDataClient.PROVIDER_EASTMONEY);
         } catch (Exception e) {
             return new RawBreadthFlow(0, 0, 0, null, "涨跌家数解析异常");
         }

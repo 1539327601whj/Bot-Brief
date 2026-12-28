@@ -35,11 +35,17 @@ export interface BreadthView {
 
 export interface TurnoverView {
   totalAmountYi: number | null
+  bjAmountYi?: number | null
   prevAmountYi: number | null
   changeVsPrevYi: number | null
   changeDirection: 'EXPAND' | 'SHRINK' | 'FLAT' | 'UNKNOWN'
   changeLabel: string | null
   intradayEstimated: boolean
+  estimatedFullDayYi?: number | null
+  vsMa20Ratio?: number | null
+  percentile1Y?: number | null
+  temperatureCode?: string | null
+  temperatureLabel?: string | null
 }
 
 export interface StyleCompareView {

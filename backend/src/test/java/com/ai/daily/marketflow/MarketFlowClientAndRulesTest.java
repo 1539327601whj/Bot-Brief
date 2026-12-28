@@ -4,11 +4,17 @@ import com.ai.daily.marketflow.MarketFlowClient.DailyMarginBar;
 import com.ai.daily.marketflow.MarketFlowClient.DailySouthboundBar;
 import com.ai.daily.marketflow.MarketFlowClient.DailyTurnoverBar;
 import com.ai.daily.marketflow.MarketFlowClient.ExchangeEtfShareRow;
+import com.ai.daily.screener.ScreenerCache;
 import com.ai.daily.warehouse.WarehouseRows;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.client.RestTemplate;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -18,6 +24,10 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class MarketFlowClientAndRulesTest {
 
@@ -101,6 +111,48 @@ class MarketFlowClientAndRulesTest {
     }
 
     @Test
+    void paginatesSouthboundAcrossPageBoundaryWithoutSplittingSameDate() {
+        RestTemplate rt = mock(RestTemplate.class);
+        ScreenerCache cache = new ScreenerCache(5, 10, 10, 10);
+        MarketFlowClient client = new MarketFlowClient(rt, cache);
+
+        // 构造第 1 页满 500 条且末尾日期仅含沪市(002)，第 2 页开头含同日深市(004)，验证跨页合日不拆单
+        StringBuilder p1Data = new StringBuilder("[");
+        LocalDate d = LocalDate.of(2026, 12, 25);
+        for (int i = 0; i < 499; i++) {
+            if (i > 0) p1Data.append(',');
+            String mt = (i % 2 == 0) ? "002" : "004";
+            LocalDate rowDate = d.minusDays(i / 2);
+            p1Data.append("{\"MUTUAL_TYPE\":\"").append(mt).append("\",\"TRADE_DATE\":\"")
+                    .append(rowDate).append(" 00:00:00\",\"NET_DEAL_AMT\":100.0,\"DEAL_AMT\":1000.0}");
+        }
+        // 第 500 条：2026-04-20 的沪市(002)
+        p1Data.append(",{\"MUTUAL_TYPE\":\"002\",\"TRADE_DATE\":\"2026-04-20 00:00:00\",\"NET_DEAL_AMT\":300.0,\"DEAL_AMT\":2000.0}]");
+        String page1 = "{\"success\":true,\"result\":{\"pages\":2,\"data\":" + p1Data + "}}";
+        String page2 = "{\"success\":true,\"result\":{\"pages\":2,\"data\":["
+                + "{\"MUTUAL_TYPE\":\"004\",\"TRADE_DATE\":\"2026-04-20 00:00:00\",\"NET_DEAL_AMT\":200.0,\"DEAL_AMT\":1500.0}"
+                + "]}}";
+
+        when(rt.exchange(any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(byte[].class)))
+                .thenAnswer(inv -> {
+                    String u = inv.getArgument(0, URI.class).toString();
+                    String body = u.contains("pageNumber=2") ? page2 : page1;
+                    return ResponseEntity.ok(body.getBytes(StandardCharsets.UTF_8));
+                });
+
+        List<String> notes = new ArrayList<>();
+        List<DailySouthboundBar> bars = client.fetchSouthboundHistory(3500, notes);
+        DailySouthboundBar boundary = bars.stream()
+                .filter(b -> b.tradeDate().equals(LocalDate.of(2026, 4, 20)))
+                .findFirst()
+                .orElseThrow();
+        assertThat(boundary.shNetHkd()).isEqualByComparingTo("300000000");
+        assertThat(boundary.szNetHkd()).isEqualByComparingTo("200000000");
+        assertThat(boundary.totalNetHkd()).isEqualByComparingTo("500000000");
+        assertThat(boundary.totalDealHkd()).isEqualByComparingTo("3500000000");
+    }
+
+    @Test
     void parsesSseJsonAndSzseMetadataWithXlsx() throws Exception {
         String sseJson = """
                 {
@@ -168,8 +220,31 @@ class MarketFlowClientAndRulesTest {
                 + MarketFlowRules.evaluateTurnoverTemperature(new BigDecimal("95"), null).label()
                 + MarketFlowRules.evaluateSectorCrowding(new BigDecimal("95"), null, null, 30).label()
                 + MarketFlowRules.evaluateSectorCrowding(new BigDecimal("10"), null, null, 30).label();
+
+        // 校验新增上涨家数占比、融资交易占比与 4 维客观状态摘要及合规无违禁词
+        assertThat(MarketFlowRules.computeUpRatioPct(1907, 3140)).isEqualByComparingTo("37.78");
+        assertThat(MarketFlowRules.computeUpRatioPct(0, 0)).isNull();
+        assertThat(MarketFlowRules.computeMarginBuyRatioPct(
+                new BigDecimal("100000000000"), new BigDecimal("1200000000000")))
+                .isEqualByComparingTo("8.33");
+        assertThat(MarketFlowRules.computeMarginBuyRatioPct(
+                new BigDecimal("900000000000"), new BigDecimal("1000000000000")))
+                .isNull();
+
+        List<MarketFlowDTO.RegimeSignalItem> signals = MarketFlowRules.buildRegimeSignals(
+                MarketFlowRules.evaluateTurnoverTemperature(new BigDecimal("12.0"), new BigDecimal("0.79")),
+                new BigDecimal("0.79"),
+                new BigDecimal("12.0"),
+                new BigDecimal("37.78"),
+                new BigDecimal("8.33"),
+                new BigDecimal("52544000000"));
+        assertThat(signals).hasSize(4);
+        StringBuilder sbLabels = new StringBuilder(allLabels);
+        for (MarketFlowDTO.RegimeSignalItem sig : signals) {
+            sbLabels.append(sig.dimension()).append(sig.label()).append(sig.valueText());
+        }
         for (String banned : BANNED_WORDS) {
-            assertThat(allLabels).doesNotContain(banned);
+            assertThat(sbLabels.toString()).doesNotContain(banned);
         }
     }
 

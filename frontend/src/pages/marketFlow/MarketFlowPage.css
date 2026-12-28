@@ -193,6 +193,68 @@
   font-weight: 600;
 }
 
+.mf-regime-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mf-regime-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mf-regime-pill.is-hot {
+  border-left-color: var(--up-red);
+}
+
+.mf-regime-pill.is-warm {
+  border-left-color: var(--warning);
+}
+
+.mf-regime-pill.is-cold {
+  border-left-color: var(--accent);
+}
+
+.mf-regime-pill.is-neutral {
+  border-left-color: var(--border-strong);
+}
+
+.mf-regime-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mf-regime-val {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mf-chart-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 980px) {
+  .mf-regime-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .mf-tabs {
   display: flex;
   gap: 8px;

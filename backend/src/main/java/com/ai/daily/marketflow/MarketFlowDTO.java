@@ -69,18 +69,36 @@ public final class MarketFlowDTO {
             Integer upCount,
             Integer downCount,
             Integer flatCount,
+            BigDecimal upRatioPct,
             BigDecimal mainNetInflow,
             BigDecimal marginBalance,
             BigDecimal marginFinanceBalance,
+            BigDecimal marginBuyAmount,
+            BigDecimal marginBuyRatioPct,
             BigDecimal marginNetBuy,
             BigDecimal southboundNetInflow,
             BigDecimal southboundShNet,
             BigDecimal southboundSzNet,
-            BigDecimal southboundDealAmount
+            BigDecimal southboundDealAmount,
+            BigDecimal hs300Close,
+            BigDecimal csi1000Close,
+            BigDecimal styleRatio,
+            BigDecimal broadEtfNetFlow,
+            BigDecimal top5IndustrySharePct
+    ) {
+    }
+
+    /** 客观多维量能状态徽标（仅陈述统计口径与水位，不含任何操作建议）。 */
+    public record RegimeSignalItem(
+            String dimension,
+            String label,
+            String valueText,
+            String tone
     ) {
     }
 
     public record MarketOverview(
+            String earliestTurnoverDate,
             String latestTurnoverDate,
             BigDecimal latestTotalAmount,
             BigDecimal prevTotalAmount,
@@ -89,6 +107,7 @@ public final class MarketFlowDTO {
             BigDecimal totalAmountMa20,
             BigDecimal vsMa20Ratio,
             BigDecimal turnoverPercentile1Y,
+            BigDecimal turnoverPercentileAll,
             int turnoverHistoryDays,
             String temperatureCode,
             String temperatureLabel,
@@ -97,10 +116,12 @@ public final class MarketFlowDTO {
             Integer upCount,
             Integer downCount,
             Integer flatCount,
+            BigDecimal latestUpRatioPct,
             BigDecimal mainNetInflow,
             String latestMarginDate,
             BigDecimal latestMarginBalance,
             BigDecimal latestMarginFinanceBalance,
+            BigDecimal latestMarginBuyRatioPct,
             BigDecimal latestMarginNetBuy,
             BigDecimal marginNetBuy5D,
             BigDecimal marginNetBuy20D,
@@ -108,6 +129,8 @@ public final class MarketFlowDTO {
             BigDecimal latestSouthboundNet,
             BigDecimal southboundNet5D,
             BigDecimal southboundNet20D,
+            BigDecimal broadEtfNetFlow5D,
+            List<RegimeSignalItem> regimeSignals,
             List<MarketFlowPoint> series
     ) {
     }

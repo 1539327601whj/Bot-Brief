@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import * as echarts from 'echarts/core'
 import { BarChart, CandlestickChart, LineChart, PieChart, RadarChart, ScatterChart } from 'echarts/charts'
 import {
+  AxisPointerComponent,
   DataZoomComponent,
   GridComponent,
   LegendComponent,
@@ -23,6 +24,7 @@ echarts.use([
   PieChart,
   ScatterChart,
   GridComponent,
+  AxisPointerComponent,
   TooltipComponent,
   LegendComponent,
   DataZoomComponent,

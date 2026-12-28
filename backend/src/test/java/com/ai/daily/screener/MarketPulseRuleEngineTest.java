@@ -104,7 +104,9 @@ class MarketPulseRuleEngineTest {
         assertThat(snap.overview().breadth().upCount()).isEqualTo(1582);
         assertThat(snap.overview().breadth().downCount()).isEqualTo(3925);
         assertThat(snap.overview().netInflowYi()).isEqualByComparingTo("-384.25");
-        assertThat(snap.overview().turnover().totalAmountYi()).isEqualByComparingTo("15852");
+        // 主口径统一为沪深两市（7332.21 + 8410.99 = 15743 亿），北证50（109 亿）独立列示
+        assertThat(snap.overview().turnover().totalAmountYi()).isEqualByComparingTo("15743");
+        assertThat(snap.overview().turnover().bjAmountYi()).isEqualByComparingTo("109");
         assertThat(snap.overview().turnover().changeDirection()).isEqualTo("SHRINK");
         assertThat(snap.overview().turnover().changeLabel()).contains("缩量 -4550亿");
         assertThat(snap.overview().styleCompare().verdictLabel()).isEqualTo("小盘股更弱");
@@ -198,7 +200,7 @@ class MarketPulseRuleEngineTest {
 
     @Test
     void intradayTurnoverUsesElapsedTradingMinutesProportionally() {
-        LocalDateTime morningTrading = LocalDateTime.of(2026, 12, 7, 10, 30, 0); // 开盘 60 分钟 = 全天 1/4
+        LocalDateTime morningTrading = LocalDateTime.of(2026, 12, 7, 10, 30, 0); // 开盘 60 分钟：U 型曲线累计占比 39%
         Map<String, RawQuote> quotes = Map.of(
                 "sh000001", new RawQuote("sh000001", "000001", "上证指数",
                         new BigDecimal("3610.00"), new BigDecimal("3600.00"),
@@ -209,7 +211,7 @@ class MarketPulseRuleEngineTest {
                         new BigDecimal("50.00"), new BigDecimal("0.47"),
                         new BigDecimal("350000000000"), null, morningTrading, "tencent")
         );
-        // 上一交易日全天 20000 亿 -> 开盘 60 分钟同口径基准为 5000 亿；当前 6500 亿 -> 较上日同期放量 +1500亿
+        // 上一交易日全天 20000 亿 -> 开盘 60 分钟 U 型同期基准为 7800 亿；当前 6500 亿 -> 较上日同期估算缩量 -1300亿
         RawTurnoverHistory history = new RawTurnoverHistory(
                 LocalDate.of(2026, 12, 7), new BigDecimal("650000000000"),
                 LocalDate.of(2026, 12, 4), new BigDecimal("2000000000000")
@@ -221,8 +223,9 @@ class MarketPulseRuleEngineTest {
         );
         assertThat(snap.marketStatus()).isEqualTo("TRADING");
         assertThat(snap.overview().turnover().intradayEstimated()).isTrue();
-        assertThat(snap.overview().turnover().changeDirection()).isEqualTo("EXPAND");
-        assertThat(snap.overview().turnover().changeLabel()).contains("较上日同期放量 +1500亿");
+        assertThat(snap.overview().turnover().changeDirection()).isEqualTo("SHRINK");
+        assertThat(snap.overview().turnover().changeLabel()).contains("较上日同期估算缩量 -1300亿");
+        assertThat(snap.overview().turnover().estimatedFullDayYi()).isEqualByComparingTo("16667");
     }
 
     @Test
@@ -316,6 +319,48 @@ class MarketPulseRuleEngineTest {
         assertThat(snap.overview().spotlightNews().get(0).title()).contains("工信部");
         assertThat(snap.overview().spotlightNews().get(0).publishedAt()).startsWith("2026-12-23");
         assertThat(snap.overview().marketHeadline()).doesNotContain("A股收评");
+    }
+
+    @Test
+    void intradayTurnoverUsesUShapeCurveInsteadOfLinearWeighting() {
+        // 验证 U 型曲线关键节点（开盘首30分钟 23%、首小时 39%、午休 61%、收盘 100%）
+        assertThat(MarketPulseRuleEngine.intradayVolumeFraction(0)).isEqualTo(0.0);
+        assertThat(MarketPulseRuleEngine.intradayVolumeFraction(30)).isEqualTo(0.23);
+        assertThat(MarketPulseRuleEngine.intradayVolumeFraction(60)).isEqualTo(0.39);
+        assertThat(MarketPulseRuleEngine.intradayVolumeFraction(120)).isEqualTo(0.61);
+        assertThat(MarketPulseRuleEngine.intradayVolumeFraction(240)).isEqualTo(1.0);
+
+        // 10:00（开盘 30 分钟）：昨日全天 10000 亿，按 U 型同期基准为 2300 亿（而非线性的 1250 亿）
+        // 当日开盘半小时成交 2250 亿 -> 与 U 型基准几乎持平/略缩，不会像线性算法那样误判为“暴涨放量 +1000亿”
+        LocalDateTime tenAm = LocalDateTime.of(2026, 12, 8, 10, 0, 0);
+        Map<String, RawQuote> intradayQuotes = new LinkedHashMap<>();
+        intradayQuotes.put("sh000001", new RawQuote("sh000001", "000001", "上证指数",
+                new BigDecimal("3610"), new BigDecimal("3600"), new BigDecimal("10"), new BigDecimal("0.28"),
+                new BigDecimal("105000000000"), null, tenAm, "tencent"));
+        intradayQuotes.put("sz399001", new RawQuote("sz399001", "399001", "深证成指",
+                new BigDecimal("10650"), new BigDecimal("10600"), new BigDecimal("50"), new BigDecimal("0.47"),
+                new BigDecimal("120000000000"), null, tenAm, "tencent"));
+        RawTurnoverHistory prevHist = new RawTurnoverHistory(
+                LocalDate.of(2026, 12, 7), new BigDecimal("1000000000000"),
+                LocalDate.of(2026, 12, 4), new BigDecimal("950000000000"));
+
+        PulseSnapshot snap = MarketPulseRuleEngine.evaluate(
+                tenAm, intradayQuotes, null, prevHist, List.of(), Map.of(),
+                List.of(MarketPulseRuleEngine.DEFAULT_ETFS.get(0)), List.of(), null);
+
+        assertThat(snap.overview().turnover().intradayEstimated()).isTrue();
+        assertThat(snap.overview().turnover().totalAmountYi()).isEqualByComparingTo("2250");
+        assertThat(snap.overview().turnover().changeDirection()).isEqualTo("SHRINK");
+        assertThat(snap.overview().turnover().changeLabel()).contains("估算缩量 -50亿");
+        assertThat(snap.overview().turnover().estimatedFullDayYi()).isEqualByComparingTo("9783");
+
+        // 09:35（开盘 5 分钟 < 10 分钟）应等待确认，不输出预估全天量
+        LocalDateTime earlyMorning = LocalDateTime.of(2026, 12, 8, 9, 35, 0);
+        PulseSnapshot earlySnap = MarketPulseRuleEngine.evaluate(
+                earlyMorning, intradayQuotes, null, prevHist, List.of(), Map.of(),
+                List.of(MarketPulseRuleEngine.DEFAULT_ETFS.get(0)), List.of(), null);
+        assertThat(earlySnap.overview().turnover().changeDirection()).isEqualTo("UNKNOWN");
+        assertThat(earlySnap.overview().turnover().estimatedFullDayYi()).isNull();
     }
 
     private static EtfPulseCard findCard(PulseSnapshot snap, String code) {

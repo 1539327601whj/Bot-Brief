@@ -15,17 +15,33 @@ export interface MarketFlowPoint {
   upCount: number | null
   downCount: number | null
   flatCount: number | null
+  upRatioPct: number | null
   mainNetInflow: number | null
   marginBalance: number | null
   marginFinanceBalance: number | null
+  marginBuyAmount: number | null
+  marginBuyRatioPct: number | null
   marginNetBuy: number | null
   southboundNetInflow: number | null
   southboundShNet: number | null
   southboundSzNet: number | null
   southboundDealAmount: number | null
+  hs300Close: number | null
+  csi1000Close: number | null
+  styleRatio: number | null
+  broadEtfNetFlow: number | null
+  top5IndustrySharePct: number | null
+}
+
+export interface RegimeSignalItem {
+  dimension: string
+  label: string
+  valueText: string
+  tone: 'hot' | 'warm' | 'cold' | 'neutral' | string
 }
 
 export interface MarketOverview {
+  earliestTurnoverDate: string | null
   latestTurnoverDate: string | null
   latestTotalAmount: number | null
   prevTotalAmount: number | null
@@ -34,6 +50,7 @@ export interface MarketOverview {
   totalAmountMa20: number | null
   vsMa20Ratio: number | null
   turnoverPercentile1Y: number | null
+  turnoverPercentileAll: number | null
   turnoverHistoryDays: number
   temperatureCode: string
   temperatureLabel: string
@@ -42,10 +59,12 @@ export interface MarketOverview {
   upCount: number | null
   downCount: number | null
   flatCount: number | null
+  latestUpRatioPct: number | null
   mainNetInflow: number | null
   latestMarginDate: string | null
   latestMarginBalance: number | null
   latestMarginFinanceBalance: number | null
+  latestMarginBuyRatioPct: number | null
   latestMarginNetBuy: number | null
   marginNetBuy5D: number | null
   marginNetBuy20D: number | null
@@ -53,6 +72,8 @@ export interface MarketOverview {
   latestSouthboundNet: number | null
   southboundNet5D: number | null
   southboundNet20D: number | null
+  broadEtfNetFlow5D: number | null
+  regimeSignals: RegimeSignalItem[]
   series: MarketFlowPoint[]
 }
 
@@ -233,7 +254,7 @@ export async function fetchSectorCrowdingTrend(
 export async function syncMarketFlow(backfill = false): Promise<SyncReport> {
   const res = await api.post<{ code: number; message: string; data: SyncReport }>('/market-flow/sync', null, {
     params: { backfill },
-    timeout: 120000,
+    timeout: backfill ? 240000 : 120000,
   })
   if (res.data.code !== 200 || !res.data.data) {
     throw new Error(res.data.message || '同步成交与资金流账本失败')

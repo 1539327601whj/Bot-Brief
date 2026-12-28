@@ -573,7 +573,7 @@ export default function SectorMoneyFlowPanel({
           )}
 
           <Link
-            to="/market-flow"
+            to="/market-flow?tab=etf"
             className="smf-btn smf-btn-link"
             title="与交易所 T+1 ETF 份额净申赎（真实增量资金）交叉验证"
           >

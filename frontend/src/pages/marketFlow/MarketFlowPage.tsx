@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import EChart, { type ChartColors } from '../../components/EChart'
 import TaskStatusBanner from '../../components/TaskStatusBanner'
 import { useAuth } from '../../context/AuthContext'
@@ -18,6 +18,16 @@ import {
   type SyncReport,
 } from '../../api/marketFlow'
 import {
+  buildBroadEtfDivergenceOption,
+  buildMarginRatioOption,
+  buildPrimaryTurnoverBreadthOption,
+  buildStyleCrowdingOption,
+  buildVolumeBjOption,
+  type BarColorMode,
+  type OverlayIndexKey,
+  type SecondaryChartMode,
+} from './marketFlowCharts'
+import {
   extractErrorInfo,
   getPageStateCache,
   runBackgroundTask,
@@ -28,6 +38,24 @@ import './MarketFlowPage.css'
 
 type ActiveTab = 'turnover' | 'etf' | 'sector' | 'leverage'
 type SectorScope = 'A_INDUSTRY' | 'ETF_CATEGORY'
+
+const VALID_TABS: readonly ActiveTab[] = ['turnover', 'etf', 'sector', 'leverage']
+const RANGE_OPTIONS: ReadonlyArray<{ label: string; days: number }> = [
+  { label: '近 60 日', days: 60 },
+  { label: '近 120 日', days: 120 },
+  { label: '近 250 日', days: 250 },
+  { label: '近 3 年', days: 750 },
+  { label: '近 5 年', days: 1250 },
+  { label: '全部', days: 0 },
+]
+const LEDGER_TABLE_PREVIEW_LIMIT = 250
+
+function parseActiveTab(raw: string | null): ActiveTab {
+  if (raw && (VALID_TABS as readonly string[]).includes(raw)) {
+    return raw as ActiveTab
+  }
+  return 'turnover'
+}
 
 const SYNC_TASK_KEY = 'market-flow:sync'
 const CACHE_KEY = 'market-flow:dashboard'
@@ -108,18 +136,26 @@ function exportLedgerCsv(dashboard: LedgerDashboard) {
     '两市成交量(亿手)',
     '上证收盘',
     '上证涨跌幅(%)',
+    '沪深300收盘',
+    '中证1000收盘',
+    '大小盘强弱(基期=100)',
     '上涨家数',
     '下跌家数',
+    '上涨家数占比(%)',
     '主力大单估算(亿元)',
     '两融余额(亿元)',
     '融资余额(亿元)',
+    '当日融资发生额(亿元)',
+    '融资交易占比(%)',
     '当日融资净流入(亿元)',
+    '宽基ETF汇总净申赎(亿元)',
+    'Top5行业成交占比(%)',
     '南向净流入(亿港元)',
     '南向沪市(亿港元)',
     '南向深市(亿港元)',
   ]
-  const toYi = (v: number | null) => (v == null ? '' : (v / 1e8).toFixed(2))
-  const toNum = (v: number | null) => (v == null ? '' : String(v))
+  const toYi = (v: number | null | undefined) => (v == null ? '' : (v / 1e8).toFixed(2))
+  const toNum = (v: number | null | undefined) => (v == null ? '' : String(v))
   const lines = [headers.join(',')]
   for (const p of dashboard.market.series) {
     lines.push(
@@ -133,12 +169,20 @@ function exportLedgerCsv(dashboard: LedgerDashboard) {
         toYi(p.totalVolume),
         toNum(p.shClose),
         toNum(p.shPctChange),
+        toNum(p.hs300Close),
+        toNum(p.csi1000Close),
+        toNum(p.styleRatio),
         toNum(p.upCount),
         toNum(p.downCount),
+        toNum(p.upRatioPct),
         toYi(p.mainNetInflow),
         toYi(p.marginBalance),
         toYi(p.marginFinanceBalance),
+        toYi(p.marginBuyAmount),
+        toNum(p.marginBuyRatioPct),
         toYi(p.marginNetBuy),
+        toYi(p.broadEtfNetFlow),
+        toNum(p.top5IndustrySharePct),
         toYi(p.southboundNetInflow),
         toYi(p.southboundShNet),
         toYi(p.southboundSzNet),
@@ -157,6 +201,7 @@ function exportLedgerCsv(dashboard: LedgerDashboard) {
 export default function MarketFlowPage() {
   const { user } = useAuth()
   const { theme } = useTheme()
+  const [searchParams, setSearchParams] = useSearchParams()
   const isAdmin = user?.role === 'ADMIN'
   const canSeeCodeLookup = isAdmin || user?.accountType === 'DEMO'
 
@@ -165,8 +210,38 @@ export default function MarketFlowPage() {
   const [data, setData] = useState<LedgerDashboard | null>(cached?.data ?? null)
   const [loading, setLoading] = useState<boolean>(!cached?.data)
   const [error, setError] = useState<string>('')
-  const [tab, setTab] = useState<ActiveTab>('turnover')
+  const [tab, setTabState] = useState<ActiveTab>(() => parseActiveTab(searchParams.get('tab')))
   const [showLedgerTable, setShowLedgerTable] = useState<boolean>(false)
+  const [overlayIndex, setOverlayIndex] = useState<OverlayIndexKey>('sh')
+  const [barColorMode, setBarColorMode] = useState<BarColorMode>('index')
+  const [secondaryMode, setSecondaryMode] = useState<SecondaryChartMode>('leverage')
+
+  const setTab = useCallback(
+    (next: ActiveTab) => {
+      setTabState(next)
+      setSearchParams(
+        (prev) => {
+          const updated = new URLSearchParams(prev)
+          if (next === 'turnover') {
+            updated.delete('tab')
+          } else {
+            updated.set('tab', next)
+          }
+          return updated
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab')
+    if (paramTab) {
+      const parsed = parseActiveTab(paramTab)
+      setTabState((prev) => (prev === parsed ? prev : parsed))
+    }
+  }, [searchParams])
 
   // ETF 下钻与筛选状态
   const [etfQuery, setEtfQuery] = useState('')
@@ -224,10 +299,10 @@ export default function MarketFlowPage() {
   const handleSync = (backfill: boolean) => {
     runBackgroundTask<SyncReport>({
       key: SYNC_TASK_KEY,
-      title: backfill ? '回补近 1 年成交与资金流账本' : '同步最新成交与资金流账本',
+      title: backfill ? '回补全历史成交与资金流账本（2010至今）' : '同步最新成交与资金流账本',
       route: '/market-flow',
       detail: backfill
-        ? '拉取近 1 年两市成交额、两融、港股通南向及沪深交易所 ETF 官方份额并重算拥挤度…'
+        ? '拉取 2010 至今沪深两市成交与两融、2014 至今港股通南向，并按批温和回补交易所官方 ETF 份额…'
         : '同步当日两市成交、交易所 ETF 官方份额、两融与南向资金并刷新本地拥挤度…',
       executor: () => syncMarketFlow(backfill),
       summarize: (r) =>
@@ -309,137 +384,46 @@ export default function MarketFlowPage() {
   const etfFlows = data?.etfFlows
   const marketSeries = market?.series
 
-  const buildTurnoverOption = useCallback(
-    (c: ChartColors) => {
-      const series = marketSeries ?? []
-      const dates = series.map((p) => p.tradeDate)
-      const amtData = series.map((p) => ({
-        value: p.totalAmount == null ? null : Number((p.totalAmount / 1e8).toFixed(2)),
-        itemStyle: {
-          color: p.shPctChange == null ? c.accent : p.shPctChange >= 0 ? c.up : c.down,
-        },
-      }))
-      const ma20Data = series.map((p) =>
-        p.totalAmountMa20 == null ? null : Number((p.totalAmountMa20 / 1e8).toFixed(2)),
-      )
-      const shCloseData = series.map((p) => p.shClose)
-      return {
-        tooltip: { trigger: 'axis' as const },
-        legend: {
-          data: ['两市成交额(亿)', '20日均量(亿)', '上证指数'],
-          textStyle: { color: c.muted },
-          top: 0,
-        },
-        grid: { left: 62, right: 62, top: 36, bottom: 56 },
-        dataZoom: [
-          { type: 'inside' as const, start: 0, end: 100 },
-          { type: 'slider' as const, height: 18, bottom: 8 },
-        ],
-        xAxis: {
-          type: 'category' as const,
-          data: dates,
-          axisLabel: { color: c.muted },
-          axisLine: { lineStyle: { color: c.border } },
-        },
-        yAxis: [
-          {
-            type: 'value' as const,
-            name: '成交额(亿)',
-            nameTextStyle: { color: c.muted },
-            axisLabel: { color: c.muted },
-            splitLine: { lineStyle: { color: c.border } },
-          },
-          {
-            type: 'value' as const,
-            name: '上证点位',
-            scale: true,
-            nameTextStyle: { color: c.muted },
-            axisLabel: { color: c.muted },
-            splitLine: { show: false },
-          },
-        ],
-        series: [
-          { name: '两市成交额(亿)', type: 'bar' as const, data: amtData, barMaxWidth: 14 },
-          {
-            name: '20日均量(亿)',
-            type: 'line' as const,
-            data: ma20Data,
-            showSymbol: false,
-            lineStyle: { color: c.warning, width: 2, type: 'dashed' as const },
-            itemStyle: { color: c.warning },
-          },
-          {
-            name: '上证指数',
-            type: 'line' as const,
-            yAxisIndex: 1,
-            data: shCloseData,
-            showSymbol: false,
-            lineStyle: { color: c.accent, width: 2 },
-            itemStyle: { color: c.accent },
-          },
-        ],
-      }
-    },
+  const hasBreadthSeries = useMemo(
+    () => (marketSeries ?? []).some((p) => p.upRatioPct != null),
+    [marketSeries],
+  )
+  const hasHs300Series = useMemo(
+    () => (marketSeries ?? []).some((p) => p.hs300Close != null),
+    [marketSeries],
+  )
+  const hasCsi1000Series = useMemo(
+    () => (marketSeries ?? []).some((p) => p.csi1000Close != null),
+    [marketSeries],
+  )
+  const hasMarginRatioSeries = useMemo(
+    () => (marketSeries ?? []).some((p) => p.marginBuyRatioPct != null),
+    [marketSeries],
+  )
+  const hasBroadEtfSeries = useMemo(
+    () => (marketSeries ?? []).some((p) => p.broadEtfNetFlow != null),
+    [marketSeries],
+  )
+  const hasStyleOrCrowdingSeries = useMemo(
+    () => (marketSeries ?? []).some((p) => p.styleRatio != null || p.top5IndustrySharePct != null),
     [marketSeries],
   )
 
-  const buildVolumeBjOption = useCallback(
+  const buildTurnoverOption = useCallback(
+    (c: ChartColors) =>
+      buildPrimaryTurnoverBreadthOption(marketSeries ?? [], c, overlayIndex, barColorMode),
+    [marketSeries, overlayIndex, barColorMode],
+  )
+
+  const buildSecondaryOption = useCallback(
     (c: ChartColors) => {
-      const series = marketSeries ?? []
-      return {
-        tooltip: { trigger: 'axis' as const },
-        legend: {
-          data: ['两市成交量(亿手)', '北证50成交额(亿)'],
-          textStyle: { color: c.muted },
-          top: 0,
-        },
-        grid: { left: 58, right: 58, top: 34, bottom: 28 },
-        xAxis: {
-          type: 'category' as const,
-          data: series.map((p) => p.tradeDate),
-          axisLabel: { color: c.muted },
-        },
-        yAxis: [
-          {
-            type: 'value' as const,
-            name: '亿手',
-            nameTextStyle: { color: c.muted },
-            axisLabel: { color: c.muted },
-            splitLine: { lineStyle: { color: c.border } },
-          },
-          {
-            type: 'value' as const,
-            name: '北证50(亿)',
-            nameTextStyle: { color: c.muted },
-            axisLabel: { color: c.muted },
-            splitLine: { show: false },
-          },
-        ],
-        series: [
-          {
-            name: '两市成交量(亿手)',
-            type: 'bar' as const,
-            data: series.map((p) =>
-              p.totalVolume == null ? null : Number((p.totalVolume / 1e8).toFixed(2)),
-            ),
-            itemStyle: { color: c.teal },
-            barMaxWidth: 12,
-          },
-          {
-            name: '北证50成交额(亿)',
-            type: 'line' as const,
-            yAxisIndex: 1,
-            showSymbol: false,
-            data: series.map((p) =>
-              p.bjAmount == null ? null : Number((p.bjAmount / 1e8).toFixed(2)),
-            ),
-            lineStyle: { color: c.warning, width: 2 },
-            itemStyle: { color: c.warning },
-          },
-        ],
-      }
+      const s = marketSeries ?? []
+      if (secondaryMode === 'leverage') return buildMarginRatioOption(s, c)
+      if (secondaryMode === 'broadEtf') return buildBroadEtfDivergenceOption(s, c)
+      if (secondaryMode === 'styleCrowding') return buildStyleCrowdingOption(s, c)
+      return buildVolumeBjOption(s, c)
     },
-    [marketSeries],
+    [marketSeries, secondaryMode],
   )
 
   const buildEtfHistoryOption = useCallback(
@@ -698,14 +682,14 @@ export default function MarketFlowPage() {
         </div>
         <div className="mf-hero-actions">
           <div className="mf-range-group" role="group" aria-label="统计区间">
-            {[60, 120, 250].map((d) => (
+            {RANGE_OPTIONS.map((opt) => (
               <button
-                key={d}
+                key={opt.days}
                 type="button"
-                className={`mf-range-btn ${days === d ? 'is-active' : ''}`}
-                onClick={() => setDays(d)}
+                className={`mf-range-btn ${days === opt.days ? 'is-active' : ''}`}
+                onClick={() => setDays(opt.days)}
               >
-                近 {d} 日
+                {opt.label}
               </button>
             ))}
           </div>
@@ -724,9 +708,9 @@ export default function MarketFlowPage() {
                 className="mf-btn"
                 disabled={syncTask?.status === 'running'}
                 onClick={() => handleSync(true)}
-                title="拉取近 1 年两市成交额、两融、南向历史及上交所近 10 日 ETF 份额"
+                title="一次性补齐 2010 至今两市成交与两融、2014 至今港股通南向历史，并按批温和回补交易所官方 ETF 份额"
               >
-                回补近 1 年历史
+                回补全历史（2010至今）
               </button>
             </>
           )}
@@ -781,9 +765,13 @@ export default function MarketFlowPage() {
                 <span>
                   1年分位 {market.turnoverPercentile1Y != null ? `${market.turnoverPercentile1Y.toFixed(1)}%` : '—'}
                 </span>
+                {market.turnoverPercentileAll != null && (
+                  <span>全区间分位 {market.turnoverPercentileAll.toFixed(1)}%</span>
+                )}
               </div>
               <div className="mf-kpi-meta">
                 <span>截止 {market.latestTurnoverDate ?? '—'}</span>
+                {market.earliestTurnoverDate && <span>起于 {market.earliestTurnoverDate}</span>}
                 <span>量 {fmtYiHands(market.latestTotalVolume)}</span>
                 {market.latestBjAmount != null && <span>北证50 {fmtYi(market.latestBjAmount, 1)}</span>}
               </div>
@@ -825,6 +813,9 @@ export default function MarketFlowPage() {
               </div>
               <div className="mf-kpi-meta">
                 <span>20日 {fmtYi(market.marginNetBuy20D, 1, true)}</span>
+                {market.latestMarginBuyRatioPct != null && (
+                  <span>交易占比 {market.latestMarginBuyRatioPct.toFixed(2)}%</span>
+                )}
                 <span>披露日 {market.latestMarginDate ?? '—'}</span>
               </div>
             </article>
@@ -915,34 +906,110 @@ export default function MarketFlowPage() {
           {/* ================= TAB 1: 全市场成交量与温度计 ================= */}
           {tab === 'turnover' && (
             <section className="mf-section">
+              {market.regimeSignals && market.regimeSignals.length > 0 && (
+                <div className="mf-regime-grid" aria-label="多维量能状态客观摘要">
+                  {market.regimeSignals.map((sig) => (
+                    <div key={sig.dimension} className={`mf-regime-pill is-${sig.tone || 'neutral'}`}>
+                      <div className="mf-regime-head">
+                        <span>{sig.dimension}</span>
+                        <span
+                          className={
+                            sig.tone === 'hot'
+                              ? 'mf-badge mf-badge-hot'
+                              : sig.tone === 'warm'
+                                ? 'mf-badge mf-badge-warm'
+                                : sig.tone === 'cold'
+                                  ? 'mf-badge mf-badge-cold'
+                                  : 'mf-badge mf-badge-neutral'
+                          }
+                        >
+                          {sig.label}
+                        </span>
+                      </div>
+                      <div className="mf-regime-val">{sig.valueText || '—'}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="mf-card">
                 <div className="mf-card-head">
                   <div>
-                    <h3 className="mf-card-title">沪深两市每日成交额（亿元）与上证指数走势</h3>
+                    <h3 className="mf-card-title">沪深两市成交额、宽基指数与全市场宽度联动</h3>
                     <span className="mf-card-sub">
-                      柱色按当日上证涨跌着色（红涨绿跌），虚线为 20 日均量；用于识别地量磨底与天量过热区间
+                      {hasBreadthSeries
+                        ? '上图：两市成交额 + 20日均量 + 可切换宽基指数；下图同步联动全市场上涨家数占比（标出 20% 冰点 / 80% 高潮参考线）'
+                        : '柱色按涨跌着色，虚线为 20 日均量；支持切换上证 / 沪深300 / 中证1000 交叉验证量价配合'}
                     </span>
                   </div>
-                  {market.series.length > 0 && (
-                    <button
-                      type="button"
-                      className="mf-btn mf-btn-sm"
-                      onClick={() => exportLedgerCsv(data)}
-                    >
-                      导出总账 CSV
-                    </button>
-                  )}
+                  <div className="mf-chart-controls">
+                    <div className="mf-range-group" role="group" aria-label="叠加宽基指数">
+                      <button
+                        type="button"
+                        className={`mf-range-btn ${overlayIndex === 'sh' ? 'is-active' : ''}`}
+                        onClick={() => setOverlayIndex('sh')}
+                      >
+                        上证指数
+                      </button>
+                      <button
+                        type="button"
+                        className={`mf-range-btn ${overlayIndex === 'hs300' ? 'is-active' : ''}`}
+                        disabled={!hasHs300Series}
+                        title={hasHs300Series ? '叠加沪深300收盘走势' : '待本地日线库落库 sh000300 后可用'}
+                        onClick={() => setOverlayIndex('hs300')}
+                      >
+                        沪深300
+                      </button>
+                      <button
+                        type="button"
+                        className={`mf-range-btn ${overlayIndex === 'csi1000' ? 'is-active' : ''}`}
+                        disabled={!hasCsi1000Series}
+                        title={hasCsi1000Series ? '叠加中证1000收盘走势，识破权重失真' : '待本地日线库落库 sh000852 后可用'}
+                        onClick={() => setOverlayIndex('csi1000')}
+                      >
+                        中证1000
+                      </button>
+                    </div>
+                    {hasBreadthSeries && (
+                      <div className="mf-range-group" role="group" aria-label="柱体着色口径">
+                        <button
+                          type="button"
+                          className={`mf-range-btn ${barColorMode === 'index' ? 'is-active' : ''}`}
+                          onClick={() => setBarColorMode('index')}
+                        >
+                          按指数涨跌
+                        </button>
+                        <button
+                          type="button"
+                          className={`mf-range-btn ${barColorMode === 'breadth' ? 'is-active' : ''}`}
+                          onClick={() => setBarColorMode('breadth')}
+                          title="按全市场上涨家数占比 ≥50% 红 / <50% 绿着色，快速识别赚指数不赚钱"
+                        >
+                          按上涨占比
+                        </button>
+                      </div>
+                    )}
+                    {market.series.length > 0 && (
+                      <button
+                        type="button"
+                        className="mf-btn mf-btn-sm"
+                        onClick={() => exportLedgerCsv(data)}
+                      >
+                        导出总账 CSV
+                      </button>
+                    )}
+                  </div>
                 </div>
                 {market.series.length >= 2 ? (
                   <EChart
                     theme={theme}
-                    height={330}
-                    ariaLabel="沪深两市每日成交额与上证指数走势"
+                    height={hasBreadthSeries ? 440 : 340}
+                    ariaLabel="沪深两市每日成交额与宽基指数、市场宽度联动图"
                     buildOption={buildTurnoverOption}
                   />
                 ) : (
                   <div className="mf-empty">
-                    暂无足够日线成交数据。{isAdmin ? '请点击右上角「回补近 1 年历史」一键初始化。' : '等待管理员同步。'}
+                    暂无足够日线成交数据。{isAdmin ? '请点击右上角「回补全历史（2010至今）」一键初始化。' : '等待管理员同步。'}
                   </div>
                 )}
               </div>
@@ -951,18 +1018,70 @@ export default function MarketFlowPage() {
                 <div className="mf-card">
                   <div className="mf-card-head">
                     <div>
-                      <h3 className="mf-card-title">沪深成交量（亿手）与北证50成交额（亿元）</h3>
+                      <h3 className="mf-card-title">
+                        {secondaryMode === 'leverage'
+                          ? '量能 × 杠杆情绪（融资发生额占两市成交额比）'
+                          : secondaryMode === 'broadEtf'
+                            ? '量能 × 核心宽基 ETF 汇总净申赎背离'
+                            : secondaryMode === 'styleCrowding'
+                              ? '量能 × 大小盘风格强弱（沪深300/中证1000）与 Top5 行业集中度'
+                              : '沪深成交量（亿手）与北证50成交额（亿元）'}
+                      </h3>
                       <span className="mf-card-sub">
-                        量价配合核验：同时追踪成交手数与北交所活跃度变化
+                        {secondaryMode === 'leverage'
+                          ? 'A股两融交易占比常态约 7%–11%；冲高超 11% 常见于杠杆偏热，回落至 7% 以下多为情绪降温出清'
+                          : secondaryMode === 'broadEtf'
+                            ? '交易所官方份额变化估算的宽基 ETF 净申赎合计：用于观察放量/缩量期大资金逆势承接或逢高兑现'
+                            : secondaryMode === 'styleCrowding'
+                              ? '基期归一化=100（高于100为大盘蓝筹跑赢小盘，低于100为小盘占优）；叠加 Top5 热门行业成交集中度'
+                              : '量价配合辅助视角：同时追踪成交手数与北证50活跃度变化'}
                       </span>
                     </div>
+                    <div className="mf-range-group" role="group" aria-label="多维分析视角">
+                      <button
+                        type="button"
+                        className={`mf-range-btn ${secondaryMode === 'leverage' ? 'is-active' : ''}`}
+                        onClick={() => setSecondaryMode('leverage')}
+                      >
+                        杠杆情绪
+                      </button>
+                      <button
+                        type="button"
+                        className={`mf-range-btn ${secondaryMode === 'broadEtf' ? 'is-active' : ''}`}
+                        onClick={() => setSecondaryMode('broadEtf')}
+                      >
+                        宽基ETF逆势
+                      </button>
+                      <button
+                        type="button"
+                        className={`mf-range-btn ${secondaryMode === 'styleCrowding' ? 'is-active' : ''}`}
+                        onClick={() => setSecondaryMode('styleCrowding')}
+                      >
+                        风格与抱团
+                      </button>
+                      <button
+                        type="button"
+                        className={`mf-range-btn ${secondaryMode === 'volumeBj' ? 'is-active' : ''}`}
+                        onClick={() => setSecondaryMode('volumeBj')}
+                      >
+                        手数与北证50
+                      </button>
+                    </div>
                   </div>
-                  <EChart
-                    theme={theme}
-                    height={230}
-                    ariaLabel="沪深成交量与北证50成交额"
-                    buildOption={buildVolumeBjOption}
-                  />
+                  {secondaryMode === 'leverage' && !hasMarginRatioSeries ? (
+                    <div className="mf-empty">当前区间暂无融资发生额数据，请先同步或回补两融历史。</div>
+                  ) : secondaryMode === 'broadEtf' && !hasBroadEtfSeries ? (
+                    <div className="mf-empty">当前区间暂无宽基 ETF 估算净申赎样本（至少需 2 个交易日官方份额披露）。</div>
+                  ) : secondaryMode === 'styleCrowding' && !hasStyleOrCrowdingSeries ? (
+                    <div className="mf-empty">当前区间暂无沪深300/中证1000日线或行业集中度样本，待本地日线与盘后预取落库后自动展示。</div>
+                  ) : (
+                    <EChart
+                      theme={theme}
+                      height={290}
+                      ariaLabel="成交量多维联动副图"
+                      buildOption={buildSecondaryOption}
+                    />
+                  )}
                 </div>
               )}
 
@@ -970,7 +1089,11 @@ export default function MarketFlowPage() {
                 <div className="mf-card-head">
                   <div>
                     <h3 className="mf-card-title">逐日成交量与资金总账明细</h3>
-                    <span className="mf-card-sub">展示当前区间倒序逐日原始归档（缺失项显示 —，绝不补 0）</span>
+                    <span className="mf-card-sub">
+                      {market.series.length > LEDGER_TABLE_PREVIEW_LIMIT
+                        ? `当前区间共 ${market.series.length} 日，表格默认预览最近 ${LEDGER_TABLE_PREVIEW_LIMIT} 日（完整历史请点击上方「导出总账 CSV」）`
+                        : '展示当前区间倒序逐日原始归档（缺失项显示 —，绝不补 0）'}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -988,35 +1111,46 @@ export default function MarketFlowPage() {
                           <th>交易日</th>
                           <th>两市成交额</th>
                           <th>上证 / 深证</th>
-                          <th>成交量</th>
                           <th>上证涨跌</th>
-                          <th>涨 / 跌</th>
-                          <th>融资净流入</th>
+                          <th>涨 / 跌（占比）</th>
+                          <th>融资占比 / 净流入</th>
+                          <th>宽基ETF净申赎</th>
+                          <th>Top5行业占比</th>
                           <th>南向净流入</th>
-                          <th>主力辅助</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {[...market.series].reverse().map((p) => (
-                          <tr key={p.tradeDate}>
-                            <td>{p.tradeDate}</td>
-                            <td>{fmtYi(p.totalAmount, 1)}</td>
-                            <td>
-                              {fmtYi(p.shAmount, 0)} / {fmtYi(p.szAmount, 0)}
-                            </td>
-                            <td>{fmtYiHands(p.totalVolume)}</td>
-                            <td className={signClass(p.shPctChange)}>{fmtPct(p.shPctChange, 2, true)}</td>
-                            <td>
-                              <span className="mf-up">{p.upCount ?? '—'}</span> /{' '}
-                              <span className="mf-down">{p.downCount ?? '—'}</span>
-                            </td>
-                            <td className={signClass(p.marginNetBuy)}>{fmtYi(p.marginNetBuy, 2, true)}</td>
-                            <td className={signClass(p.southboundNetInflow)}>
-                              {fmtYiHkd(p.southboundNetInflow, 2, true)}
-                            </td>
-                            <td className={signClass(p.mainNetInflow)}>{fmtYi(p.mainNetInflow, 2, true)}</td>
-                          </tr>
-                        ))}
+                        {[...market.series]
+                          .reverse()
+                          .slice(0, LEDGER_TABLE_PREVIEW_LIMIT)
+                          .map((p) => (
+                            <tr key={p.tradeDate}>
+                              <td>{p.tradeDate}</td>
+                              <td>{fmtYi(p.totalAmount, 1)}</td>
+                              <td>
+                                {fmtYi(p.shAmount, 0)} / {fmtYi(p.szAmount, 0)}
+                              </td>
+                              <td className={signClass(p.shPctChange)}>{fmtPct(p.shPctChange, 2, true)}</td>
+                              <td>
+                                <span className="mf-up">{p.upCount ?? '—'}</span> /{' '}
+                                <span className="mf-down">{p.downCount ?? '—'}</span>
+                                {p.upRatioPct != null ? ` (${p.upRatioPct.toFixed(0)}%)` : ''}
+                              </td>
+                              <td>
+                                {p.marginBuyRatioPct != null ? `${p.marginBuyRatioPct.toFixed(2)}%` : '—'} /{' '}
+                                <span className={signClass(p.marginNetBuy)}>{fmtYi(p.marginNetBuy, 1, true)}</span>
+                              </td>
+                              <td className={signClass(p.broadEtfNetFlow)}>
+                                {fmtYi(p.broadEtfNetFlow, 2, true)}
+                              </td>
+                              <td>
+                                {p.top5IndustrySharePct != null ? `${p.top5IndustrySharePct.toFixed(1)}%` : '—'}
+                              </td>
+                              <td className={signClass(p.southboundNetInflow)}>
+                                {fmtYiHkd(p.southboundNetInflow, 2, true)}
+                              </td>
+                            </tr>
+                          ))}
                       </tbody>
                     </table>
                   </div>

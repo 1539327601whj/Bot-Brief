@@ -187,7 +187,7 @@ public class MarketFlowRepository {
     }
 
     public List<MarketFlowRow> findRecentMarketDays(int limit) {
-        int safe = Math.max(1, Math.min(limit, 800));
+        int safe = Math.max(1, Math.min(limit, 5000));
         List<MarketFlowRow> desc = jdbc.query("""
                 SELECT trade_date, sh_amount, sz_amount, bj_amount, total_amount,
                        sh_volume, sz_volume, total_volume,
@@ -252,6 +252,46 @@ public class MarketFlowRepository {
         Integer n = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM market_flow_daily WHERE southbound_net_inflow IS NOT NULL", Integer.class);
         return n == null ? 0 : n;
+    }
+
+    @Nullable
+    public LocalDate findLatestTurnoverDate() {
+        return jdbc.queryForObject(
+                "SELECT MAX(trade_date) FROM market_flow_daily WHERE total_amount IS NOT NULL",
+                LocalDate.class);
+    }
+
+    /** 按交易日汇总指定 ETF 集合的每日估算净申赎总额（元），供全市场量能主图联动分析。 */
+    public Map<LocalDate, BigDecimal> findDailyEtfNetFlowSum(Collection<String> etfCodes, LocalDate fromDate) {
+        Map<LocalDate, BigDecimal> out = new LinkedHashMap<>();
+        if (etfCodes == null || etfCodes.isEmpty()) return out;
+        List<String> clean = etfCodes.stream()
+                .filter(c -> c != null && c.trim().matches("[0-9]{6}"))
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (clean.isEmpty()) return out;
+        LocalDate safeFrom = fromDate == null ? LocalDate.of(2010, 1, 1) : fromDate;
+        String ph = String.join(",", Collections.nCopies(clean.size(), "?"));
+        List<Object> params = new ArrayList<>(clean.size() + 1);
+        params.addAll(clean);
+        params.add(Date.valueOf(safeFrom));
+        try {
+            jdbc.query("SELECT trade_date, SUM(est_net_flow) AS total_flow "
+                            + "FROM etf_share_flow_daily "
+                            + "WHERE etf_code IN (" + ph + ") AND trade_date >= ? AND est_net_flow IS NOT NULL "
+                            + "GROUP BY trade_date ORDER BY trade_date ASC",
+                    rs -> {
+                        LocalDate d = rs.getObject("trade_date", LocalDate.class);
+                        BigDecimal sum = rs.getBigDecimal("total_flow");
+                        if (d != null && sum != null) {
+                            out.put(d, sum);
+                        }
+                    }, params.toArray());
+        } catch (Exception e) {
+            log.debug("汇总宽基 ETF 每日净申赎跳过：{}", e.getMessage());
+        }
+        return out;
     }
 
     // =========================================================================

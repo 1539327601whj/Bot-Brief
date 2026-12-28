@@ -2,6 +2,9 @@ package com.ai.daily.screener;
 
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
+import com.ai.daily.marketflow.MarketFlowDTO.MarketFlowRow;
+import com.ai.daily.marketflow.MarketFlowRepository;
+import com.ai.daily.marketflow.MarketFlowRules;
 import com.ai.daily.newsradar.NewsRadarDTO;
 import com.ai.daily.newsradar.NewsRadarRepository;
 import com.ai.daily.newsradar.NewsRadarRuleEngine;
@@ -90,6 +93,8 @@ public class MarketPulseService {
     private final NewsRadarRepository newsRadarRepository;
     @Nullable
     private final SectorMoneyFlowService sectorMoneyFlowService;
+    @Nullable
+    private final MarketFlowRepository marketFlowRepository;
     private final AiClientService aiClientService;
     private final ReportService reportService;
     private final Clock clock;
@@ -101,8 +106,12 @@ public class MarketPulseService {
 
     private final Map<String, CacheEntry> cache = new ConcurrentHashMap<>();
     private final Object refreshLock = new Object();
+    private volatile TurnoverBaselineCache turnoverBaselineCache;
 
     private record CacheEntry(PulseSnapshot snapshot, LocalDateTime cachedAt) {
+    }
+
+    private record TurnoverBaselineCache(LocalDate cachedDay, LocalDateTime fetchedAt, List<MarketFlowRow> rows) {
     }
 
     @Autowired
@@ -116,6 +125,7 @@ public class MarketPulseService {
             MarketPulseAlertSentinel alertSentinel,
             @Nullable NewsRadarRepository newsRadarRepository,
             @Nullable SectorMoneyFlowService sectorMoneyFlowService,
+            @Nullable MarketFlowRepository marketFlowRepository,
             AiClientService aiClientService,
             ReportService reportService,
             @Value("${market.pulse.intraday-ttl-minutes:5}") long intradayTtlMinutes,
@@ -124,7 +134,7 @@ public class MarketPulseService {
             @Value("${market.pulse.daily-enabled:true}") boolean dailyArchiveEnabled) {
         this(pulseClient, indexFundPool, valuationHistoryService, etfPriceHistoryService,
                 etfResearch, journalService, alertSentinel, newsRadarRepository, sectorMoneyFlowService,
-                aiClientService, reportService,
+                marketFlowRepository, aiClientService, reportService,
                 intradayTtlMinutes, offHoursTtlMinutes, aiTimeoutMs, dailyArchiveEnabled,
                 Clock.system(SHANGHAI));
     }
@@ -184,6 +194,30 @@ public class MarketPulseService {
             int aiTimeoutMs,
             boolean dailyArchiveEnabled,
             Clock clock) {
+        this(pulseClient, indexFundPool, valuationHistoryService, etfPriceHistoryService,
+                etfResearch, journalService, alertSentinel, newsRadarRepository, sectorMoneyFlowService,
+                null, aiClientService, reportService,
+                intradayTtlMinutes, offHoursTtlMinutes, aiTimeoutMs, dailyArchiveEnabled, clock);
+    }
+
+    MarketPulseService(
+            MarketPulseClient pulseClient,
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            EtfResearch etfResearch,
+            MarketPulseJournalService journalService,
+            MarketPulseAlertSentinel alertSentinel,
+            @Nullable NewsRadarRepository newsRadarRepository,
+            @Nullable SectorMoneyFlowService sectorMoneyFlowService,
+            @Nullable MarketFlowRepository marketFlowRepository,
+            AiClientService aiClientService,
+            ReportService reportService,
+            long intradayTtlMinutes,
+            long offHoursTtlMinutes,
+            int aiTimeoutMs,
+            boolean dailyArchiveEnabled,
+            Clock clock) {
         this.pulseClient = pulseClient;
         this.indexFundPool = indexFundPool;
         this.valuationHistoryService = valuationHistoryService;
@@ -193,6 +227,7 @@ public class MarketPulseService {
         this.alertSentinel = alertSentinel;
         this.newsRadarRepository = newsRadarRepository;
         this.sectorMoneyFlowService = sectorMoneyFlowService;
+        this.marketFlowRepository = marketFlowRepository;
         this.aiClientService = aiClientService;
         this.reportService = reportService;
         this.intradayTtlMinutes = Math.max(1, intradayTtlMinutes);
@@ -289,7 +324,8 @@ public class MarketPulseService {
                         breadthFlow.downCount(),
                         breadthFlow.flatCount(),
                         sinaTotalNet,
-                        breadthFlow.note());
+                        breadthFlow.note(),
+                        breadthFlow.source());
             }
         }
 
@@ -341,6 +377,9 @@ public class MarketPulseService {
             }
         }
 
+        // 6.5 零外呼挂接本地历史量能基线（20日均量比、近1年分位与温度计标签）
+        evaluated = enrichTurnoverTemperature(evaluated, now);
+
         // 7. 盘后且非 Demo 只读态才允许写库记账与落库结算 T+1 / T+3 / T+5，杜绝盘中随机价或 Demo 访问永久冻结历史账本
         LocalDate marketDate = parseDateOrToday(evaluated.marketDate());
         boolean allowPersistJournal = !demoReadOnly && "CLOSED".equals(evaluated.marketStatus());
@@ -355,6 +394,59 @@ public class MarketPulseService {
                 : alertSentinel.inspectAndDispatch(evaluated, now);
 
         return evaluated.withSentinelAndTracks(sentinelView, enrichedCards);
+    }
+
+    /** 零外呼基于 market_flow_daily 近 250 日基线为「今日成交额」挂载 20 日均比、1 年分位与温度标签。 */
+    private PulseSnapshot enrichTurnoverTemperature(PulseSnapshot snap, LocalDateTime now) {
+        if (snap == null || snap.overview() == null || snap.overview().turnover() == null || marketFlowRepository == null) {
+            return snap;
+        }
+        MarketPulseDTO.TurnoverView tv = snap.overview().turnover();
+        BigDecimal refYi = tv.intradayEstimated() ? tv.estimatedFullDayYi() : tv.totalAmountYi();
+        if (refYi == null || refYi.signum() <= 0) {
+            return snap;
+        }
+        try {
+            List<MarketFlowRow> rows = loadTurnoverBaselineRows(now);
+            if (rows.isEmpty()) return snap;
+            LocalDate marketDate = parseDateOrToday(snap.marketDate());
+            List<BigDecimal> histAmounts = new ArrayList<>(rows.size());
+            for (MarketFlowRow r : rows) {
+                if (r.totalAmount() == null || r.totalAmount().signum() <= 0) continue;
+                if (marketDate != null && marketDate.equals(r.tradeDate())) continue;
+                histAmounts.add(r.totalAmount());
+            }
+            if (histAmounts.size() < 5) return snap;
+
+            BigDecimal refYuan = refYi.multiply(BigDecimal.valueOf(100_000_000L));
+            BigDecimal ma20 = MarketFlowRules.averageLast(histAmounts, 20, 2);
+            BigDecimal vsMa20 = MarketFlowRules.safeRatio(refYuan, ma20, 2);
+
+            List<BigDecimal> window1Y = histAmounts.size() > 249
+                    ? new ArrayList<>(histAmounts.subList(histAmounts.size() - 249, histAmounts.size()))
+                    : new ArrayList<>(histAmounts);
+            window1Y.add(refYuan);
+            BigDecimal pct1Y = MarketFlowRules.percentileRank(window1Y, refYuan, 30);
+            MarketFlowRules.Temperature temp = MarketFlowRules.evaluateTurnoverTemperature(pct1Y, vsMa20);
+
+            return snap.withTurnover(tv.withTemperature(vsMa20, pct1Y, temp.code(), temp.label()));
+        } catch (Exception e) {
+            log.debug("计算市场观察量能水位基线跳过：{}", e.getMessage());
+            return snap;
+        }
+    }
+
+    private List<MarketFlowRow> loadTurnoverBaselineRows(LocalDateTime now) {
+        LocalDate today = now.toLocalDate();
+        TurnoverBaselineCache cached = turnoverBaselineCache;
+        if (cached != null
+                && today.equals(cached.cachedDay())
+                && cached.fetchedAt().plusMinutes(10).isAfter(now)) {
+            return cached.rows();
+        }
+        List<MarketFlowRow> rows = marketFlowRepository.findRecentMarketDays(260);
+        turnoverBaselineCache = new TurnoverBaselineCache(today, now, rows);
+        return rows;
     }
 
     private Map<String, List<PricePositionCalculator.Bar>> loadClosedLocalEtfSeries(
@@ -871,9 +963,15 @@ public class MarketPulseService {
         }
 
         if (ov.turnover() != null && ov.turnover().totalAmountYi() != null) {
-            md.append("- **今日成交额总计**：").append(ov.turnover().totalAmountYi()).append(" 亿");
+            md.append("- **沪深两市成交额**：").append(ov.turnover().totalAmountYi()).append(" 亿");
+            if (ov.turnover().bjAmountYi() != null) {
+                md.append("（含北证50 共 ").append(ov.turnover().totalAmountYi().add(ov.turnover().bjAmountYi())).append(" 亿）");
+            }
             if (ov.turnover().changeLabel() != null && !ov.turnover().changeLabel().isBlank()) {
-                md.append("（").append(ov.turnover().changeLabel()).append("）");
+                md.append(" · ").append(ov.turnover().changeLabel());
+            }
+            if (ov.turnover().temperatureLabel() != null && !ov.turnover().temperatureLabel().isBlank()) {
+                md.append(" · ").append(ov.turnover().temperatureLabel());
             }
             md.append("\n");
         }

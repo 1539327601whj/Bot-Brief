@@ -123,11 +123,12 @@ public class MarketFlowScheduler implements ApplicationRunner {
     public void runEveningCatchupSync() {
         if (!enabled || !ChinaTradingCalendar.isTradingDay(LocalDate.now(CN))) return;
         try {
-            var report = marketFlowService.syncMorningOfficial();
-            log.info("晚间 ETF 份额与两融补充归档完成：上交所={}行，深交所={}行",
+            var report = marketFlowService.syncEveningCatchup();
+            log.info("晚间成交额校准与 ETF/两融补充归档完成：成交={}天，南向={}天，上交所ETF={}行，深交所ETF={}行",
+                    report.turnoverDaysWritten(), report.southboundDaysWritten(),
                     report.sseEtfRowsWritten(), report.szseEtfRowsWritten());
         } catch (Exception e) {
-            log.warn("晚间 ETF 份额补充归档未完成：{}", e.getMessage());
+            log.warn("晚间成交与资金流补充归档未完成：{}", e.getMessage());
         }
     }
 
