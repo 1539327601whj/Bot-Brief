@@ -4,6 +4,17 @@
 
 ## 当前阶段
 
+2026-12-29 · 完成「市场行情（`/market-quotes`）11 同质板块分类、多交易日板块轮动热力矩阵与历史日历复盘」全栈升级：
+- **后端 11 同质板块与去重赛道引擎（零 DDL 变更、零新增外部爬取）**：
+  - `MarketQuotesEtfCatalog` 保持既有 8 大分类向下兼容，新增 11 个同质轮动板块（将「海外与商品债」拆细为 `港股与中概`、`美日欧海外`、`黄金与商品`、`债券与固收`，消除异质资产涨跌相互抵消）及 `trackKey()` / `trackName()` 同指数赛道去重键（138 只旗舰 ETF → 108 条独立赛道）。
+  - 新增 `MarketQuotesSectorDTO` 与纯规则引擎 `MarketQuotesSectorRules`：板块均涨跌与涨/平/跌分布按去重赛道代表等权计算（消除多只沪深300/军工/黄金姐妹 ETF 重复加权失真）；展开明细保留全部 138 只 ETF，汇总全板块成交额（今日实时精确值 / 历史日按收盘价×成交量×100估算）与交易所官方 T+1 净申赎（`etf_share_flow_daily`，缺失保持 `null` 不补 0）；轮动矩阵计算几何复利区间累计涨跌与胜/负日。
+  - `MarketQuotesKlineRepository` 新增 `findDistinctTradeDatesAsc` 与 `findBetweenBatchAsc`，`MarketFlowRepository` 新增 `findEtfShareFlowsByDate`；`MarketQuotesService` 与 `MarketQuotesController` 开放 `GET /api/market-quotes/sectors/snapshot` 与 `GET /api/market-quotes/sectors/rotation`（纯历史查询 0 外呼直读 MySQL，交易日盘中自动叠合实时报价并标注「盘中临时」）。
+- **前端四态看盘、热力矩阵与日历复盘**：
+  - `MarketQuotesPage.tsx` 顶栏视图切换扩展为 `按板块分类 | 板块轮动 | 行情列表 | K线看盘`，支持 `?view=sectors|rotation` 直达与点击任一 ETF / 领涨领跌一键切入 `K线看盘`；盘中 45s 自动刷新在历史复盘态自动避让不打断复盘。
+  - 新增 `SectorBreakdownTable.tsx`、`SectorRotationPanel.tsx`、`MarketQuotesSector.css`（100% 复用 `index.css` 语义 Token、0 硬编码色值）与纯函数工具 `sectorRotationHelpers.ts`；复用 `HistoryDatePicker` 提供历史复盘日历、前/后交易日步进、近 5/10/20/60 日热力矩阵与点击单元格联动展开当日全板块明细（含 `仅成长主线`、`仅持仓板块`、`持仓 N` 徽标与 `仅赛道代表` 切换）。
+- **未改事项（有意保持不变）**：未新增或修改任何 SQL 迁移/表结构、筛选与估值阈值、限流策略及 `vite.config.ts` `manualChunks`。
+- **验证**：后端 `MarketQuotesSectorTest` + `MarketQuotesServiceTest` + `SecurityConfigTest` 及 `screener`/`marketflow` 全套单测 **810/810 PASS**；前端 `npm run test` **26/26 PASS**、`npm run build` & `check-chunk-cycles`（**49 chunks / 0 cycles**）通过；CSS 硬编码色值与投研合规禁止词扫描均 **0 命中**。
+
 2026-12-29 · 完成「第三轮精实版：阶段三真低估 vs 价值陷阱三层证据 + 阶段四前半段多日资金持续性/ETF 净申赎/股-ETF 共振 + 阶段四后半段干净样本门禁底座」：
 - **阶段三 · 真低估 vs 价值陷阱三层研究证据（ETF + 个股全覆盖，零新增分类与阈值改动）**：
   - ETF 端：新增纯函数 `MarketPulseResearchAssembler` 并拓宽 `MarketPulseService` 本地长日线读取窗口（2000 天 / 1350 根，零外呼），批量零外呼读取 `etfResearch.earnings` 与长周期 3/5 年 CAGR 及回撤修复，直接复用 `EtfScreeningRules.assess` 六态输出 `ResearchEvidenceView`（长期质量 / 当前估值 / 短期催化三层证据与显式 `dataGaps`），挂载至 `/market-watch` 每张 ETF 卡片可展开三层证据条。

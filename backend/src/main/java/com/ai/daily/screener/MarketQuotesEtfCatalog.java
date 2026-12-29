@@ -22,6 +22,12 @@ public final class MarketQuotesEtfCatalog {
     public static final String SEC_FINANCE_DIV = "金融与红利";
     public static final String SEC_OVERSEAS_BOND = "海外与商品债";
 
+    // 板块分类与板块轮动专用 11 同质板块（将「海外与商品债」按资产属性拆细，避免港美股与国债/黄金相互抵消）
+    public static final String RSEC_HK_CN = "港股与中概";
+    public static final String RSEC_OVERSEAS_DM = "美日欧海外";
+    public static final String RSEC_GOLD_COMMODITY = "黄金与商品";
+    public static final String RSEC_BOND_FIXED = "债券与固收";
+
     public static final String PE_POOL = "pool";
     public static final String PE_CSINDEX = IndexFundPool.SOURCE_CSINDEX;
     public static final String PE_DANJUAN = IndexFundPool.SOURCE_DANJUAN;
@@ -40,6 +46,38 @@ public final class MarketQuotesEtfCatalog {
             SEC_OVERSEAS_BOND
     );
 
+    public static final List<String> ROTATION_SECTOR_ORDER = List.of(
+            SEC_BROAD,
+            SEC_TECH,
+            SEC_NEW_ENERGY,
+            SEC_HEALTHCARE,
+            SEC_CONSUMER,
+            SEC_CYCLICAL,
+            SEC_FINANCE_DIV,
+            RSEC_HK_CN,
+            RSEC_OVERSEAS_DM,
+            RSEC_GOLD_COMMODITY,
+            RSEC_BOND_FIXED
+    );
+
+    private static final java.util.Set<String> HK_CN_CODES = java.util.Set.of(
+            "513180", "513130", "513330", "159792", "513050", "159920", "510900"
+    );
+    private static final java.util.Set<String> GOLD_COMMODITY_CODES = java.util.Set.of(
+            "518880", "159937", "159934", "159985"
+    );
+    private static final java.util.Set<String> BOND_FIXED_CODES = java.util.Set.of(
+            "511360", "511380", "511520", "511090", "511260"
+    );
+
+    public static boolean isGrowthMainlineRotationSector(String rotationSector) {
+        return SEC_TECH.equals(rotationSector)
+                || SEC_NEW_ENERGY.equals(rotationSector)
+                || SEC_HEALTHCARE.equals(rotationSector)
+                || RSEC_HK_CN.equals(rotationSector)
+                || RSEC_OVERSEAS_DM.equals(rotationSector);
+    }
+
     public record Entry(
             String code,
             String name,
@@ -51,6 +89,46 @@ public final class MarketQuotesEtfCatalog {
     ) {
         public String tencentSymbol() {
             return market.toLowerCase(Locale.ROOT) + code;
+        }
+
+        /** 板块分类与板块轮动使用的 11 个同质资产板块名。 */
+        public String rotationSector() {
+            if (!SEC_OVERSEAS_BOND.equals(sector)) {
+                return sector;
+            }
+            if (HK_CN_CODES.contains(code)) return RSEC_HK_CN;
+            if (GOLD_COMMODITY_CODES.contains(code)) return RSEC_GOLD_COMMODITY;
+            if (BOND_FIXED_CODES.contains(code)) return RSEC_BOND_FIXED;
+            return RSEC_OVERSEAS_DM;
+        }
+
+        /**
+         * 同指数赛道去重键：同一板块内跟踪同一标的/指数的姐妹 ETF 共享同一 trackKey，
+         * 板块均涨跌与涨跌分布按去重赛道等权计算，避免多只同类 ETF（如 4 只沪深300 / 3 只黄金）重复加权失真。
+         */
+        public String trackKey() {
+            String rsec = rotationSector();
+            String idx = trackName();
+            return rsec + "::" + idx;
+        }
+
+        /** 赛道展示名（优先跟踪指数名，非股票固收/商品资产按细分品种区分）。 */
+        public String trackName() {
+            if (PE_NON_EQUITY.equals(peSource)) {
+                if ("518880".equals(code) || "159937".equals(code) || "159934".equals(code)) {
+                    return "黄金现货";
+                }
+                if ("159985".equals(code)) return "豆粕商品";
+                if ("511360".equals(code)) return "短融债券";
+                if ("511380".equals(code)) return "可转债";
+                if ("511520".equals(code)) return "政金债";
+                if ("511090".equals(code)) return "30年国债";
+                if ("511260".equals(code)) return "10年国债";
+            }
+            if (peIndexName != null && !peIndexName.isBlank()) {
+                return peIndexName.trim();
+            }
+            return name != null && !name.isBlank() ? name.trim() : code;
         }
 
         /** 是否属于结构性高成长主线（科技与AI、新能源与制造、医药医疗，以及双创/纳指/恒科宽基）。 */

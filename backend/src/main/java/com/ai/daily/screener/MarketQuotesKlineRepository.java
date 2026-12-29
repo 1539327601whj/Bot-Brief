@@ -180,6 +180,60 @@ public class MarketQuotesKlineRepository {
         return out;
     }
 
+    /** 按交易日升序返回指定标的集合在持久化表中的所有去重交易日（供板块复盘日历与轮动滑窗使用）。 */
+    public List<LocalDate> findDistinctTradeDatesAsc(Collection<String> symbols) {
+        if (symbols == null || symbols.isEmpty()) return List.of();
+        List<String> clean = symbols.stream()
+                .filter(s -> s != null && !s.isBlank())
+                .map(s -> s.trim().toLowerCase())
+                .distinct()
+                .toList();
+        if (clean.isEmpty()) return List.of();
+        String placeholders = String.join(",", Collections.nCopies(clean.size(), "?"));
+        String sql = "SELECT DISTINCT trade_date FROM market_quotes_kline_daily "
+                + "WHERE symbol IN (" + placeholders + ") ORDER BY trade_date ASC";
+        return jdbcTemplate.query(sql, (rs, i) -> {
+            Date d = rs.getDate("trade_date");
+            return d == null ? null : d.toLocalDate();
+        }, clean.toArray()).stream().filter(d -> d != null).toList();
+    }
+
+    /** 批量按交易日升序读取多只标的在闭区间 {@code [fromDate, toDate]} 内的前复权日 K（单批零 N+1）。 */
+    public Map<String, List<DailyBarRow>> findBetweenBatchAsc(
+            Collection<String> symbols, LocalDate fromDate, LocalDate toDate) {
+        if (symbols == null || symbols.isEmpty() || fromDate == null || toDate == null || fromDate.isAfter(toDate)) {
+            return Map.of();
+        }
+        List<String> clean = symbols.stream()
+                .filter(s -> s != null && !s.isBlank())
+                .map(s -> s.trim().toLowerCase())
+                .distinct()
+                .toList();
+        if (clean.isEmpty()) return Map.of();
+
+        Map<String, List<DailyBarRow>> out = new LinkedHashMap<>();
+        int chunkSize = 80;
+        for (int start = 0; start < clean.size(); start += chunkSize) {
+            List<String> chunk = clean.subList(start, Math.min(start + chunkSize, clean.size()));
+            String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+            List<Object> args = new ArrayList<>(chunk.size() + 2);
+            args.addAll(chunk);
+            args.add(Date.valueOf(fromDate));
+            args.add(Date.valueOf(toDate));
+            String sql = "SELECT symbol, trade_date, open_price, high_price, low_price, close_price, "
+                    + "volume, pct_change, source, fetched_at "
+                    + "FROM market_quotes_kline_daily WHERE symbol IN (" + placeholders + ") "
+                    + "AND trade_date BETWEEN ? AND ? ORDER BY symbol ASC, trade_date ASC";
+            jdbcTemplate.query(sql, rs -> {
+                String sym = rs.getString("symbol");
+                if (sym == null) return;
+                String key = sym.toLowerCase();
+                out.computeIfAbsent(key, k -> new ArrayList<>()).add(mapRow(rs, key));
+            }, args.toArray());
+        }
+        return out;
+    }
+
     /** 倒序读取最近 N 根已落库日 K，供增量追平时核对除权前复权漂移。 */
     public List<DailyBarRow> findRecentDesc(String symbol, int limit) {
         if (symbol == null || symbol.isBlank()) return List.of();

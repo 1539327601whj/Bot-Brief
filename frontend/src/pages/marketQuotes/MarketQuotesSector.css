@@ -1,0 +1,878 @@
+/* ================= 市场行情 · 11 同质板块分类与板块轮动热力矩阵（100% 语义 Token，零硬编码色值） ================= */
+
+.mqr-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mqs-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.mqs-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.mqs-toolbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mqs-toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mqs-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 720;
+  color: var(--text);
+}
+
+.mqs-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 680;
+}
+
+.mqs-status-pill.is-live {
+  border: 1px solid rgba(var(--warning-rgb), 0.5);
+  background: rgba(var(--warning-rgb), 0.14);
+  color: var(--warning);
+}
+
+.mqs-status-pill.is-closed {
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.mqs-meta-text {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mqs-step-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--text-body-2);
+  font-size: 12px;
+  font-weight: 620;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.mqs-step-btn:hover:not(:disabled) {
+  border-color: rgba(var(--accent-rgb), 0.55);
+  color: var(--accent-text);
+}
+
+.mqs-step-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.mqs-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.mqs-subbar-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mqs-subbar-hint strong {
+  color: var(--text-body-2);
+  font-weight: 650;
+}
+
+.mqs-subbar-note {
+  font-size: 11.4px;
+  color: var(--text-subtle);
+}
+
+.mqs-subbar-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mqs-chip-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-body-2);
+  font-size: 12px;
+  font-weight: 620;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.mqs-chip-btn:hover {
+  border-color: rgba(var(--accent-rgb), 0.5);
+  color: var(--text);
+}
+
+.mqs-chip-btn.is-active {
+  border-color: rgba(var(--accent-rgb), 0.65);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.mqs-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.mqs-seg-label {
+  padding: 0 6px;
+  font-size: 11.4px;
+  color: var(--text-muted);
+}
+
+.mqs-seg-btn {
+  padding: 3px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.8px;
+  font-weight: 640;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mqs-seg-btn:hover {
+  color: var(--text);
+}
+
+.mqs-seg-btn.is-active {
+  background: var(--surface-1);
+  color: var(--accent-text);
+  box-shadow: var(--shadow-soft);
+}
+
+.mqs-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-body-2);
+  font-size: 11.8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mqs-check-label input {
+  accent-color: var(--accent-strong);
+  cursor: pointer;
+}
+
+.mqs-mini-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-body-2);
+  font-size: 11.8px;
+  font-weight: 620;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mqs-mini-btn:hover {
+  border-color: rgba(var(--accent-rgb), 0.55);
+  color: var(--text);
+}
+
+.mqs-error {
+  margin: 10px 14px;
+  padding: 9px 12px;
+  border: 1px solid rgba(var(--danger-rgb), 0.4);
+  border-radius: 10px;
+  background: rgba(var(--danger-rgb), 0.1);
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
+.mqs-loading,
+.mqs-empty {
+  padding: 30px 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.mqs-table-wrap,
+.mqr-matrix-wrap {
+  overflow-x: auto;
+  transition: opacity 0.16s ease;
+}
+
+.mqs-table-wrap.is-refreshing,
+.mqr-matrix-wrap.is-refreshing {
+  opacity: 0.6;
+}
+
+/* ==================== 板块汇总主表 ==================== */
+
+.mqs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.mqs-table thead th {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 11.8px;
+  font-weight: 650;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.mqs-table thead th.mqs-num {
+  text-align: right;
+}
+
+.mqs-th-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.mqs-th-btn.is-right {
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.mqs-th-btn:hover {
+  color: var(--text);
+}
+
+.mqs-sort-arrow {
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.mqs-sector-row {
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.mqs-sector-row td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.mqs-sector-row:hover {
+  background: rgba(var(--accent-rgb), 0.06);
+}
+
+.mqs-sector-row.is-expanded {
+  background: rgba(var(--accent-rgb), 0.09);
+}
+
+.mqs-sector-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.mqs-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mqs-sector-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.mqs-sector-meta {
+  font-size: 11.6px;
+  color: var(--text-muted);
+}
+
+.mqs-hold-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid rgba(var(--warning-rgb), 0.45);
+  border-radius: 999px;
+  background: rgba(var(--warning-rgb), 0.13);
+  color: var(--warning);
+  font-size: 10.8px;
+  font-weight: 680;
+}
+
+.mqs-hold-badge.is-tiny {
+  padding: 0 5px;
+  font-size: 10.2px;
+}
+
+.mqs-num {
+  text-align: right;
+}
+
+.mqs-bold {
+  font-weight: 720;
+}
+
+.mqs-muted {
+  color: var(--text-subtle);
+}
+
+.is-up {
+  color: var(--up-red);
+}
+
+.is-down {
+  color: var(--down-green);
+}
+
+.is-flat {
+  color: var(--text-muted);
+}
+
+/* 涨跌分布条 */
+.mqs-breadth-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mqs-breadth-bar {
+  display: inline-flex;
+  width: 92px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(var(--tint-rgb), 0.08);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.mqs-breadth-seg {
+  height: 100%;
+  display: block;
+}
+
+.mqs-breadth-seg.is-up {
+  background: var(--up-red);
+}
+
+.mqs-breadth-seg.is-flat {
+  background: rgba(var(--tint-rgb), 0.28);
+}
+
+.mqs-breadth-seg.is-down {
+  background: var(--down-green);
+}
+
+.mqs-breadth-text {
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.mqs-breadth-text em {
+  font-style: normal;
+  font-weight: 620;
+}
+
+.mqs-breadth-sep {
+  color: var(--text-subtle);
+  margin: 0 1px;
+}
+
+/* 领涨 / 领跌 ETF 按钮 */
+.mqs-highlight-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-body-2);
+  font-size: 12.4px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.mqs-highlight-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.mqs-hl-name {
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.mqs-hl-pct {
+  font-weight: 700;
+}
+
+/* ==================== 展开的板块内 ETF 明细子表 ==================== */
+
+.mqs-detail-row td {
+  padding: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.mqs-detail-box {
+  padding: 8px 14px 12px 28px;
+}
+
+.mqs-child-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-1);
+}
+
+.mqs-child-table thead th {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 11.2px;
+  font-weight: 640;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.mqs-child-table thead th.mqs-num {
+  text-align: right;
+}
+
+.mqs-child-table tbody tr {
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.mqs-child-table tbody tr:hover {
+  background: rgba(var(--accent-rgb), 0.07);
+}
+
+.mqs-child-table tbody td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.mqs-child-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.mqs-code {
+  color: var(--accent-text);
+  font-weight: 700;
+}
+
+.mqs-etf-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mqs-etf-name {
+  font-weight: 620;
+  color: var(--text);
+}
+
+.mqs-pill-rep {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border: 1px solid rgba(var(--accent-rgb), 0.4);
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10.2px;
+  font-weight: 680;
+}
+
+.mqs-pill-hold {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border: 1px solid rgba(var(--warning-rgb), 0.45);
+  border-radius: 4px;
+  background: rgba(var(--warning-rgb), 0.14);
+  color: var(--warning);
+  font-size: 10.2px;
+  font-weight: 680;
+}
+
+.mqs-track-cell {
+  color: var(--text-muted);
+  font-size: 11.8px;
+}
+
+.mqs-child-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.mqs-focus-btn {
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.mqs-focus-btn:hover:not(:disabled) {
+  border-color: rgba(var(--warning-rgb), 0.55);
+  color: var(--warning);
+}
+
+.mqs-focus-btn.is-focused {
+  border-color: rgba(var(--warning-rgb), 0.55);
+  background: rgba(var(--warning-rgb), 0.14);
+  color: var(--amber);
+}
+
+.mqs-kline-btn {
+  padding: 3px 9px;
+  border: 1px solid rgba(var(--accent-rgb), 0.42);
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11.5px;
+  font-weight: 650;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mqs-kline-btn:hover {
+  background: rgba(var(--accent-rgb), 0.24);
+}
+
+/* ==================== 板块轮动热力矩阵 ==================== */
+
+.mqr-window-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mqr-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.6px;
+  color: var(--text-muted);
+}
+
+.mqr-leg-dot {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+}
+
+.mqr-leg-dot.is-down-4 {
+  background: rgba(var(--green-rgb), 0.86);
+}
+
+.mqr-leg-dot.is-down-2 {
+  background: rgba(var(--green-rgb), 0.28);
+}
+
+.mqr-leg-dot.is-flat {
+  background: rgba(var(--tint-rgb), 0.12);
+}
+
+.mqr-leg-dot.is-up-2 {
+  background: rgba(var(--danger-red-rgb), 0.28);
+}
+
+.mqr-leg-dot.is-up-4 {
+  background: rgba(var(--danger-red-rgb), 0.86);
+}
+
+.mqr-matrix {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 2px;
+  padding: 8px 10px 10px;
+  font-size: 11.8px;
+}
+
+.mqr-matrix.is-dense {
+  font-size: 11px;
+}
+
+.mqr-matrix thead th {
+  padding: 6px 4px;
+  color: var(--text-muted);
+  font-weight: 650;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.mqr-col-sector {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  min-width: 152px;
+  padding: 6px 10px !important;
+  text-align: left !important;
+  background: var(--surface-1);
+  border-right: 1px solid var(--border);
+}
+
+.mqr-matrix thead .mqr-col-sector {
+  background: var(--surface-1);
+}
+
+.mqr-sector-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.mqr-sector-label strong {
+  font-size: 12.6px;
+  color: var(--text);
+}
+
+.mqr-sector-cnt {
+  font-size: 11.2px;
+  color: var(--text-muted);
+}
+
+.mqr-col-date {
+  min-width: 56px;
+}
+
+.mqr-matrix.is-dense .mqr-col-date {
+  min-width: 48px;
+}
+
+.mqr-date-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  padding: 3px 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.4px;
+  font-weight: 650;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mqr-date-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.mqr-col-date.is-selected-col .mqr-date-btn {
+  border-color: rgba(var(--accent-rgb), 0.72);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.mqr-live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+.mqr-cell-td {
+  padding: 0;
+}
+
+.mqr-cell-td.is-selected-col .mqr-heat-cell {
+  box-shadow: inset 0 0 0 1.5px var(--accent-strong);
+}
+
+.mqr-heat-cell {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 3px;
+  border: none;
+  border-radius: 5px;
+  font-size: inherit;
+  font-weight: 650;
+  font-family: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition: transform 0.08s ease, filter 0.12s ease;
+}
+
+.mqr-heat-cell:hover {
+  filter: brightness(1.08);
+  transform: translateY(-0.5px);
+}
+
+.mqr-heat-cell.is-focused-cell {
+  box-shadow: inset 0 0 0 2px var(--text);
+}
+
+/* 4 档红涨 / 绿跌热力色阶（严格复用 index.css 语义 RGB，深浅主题双兼容） */
+.mqr-heat-cell.is-empty {
+  background: rgba(var(--tint-rgb), 0.04);
+  color: var(--text-subtle);
+}
+
+.mqr-heat-cell.is-flat {
+  background: rgba(var(--tint-rgb), 0.08);
+  color: var(--text-muted);
+}
+
+.mqr-heat-cell.is-up-1 {
+  background: rgba(var(--danger-red-rgb), 0.12);
+  color: var(--up-red);
+}
+
+.mqr-heat-cell.is-up-2 {
+  background: rgba(var(--danger-red-rgb), 0.25);
+  color: var(--up-red);
+}
+
+.mqr-heat-cell.is-up-3 {
+  background: rgba(var(--danger-red-rgb), 0.44);
+  color: var(--text);
+  font-weight: 720;
+}
+
+.mqr-heat-cell.is-up-4 {
+  background: rgba(var(--danger-red-rgb), 0.86);
+  color: var(--on-vivid);
+  font-weight: 740;
+}
+
+.mqr-heat-cell.is-down-1 {
+  background: rgba(var(--green-rgb), 0.12);
+  color: var(--down-green);
+}
+
+.mqr-heat-cell.is-down-2 {
+  background: rgba(var(--green-rgb), 0.25);
+  color: var(--down-green);
+}
+
+.mqr-heat-cell.is-down-3 {
+  background: rgba(var(--green-rgb), 0.44);
+  color: var(--text);
+  font-weight: 720;
+}
+
+.mqr-heat-cell.is-down-4 {
+  background: rgba(var(--green-rgb), 0.86);
+  color: var(--on-vivid);
+  font-weight: 740;
+}
+
+.mqr-col-summary {
+  min-width: 74px;
+  padding: 6px 8px !important;
+  text-align: right !important;
+  white-space: nowrap;
+}
+
+.mqr-winloss {
+  font-size: 11.6px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 760px) {
+  .mqs-detail-box {
+    padding: 6px 8px 10px 10px;
+  }
+
+  .mqr-col-sector {
+    min-width: 120px;
+  }
+}

@@ -7,12 +7,16 @@ import MarketKlineTerminal, {
 import { useAuth } from '../../context/AuthContext'
 import {
   fetchMarketQuotesBoard,
+  fetchMarketQuotesSectorSnapshot,
   searchMarketQuotes,
   type MarketQuotesBoardView,
   type QuoteAssetType,
   type QuoteListItem,
   type QuoteSearchHit,
+  type SectorSnapshotView,
 } from '../../api/marketQuotes'
+import SectorBreakdownTable from './SectorBreakdownTable'
+import SectorRotationPanel from './SectorRotationPanel'
 import {
   deletePortfolioWatchlist,
   fetchPortfolioOverview,
@@ -25,7 +29,7 @@ import { formatPrice, formatSignedPct } from '../../utils/globalKlineTransform'
 import './MarketQuotesPage.css'
 
 type QuoteTabKey = 'holdings' | 'etfs' | 'indices' | 'stocks' | 'global' | 'focus'
-type ViewMode = 'kline' | 'table'
+type ViewMode = 'kline' | 'table' | 'sectors' | 'rotation'
 type EtfSortKey = 'mcap' | 'amount' | 'pct'
 
 const FOCUS_MAX_ITEMS = 60
@@ -135,6 +139,7 @@ export default function MarketQuotesPage() {
   const isDemoReadOnly = user?.accountType === 'DEMO' && !isAdmin
   const [searchParams, setSearchParams] = useSearchParams()
   const initialCodeParam = searchParams.get('code')?.trim() || ''
+  const initialViewParam = searchParams.get('view')?.trim().toLowerCase() || ''
 
   const [board, setBoard] = useState<MarketQuotesBoardView | null>(null)
   const [holdings, setHoldings] = useState<HoldingView[]>([])
@@ -149,9 +154,24 @@ export default function MarketQuotesPage() {
   const [etfSector, setEtfSector] = useState<string>('全部')
   const [growthMainlineOnly, setGrowthMainlineOnly] = useState<boolean>(false)
   const [etfSort, setEtfSort] = useState<EtfSortKey>('mcap')
-  const [viewMode, setViewMode] = useState<ViewMode>('kline')
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    if (initialCodeParam) return 'kline'
+    if (initialViewParam === 'sectors') return 'sectors'
+    if (initialViewParam === 'rotation') return 'rotation'
+    if (initialViewParam === 'table') return 'table'
+    return 'kline'
+  })
   const [activeCode, setActiveCode] = useState<string | null>(initialCodeParam || null)
   const [pinnedItems, setPinnedItems] = useState<KlineSidebarItem[]>([])
+
+  // 「按板块分类」独立状态与轮动视图共享刷新信号
+  const [sectorDate, setSectorDate] = useState<string>('')
+  const [sectorSnapshot, setSectorSnapshot] = useState<SectorSnapshotView | null>(null)
+  const [sectorLoading, setSectorLoading] = useState<boolean>(false)
+  const [sectorError, setSectorError] = useState<string>('')
+  const [sectorRefreshSignal, setSectorRefreshSignal] = useState<number>(0)
+  const [sectorAutoPollSignal, setSectorAutoPollSignal] = useState<number>(0)
+  const sectorReqSeqRef = useRef(0)
 
   // 顶部股票/ETF代码与名称搜索框
   const [lookupInput, setLookupInput] = useState('')
@@ -170,12 +190,45 @@ export default function MarketQuotesPage() {
   const initialCodeParamRef = useRef(initialCodeParam)
   const watchlistMutationSeqRef = useRef(0)
 
-  // 当 URL ?code= 变化（如从其他页跳转看某只标的）时直接切到该标的，无需重拉全市场板
+  // 当 URL ?code= 变化（如从其他页跳转看某只标的）时直接切到该标的 K 线，无需重拉全市场板
   useEffect(() => {
     if (initialCodeParam) {
       setActiveCode(initialCodeParam)
+      setViewMode('kline')
     }
   }, [initialCodeParam])
+
+  // 「按板块分类」视图按需加载（支持指定历史日期复盘与刷新联动）
+  const loadSectorSnapshot = useCallback(async (dateIso: string) => {
+    const seq = ++sectorReqSeqRef.current
+    setSectorLoading(true)
+    setSectorError('')
+    try {
+      const snap = await fetchMarketQuotesSectorSnapshot(dateIso || undefined)
+      if (seq !== sectorReqSeqRef.current) return
+      setSectorSnapshot(snap)
+    } catch (err) {
+      if (seq !== sectorReqSeqRef.current) return
+      setSectorError(err instanceof Error ? err.message : '加载板块分类行情失败')
+    } finally {
+      if (seq === sectorReqSeqRef.current) {
+        setSectorLoading(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (viewMode !== 'sectors') return
+    void loadSectorSnapshot(sectorDate)
+  }, [viewMode, sectorDate, sectorRefreshSignal, loadSectorSnapshot])
+
+  // 盘中 45s 静默轮询仅在查看「今日最新」板块时刷新，不打断用户历史日期复盘
+  useEffect(() => {
+    if (sectorAutoPollSignal === 0) return
+    if (viewMode === 'sectors' && !sectorDate) {
+      void loadSectorSnapshot('')
+    }
+  }, [sectorAutoPollSignal, viewMode, sectorDate, loadSectorSnapshot])
 
   const notifyFocus = useCallback((tone: 'ok' | 'err', text: string) => {
     setFocusToast({ tone, text })
@@ -262,6 +315,7 @@ export default function MarketQuotesPage() {
           }
         })
         .catch(() => {})
+      setSectorAutoPollSignal(n => n + 1)
     }, 45_000)
     return () => window.clearInterval(timer)
   }, [])
@@ -337,6 +391,8 @@ export default function MarketQuotesPage() {
     }
     return m
   }, [holdings])
+
+  const holdingCodeSet = useMemo(() => new Set(holdingsByCode.keys()), [holdingsByCode])
 
   const boardItemByCode = useMemo(() => {
     const m = new Map<string, QuoteListItem>()
@@ -528,6 +584,9 @@ export default function MarketQuotesPage() {
 
   const handleSelectTab = (tab: QuoteTabKey) => {
     setActiveTab(tab)
+    if ((viewMode === 'sectors' || viewMode === 'rotation') && tab !== 'etfs') {
+      setViewMode('kline')
+    }
     const nextList =
       tab === 'holdings'
         ? holdingSidebarItems
@@ -703,6 +762,26 @@ export default function MarketQuotesPage() {
       market: upper.startsWith('6') || upper.startsWith('5') || upper.startsWith('SH') ? 'SH' : 'SZ',
     })
   }
+
+  const handleOpenSectorEtfKline = useCallback(
+    (code: string, name: string, sectorName: string) => {
+      setActiveTab('etfs')
+      setEtfSector('全部')
+      setGrowthMainlineOnly(false)
+      handleSelectCode(code, {
+        code,
+        name,
+        subtitle: `${code} · ${sectorName}`,
+        assetType: 'ETF',
+        priceScale: 3,
+        badge: 'ETF',
+      })
+      setViewMode('kline')
+    },
+    [handleSelectCode],
+  )
+
+  const isSectorMode = viewMode === 'sectors' || viewMode === 'rotation'
 
   const tabs: { key: QuoteTabKey; label: string; count: number; isFocus?: boolean }[] = [
     ...(holdings.length > 0 ? [{ key: 'holdings' as const, label: '我的持仓', count: holdings.length }] : []),
@@ -881,6 +960,26 @@ export default function MarketQuotesPage() {
           <div className="mq-view-switch" role="group" aria-label="视图切换">
             <button
               type="button"
+              className={`mq-view-btn ${viewMode === 'sectors' ? 'is-active' : ''}`}
+              onClick={() => {
+                setActiveTab('etfs')
+                setViewMode('sectors')
+              }}
+            >
+              按板块分类
+            </button>
+            <button
+              type="button"
+              className={`mq-view-btn ${viewMode === 'rotation' ? 'is-active' : ''}`}
+              onClick={() => {
+                setActiveTab('etfs')
+                setViewMode('rotation')
+              }}
+            >
+              板块轮动
+            </button>
+            <button
+              type="button"
               className={`mq-view-btn ${viewMode === 'table' ? 'is-active' : ''}`}
               onClick={() => setViewMode('table')}
             >
@@ -899,7 +998,12 @@ export default function MarketQuotesPage() {
             type="button"
             className="mq-refresh-btn"
             disabled={refreshing}
-            onClick={() => void loadAll(true)}
+            onClick={() => {
+              void loadAll(true)
+              if (viewMode === 'sectors' || viewMode === 'rotation') {
+                setSectorRefreshSignal(n => n + 1)
+              }
+            }}
             title={board?.updatedAt ? `最近刷新：${board.updatedAt}` : '刷新实时报价'}
           >
             {refreshing ? '刷新中...' : '刷新'}
@@ -907,7 +1011,7 @@ export default function MarketQuotesPage() {
         </div>
       </header>
 
-      {activeTab === 'etfs' && board && board.etfs.length > 0 && (
+      {!isSectorMode && activeTab === 'etfs' && board && board.etfs.length > 0 && (
         <div className="mq-etf-filterbar" aria-label="ETF 行业板块筛选与排序">
           <div className="mq-sector-pills" role="group" aria-label="ETF 行业板块">
             <button
@@ -963,7 +1067,7 @@ export default function MarketQuotesPage() {
         </div>
       )}
 
-      {activeTab === 'focus' && (
+      {!isSectorMode && activeTab === 'focus' && (
         <div className="mq-focus-toolbar" aria-label="重点关注添加与管理">
           <div className="mq-focus-toolbar-top">
             <div className="mq-focus-search-wrap">
@@ -1114,8 +1218,32 @@ export default function MarketQuotesPage() {
 
       {error && <div className="mq-error-banner">{error}</div>}
 
-      {loading && !board ? (
+      {loading && !board && !isSectorMode ? (
         <div className="mq-loading-box">正在加载全市场行情列表与实时报价...</div>
+      ) : viewMode === 'sectors' ? (
+        <SectorBreakdownTable
+          snapshot={sectorSnapshot}
+          loading={sectorLoading}
+          error={sectorError}
+          mode="standalone"
+          selectedDate={sectorDate}
+          onChangeDate={setSectorDate}
+          holdingCodes={holdingCodeSet}
+          focusedCodes={focusedCodeSet}
+          focusPendingCode={focusPendingCode}
+          onToggleFocus={item => void handleToggleFocus(item)}
+          onOpenKline={handleOpenSectorEtfKline}
+        />
+      ) : viewMode === 'rotation' ? (
+        <SectorRotationPanel
+          holdingCodes={holdingCodeSet}
+          focusedCodes={focusedCodeSet}
+          focusPendingCode={focusPendingCode}
+          refreshSignal={sectorRefreshSignal}
+          autoPollSignal={sectorAutoPollSignal}
+          onToggleFocus={item => void handleToggleFocus(item)}
+          onOpenKline={handleOpenSectorEtfKline}
+        />
       ) : activeTab === 'focus' && watchlist.length === 0 ? (
         <section className="mq-focus-empty" aria-label="重点关注空状态引导">
           <div className="mq-focus-empty-title">尚未添加「重点关注」标的</div>

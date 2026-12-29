@@ -4,6 +4,8 @@ import com.ai.daily.dto.Result;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
 import com.ai.daily.screener.MarketQuotesDTO.MarketQuotesBoardView;
 import com.ai.daily.screener.MarketQuotesDTO.QuoteSearchHit;
+import com.ai.daily.screener.MarketQuotesSectorDTO.SectorRotationView;
+import com.ai.daily.screener.MarketQuotesSectorDTO.SectorSnapshotView;
 import com.ai.daily.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -13,6 +15,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 
 /**
@@ -62,6 +66,44 @@ public class MarketQuotesController {
         } catch (RuntimeException e) {
             log.error("读取通用 K 线失败 code={}", code, e);
             return Result.error(500, "读取 K 线失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/sectors/snapshot")
+    public Result<SectorSnapshotView> sectorSnapshot(
+            @RequestParam(value = "date", required = false) String date) {
+        try {
+            LocalDate parsed = parseOptionalDate(date);
+            return Result.ok(marketQuotesService.getSectorSnapshot(parsed));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("加载市场行情板块分类快照失败 date={}", date, e);
+            return Result.error(500, "加载板块分类行情失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/sectors/rotation")
+    public Result<SectorRotationView> sectorRotation(
+            @RequestParam(value = "days", defaultValue = "20") int days,
+            @RequestParam(value = "endDate", required = false) String endDate) {
+        try {
+            LocalDate parsedEnd = parseOptionalDate(endDate);
+            return Result.ok(marketQuotesService.getSectorRotation(days, parsedEnd));
+        } catch (IllegalArgumentException e) {
+            return Result.error(400, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("加载市场行情板块轮动矩阵失败 days={} endDate={}", days, endDate, e);
+            return Result.error(500, "加载板块轮动数据失败：" + e.getMessage());
+        }
+    }
+
+    private static LocalDate parseOptionalDate(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return LocalDate.parse(raw.trim());
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("日期格式不正确（需 YYYY-MM-DD）：" + raw);
         }
     }
 

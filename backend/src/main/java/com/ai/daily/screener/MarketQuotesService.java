@@ -15,6 +15,9 @@ import com.ai.daily.screener.MarketPulseRuleEngine.GlobalSpec;
 import com.ai.daily.screener.MarketQuotesDTO.MarketQuotesBoardView;
 import com.ai.daily.screener.MarketQuotesDTO.QuoteListItem;
 import com.ai.daily.screener.MarketQuotesDTO.QuoteSearchHit;
+import com.ai.daily.screener.MarketQuotesSectorDTO.SectorRotationView;
+import com.ai.daily.screener.MarketQuotesSectorDTO.SectorSnapshotView;
+import com.ai.daily.screener.MarketQuotesSectorRules.EtfDailyObservation;
 import com.ai.daily.service.EtfPriceHistoryService;
 import com.ai.daily.warehouse.InstrumentCode;
 import com.ai.daily.warehouse.InstrumentResolver;
@@ -257,8 +260,10 @@ public class MarketQuotesService {
     private record CachedBoard(MarketQuotesBoardView view, LocalDateTime at) {}
     private record CachedQuote(MarketDataClient.EtfQuote quote, LocalDateTime at) {}
     private record CachedBars(List<DailyBarRow> bars, String source, LocalDate closedAsOf, LocalDateTime at) {}
+    private record CachedAvailableDates(List<LocalDate> dates, LocalDateTime at) {}
 
     private volatile CachedBoard boardCache;
+    private volatile CachedAvailableDates availableDatesCache;
     private final Object boardLock = new Object();
     private final Map<String, CachedQuote> quoteCache = new ConcurrentHashMap<>();
     private final Map<String, CachedBars> barsCache = new ConcurrentHashMap<>();
@@ -324,6 +329,418 @@ public class MarketQuotesService {
                 now.format(DT_FMT), indices, etfs, stocks, globals);
         boardCache = new CachedBoard(view, now);
         return view;
+    }
+
+    // ==================================================================
+    // 1.5 11 同质板块分类快照与多交易日板块轮动热力矩阵（基于持久化前复权日K + 盘中实时叠合）
+    // ==================================================================
+
+    private static final long AVAILABLE_DATES_CACHE_SECONDS = 60;
+    private static final int MIN_LIVE_OVERLAY_ETFS = 20;
+    private static final int MIN_PERSISTED_SETTLED_ETFS = 80;
+    private static final LocalTime LIVE_OVERLAY_START = LocalTime.of(9, 25);
+
+    /**
+     * 获取指定交易日（或最新/今日实时）的 11 同质板块分类快照（展开含全部 138 只旗舰 ETF，均涨跌按同指数赛道去重）。
+     */
+    public SectorSnapshotView getSectorSnapshot(@Nullable LocalDate requestedDate) {
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        LocalDate today = now.toLocalDate();
+        List<String> catalogSymbols = catalogEtfSymbols();
+        List<String> catalogCodes = catalogEtfCodes();
+
+        List<LocalDate> persistedDates = loadAvailableEtfDatesAsc(catalogSymbols, now);
+        boolean pureHistorical = requestedDate != null && requestedDate.isBefore(today) && !persistedDates.isEmpty();
+
+        Map<String, EtfDailyObservation> liveOverlay = pureHistorical ? Map.of() : loadTodayLiveOverlaySafe(now);
+        boolean liveValid = liveOverlay.size() >= MIN_LIVE_OVERLAY_ETFS;
+
+        // 判断今天是否已经完整落库收盘（盘后 15:15 同步完成）
+        boolean todayPersistedInDb = persistedDates.contains(today);
+        boolean todaySettledInDb = false;
+        if (!pureHistorical && todayPersistedInDb && !now.toLocalTime().isBefore(MARKET_CLOSE_SETTLED) && klineRepository != null) {
+            todaySettledInDb = loadBarsSingleDateMap(catalogSymbols, today).size() >= MIN_PERSISTED_SETTLED_ETFS;
+        }
+
+        boolean appendTodayOption = pureHistorical
+                ? (ChinaTradingCalendar.isTradingDay(today)
+                        && !now.toLocalTime().isBefore(LIVE_OVERLAY_START)
+                        && !todayPersistedInDb)
+                : (liveValid && !todaySettledInDb);
+        List<LocalDate> effectiveDates = buildEffectiveAvailableDates(persistedDates, today, appendTodayOption);
+
+        // 场景 A：空库冷启动兜底（仅走实时看板，不报错）
+        if (effectiveDates.isEmpty()) {
+            if (requestedDate != null && !requestedDate.equals(today)) {
+                throw new IllegalArgumentException("暂无 " + requestedDate + " 的 ETF 板块历史行情记录（历史日 K 正在初始化落库）");
+            }
+            Map<String, EtfDailyObservation> fallbackLive = loadAnyLiveBoardObservations();
+            LocalDate fallbackDate = resolveLatestBoardQuoteDate(today);
+            return MarketQuotesSectorRules.buildSnapshot(
+                    fallbackDate,
+                    isIntradaySession(now),
+                    false,
+                    fallbackLive,
+                    List.of(fallbackDate),
+                    now.format(DT_FMT));
+        }
+
+        LocalDate targetDate = requestedDate != null
+                ? requestedDate
+                : effectiveDates.get(effectiveDates.size() - 1);
+
+        // 场景 B：今日盘中/盘后待落库实时叠合
+        if (targetDate.equals(today) && liveValid && !todaySettledInDb) {
+            Map<String, EtfDailyObservation> enriched = attachNetFlowOnly(liveOverlay, catalogCodes, today);
+            return MarketQuotesSectorRules.buildSnapshot(
+                    today,
+                    true,
+                    false,
+                    enriched,
+                    effectiveDates,
+                    now.format(DT_FMT));
+        }
+
+        // 场景 C：历史已收盘交易日（含已收盘落库的今日）
+        int idx = persistedDates.indexOf(targetDate);
+        if (idx < 0) {
+            throw new IllegalArgumentException("暂无 " + targetDate + " 的 ETF 板块历史行情记录");
+        }
+
+        LocalDate fromDate = idx > 0 ? persistedDates.get(idx - 1) : targetDate;
+        Map<String, List<DailyBarRow>> barsBySym = klineRepository == null
+                ? Map.of()
+                : klineRepository.findBetweenBatchAsc(catalogSymbols, fromDate, targetDate);
+        Map<String, MarketFlowDTO.EtfShareFlowRow> flowByCode = loadShareFlowsByDateSafe(catalogCodes, targetDate);
+        boolean enrichLiveToday = targetDate.equals(today) && liveValid;
+
+        Map<String, EtfDailyObservation> obsByCode = buildClosedDayObservations(
+                targetDate, barsBySym, flowByCode, enrichLiveToday ? liveOverlay : Map.of());
+
+        return MarketQuotesSectorRules.buildSnapshot(
+                targetDate,
+                false,
+                !enrichLiveToday,
+                obsByCode,
+                effectiveDates,
+                now.format(DT_FMT));
+    }
+
+    /**
+     * 获取最近 N 个交易日（默认 20，支持 5/10/20/60，可指定截至日期历史回溯）的 11 同质板块轮动热力矩阵 + 末日复盘明细。
+     */
+    public SectorRotationView getSectorRotation(int days, @Nullable LocalDate requestedEndDate) {
+        int safeDays = Math.max(5, Math.min(days, 60));
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        LocalDate today = now.toLocalDate();
+        List<String> catalogSymbols = catalogEtfSymbols();
+        List<String> catalogCodes = catalogEtfCodes();
+
+        List<LocalDate> persistedDates = loadAvailableEtfDatesAsc(catalogSymbols, now);
+        boolean pureHistorical = requestedEndDate != null && requestedEndDate.isBefore(today) && !persistedDates.isEmpty();
+
+        Map<String, EtfDailyObservation> liveOverlay = pureHistorical ? Map.of() : loadTodayLiveOverlaySafe(now);
+        boolean liveValid = liveOverlay.size() >= MIN_LIVE_OVERLAY_ETFS;
+
+        boolean todayPersistedInDb = persistedDates.contains(today);
+        boolean todaySettledInDb = false;
+        if (!pureHistorical && todayPersistedInDb && !now.toLocalTime().isBefore(MARKET_CLOSE_SETTLED) && klineRepository != null) {
+            todaySettledInDb = loadBarsSingleDateMap(catalogSymbols, today).size() >= MIN_PERSISTED_SETTLED_ETFS;
+        }
+        boolean useTodayLiveOverlay = !pureHistorical && liveValid && !todaySettledInDb;
+        boolean appendTodayOption = pureHistorical
+                ? (ChinaTradingCalendar.isTradingDay(today)
+                        && !now.toLocalTime().isBefore(LIVE_OVERLAY_START)
+                        && !todayPersistedInDb)
+                : useTodayLiveOverlay;
+        List<LocalDate> effectiveDates = buildEffectiveAvailableDates(persistedDates, today, appendTodayOption);
+
+        // 空库兜底：返回单日实时视图
+        if (effectiveDates.isEmpty()) {
+            Map<String, EtfDailyObservation> fallbackLive = loadAnyLiveBoardObservations();
+            LocalDate fallbackDate = resolveLatestBoardQuoteDate(today);
+            SectorSnapshotView snap = MarketQuotesSectorRules.buildSnapshot(
+                    fallbackDate, isIntradaySession(now), false, fallbackLive, List.of(fallbackDate), now.format(DT_FMT));
+            return MarketQuotesSectorRules.buildRotation(
+                    safeDays,
+                    List.of(fallbackDate),
+                    isIntradaySession(now) ? fallbackDate : null,
+                    Map.of(fallbackDate, fallbackLive),
+                    List.of(fallbackDate),
+                    snap);
+        }
+
+        // 定位截至交易日：若传入非交易日，自动吸附到不晚于该日期的最近一个交易日
+        int endIdx = effectiveDates.size() - 1;
+        if (requestedEndDate != null) {
+            endIdx = -1;
+            for (int i = effectiveDates.size() - 1; i >= 0; i--) {
+                if (!effectiveDates.get(i).isAfter(requestedEndDate)) {
+                    endIdx = i;
+                    break;
+                }
+            }
+            if (endIdx < 0) {
+                throw new IllegalArgumentException(
+                        "截至日期 " + requestedEndDate + " 早于本地历史库起始交易日（" + effectiveDates.get(0) + "）");
+            }
+        }
+
+        int startIdx = Math.max(0, endIdx - safeDays + 1);
+        List<LocalDate> windowDates = new ArrayList<>(effectiveDates.subList(startIdx, endIdx + 1));
+        LocalDate windowEnd = windowDates.get(windowDates.size() - 1);
+        boolean windowIncludesLiveToday = useTodayLiveOverlay && windowEnd.equals(today);
+
+        // 批量查库区间：向左多带 1 个交易日，确保首列也能在 pct_change 缺失时由前收兜底算出涨跌幅
+        List<LocalDate> dbDatesInWindow = windowDates.stream()
+                .filter(d -> !(windowIncludesLiveToday && d.equals(today)))
+                .toList();
+
+        Map<LocalDate, Map<String, EtfDailyObservation>> obsByDate = new LinkedHashMap<>();
+        for (LocalDate d : windowDates) {
+            obsByDate.put(d, new LinkedHashMap<>());
+        }
+
+        Map<String, List<DailyBarRow>> barsBySym = Map.of();
+        if (!dbDatesInWindow.isEmpty() && klineRepository != null) {
+            LocalDate firstDbDate = dbDatesInWindow.get(0);
+            int firstPersistedIdx = persistedDates.indexOf(firstDbDate);
+            LocalDate queryFrom = firstPersistedIdx > 0 ? persistedDates.get(firstPersistedIdx - 1) : firstDbDate;
+            LocalDate queryTo = dbDatesInWindow.get(dbDatesInWindow.size() - 1);
+            barsBySym = klineRepository.findBetweenBatchAsc(catalogSymbols, queryFrom, queryTo);
+
+            Set<LocalDate> dbDateSet = new LinkedHashSet<>(dbDatesInWindow);
+            for (MarketQuotesEtfCatalog.Entry entry : MarketQuotesEtfCatalog.ALL) {
+                List<DailyBarRow> bars = barsBySym.get(entry.tencentSymbol());
+                if (bars == null || bars.isEmpty()) continue;
+                BigDecimal prevClose = null;
+                for (DailyBarRow bar : bars) {
+                    BigDecimal pct = MarketQuotesSectorRules.resolvePctChange(
+                            bar.pctChange(), bar.closePrice(), prevClose);
+                    if (dbDateSet.contains(bar.tradeDate())) {
+                        BigDecimal estAmt = MarketQuotesSectorRules.estimateAmountYi(
+                                bar.closePrice(), bar.volume(), null);
+                        obsByDate.get(bar.tradeDate()).put(
+                                entry.code(),
+                                new EtfDailyObservation(entry.code(), bar.closePrice(), pct, estAmt, null, null));
+                    }
+                    if (bar.closePrice() != null && bar.closePrice().signum() > 0) {
+                        prevClose = bar.closePrice();
+                    }
+                }
+            }
+        }
+
+        if (windowIncludesLiveToday) {
+            obsByDate.put(today, new LinkedHashMap<>(liveOverlay));
+        }
+
+        // 末日盘面复盘快照直接复用已加载数据并叠加当日交易所官方 T+1 净申赎（零重复查 K 线库）
+        Map<String, MarketFlowDTO.EtfShareFlowRow> endFlowByCode = loadShareFlowsByDateSafe(catalogCodes, windowEnd);
+        Map<String, EtfDailyObservation> endObs;
+        boolean endIntraday;
+        boolean endAmountEstimated;
+        if (windowIncludesLiveToday) {
+            endObs = attachNetFlowOnly(liveOverlay, catalogCodes, today);
+            endIntraday = true;
+            endAmountEstimated = false;
+        } else {
+            boolean enrichLiveToday = windowEnd.equals(today) && liveValid;
+            endObs = buildClosedDayObservations(
+                    windowEnd, barsBySym, endFlowByCode, enrichLiveToday ? liveOverlay : Map.of());
+            endIntraday = false;
+            endAmountEstimated = !enrichLiveToday;
+        }
+
+        SectorSnapshotView selectedSnap = MarketQuotesSectorRules.buildSnapshot(
+                windowEnd,
+                endIntraday,
+                endAmountEstimated,
+                endObs,
+                effectiveDates,
+                now.format(DT_FMT));
+
+        return MarketQuotesSectorRules.buildRotation(
+                safeDays,
+                windowDates,
+                windowIncludesLiveToday ? today : null,
+                obsByDate,
+                effectiveDates,
+                selectedSnap);
+    }
+
+    private List<String> catalogEtfSymbols() {
+        return MarketQuotesEtfCatalog.ALL.stream()
+                .map(MarketQuotesEtfCatalog.Entry::tencentSymbol)
+                .toList();
+    }
+
+    private List<String> catalogEtfCodes() {
+        return MarketQuotesEtfCatalog.ALL.stream()
+                .map(MarketQuotesEtfCatalog.Entry::code)
+                .toList();
+    }
+
+    private List<LocalDate> loadAvailableEtfDatesAsc(List<String> catalogSymbols, LocalDateTime now) {
+        if (klineRepository == null) return List.of();
+        CachedAvailableDates hit = availableDatesCache;
+        if (hit != null && Duration.between(hit.at(), now).getSeconds() < AVAILABLE_DATES_CACHE_SECONDS) {
+            return hit.dates();
+        }
+        try {
+            List<LocalDate> dates = List.copyOf(klineRepository.findDistinctTradeDatesAsc(catalogSymbols));
+            availableDatesCache = new CachedAvailableDates(dates, now);
+            return dates;
+        } catch (Exception e) {
+            log.debug("查询市场行情 ETF 可用交易日列表失败: {}", e.getMessage());
+            return hit == null ? List.of() : hit.dates();
+        }
+    }
+
+    private Map<String, DailyBarRow> loadBarsSingleDateMap(List<String> catalogSymbols, LocalDate date) {
+        if (klineRepository == null || date == null) return Map.of();
+        Map<String, List<DailyBarRow>> raw = klineRepository.findBetweenBatchAsc(catalogSymbols, date, date);
+        Map<String, DailyBarRow> out = new LinkedHashMap<>(raw.size());
+        for (Map.Entry<String, List<DailyBarRow>> e : raw.entrySet()) {
+            if (e.getValue() != null && !e.getValue().isEmpty()) {
+                out.put(e.getKey(), e.getValue().get(e.getValue().size() - 1));
+            }
+        }
+        return out;
+    }
+
+    private static List<LocalDate> buildEffectiveAvailableDates(
+            List<LocalDate> persistedDates, LocalDate today, boolean appendToday) {
+        List<LocalDate> out = new ArrayList<>(persistedDates.size() + 1);
+        out.addAll(persistedDates);
+        if (appendToday && (out.isEmpty() || !out.get(out.size() - 1).equals(today))) {
+            out.add(today);
+        }
+        return out;
+    }
+
+    /** 仅在 A 股交易日 09:25 之后且实时报价日期确属今日时，构建今日盘中临时叠合观察集。 */
+    private Map<String, EtfDailyObservation> loadTodayLiveOverlaySafe(LocalDateTime now) {
+        LocalDate today = now.toLocalDate();
+        if (!ChinaTradingCalendar.isTradingDay(today) || now.toLocalTime().isBefore(LIVE_OVERLAY_START)) {
+            return Map.of();
+        }
+        try {
+            MarketQuotesBoardView board = getBoard();
+            if (board == null || board.etfs() == null || board.etfs().isEmpty()) {
+                return Map.of();
+            }
+            String todayPrefix = today.toString();
+            Map<String, EtfDailyObservation> out = new LinkedHashMap<>();
+            for (QuoteListItem q : board.etfs()) {
+                if (q == null || q.code() == null || q.price() == null || q.price().signum() <= 0) continue;
+                if (q.pctChange() == null) continue;
+                if (q.quoteTime() == null || !q.quoteTime().startsWith(todayPrefix)) continue;
+                out.put(q.code(), new EtfDailyObservation(
+                        q.code(), q.price(), q.pctChange(), q.amountYi(), q.marketCapYi(), null));
+            }
+            return out;
+        } catch (Exception e) {
+            log.debug("构建今日盘中板块实时叠合跳过: {}", e.getMessage());
+            return Map.of();
+        }
+    }
+
+    private Map<String, EtfDailyObservation> loadAnyLiveBoardObservations() {
+        try {
+            MarketQuotesBoardView board = getBoard();
+            if (board == null || board.etfs() == null) return Map.of();
+            Map<String, EtfDailyObservation> out = new LinkedHashMap<>();
+            for (QuoteListItem q : board.etfs()) {
+                if (q == null || q.code() == null) continue;
+                out.put(q.code(), new EtfDailyObservation(
+                        q.code(), q.price(), q.pctChange(), q.amountYi(), q.marketCapYi(), null));
+            }
+            return out;
+        } catch (Exception e) {
+            return Map.of();
+        }
+    }
+
+    private LocalDate resolveLatestBoardQuoteDate(LocalDate fallback) {
+        try {
+            MarketQuotesBoardView board = getBoard();
+            if (board != null && board.etfs() != null) {
+                for (QuoteListItem q : board.etfs()) {
+                    if (q != null && q.quoteTime() != null && q.quoteTime().length() >= 10) {
+                        return LocalDate.parse(q.quoteTime().substring(0, 10));
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // fallback
+        }
+        return fallback;
+    }
+
+    private Map<String, MarketFlowDTO.EtfShareFlowRow> loadShareFlowsByDateSafe(
+            List<String> catalogCodes, LocalDate tradeDate) {
+        if (marketFlowRepository == null || tradeDate == null) return Map.of();
+        try {
+            return marketFlowRepository.findEtfShareFlowsByDate(catalogCodes, tradeDate);
+        } catch (Exception e) {
+            log.debug("按日查询 ETF 官方净申赎跳过 date={}: {}", tradeDate, e.getMessage());
+            return Map.of();
+        }
+    }
+
+    private Map<String, EtfDailyObservation> attachNetFlowOnly(
+            Map<String, EtfDailyObservation> base, List<String> catalogCodes, LocalDate tradeDate) {
+        Map<String, MarketFlowDTO.EtfShareFlowRow> flowByCode = loadShareFlowsByDateSafe(catalogCodes, tradeDate);
+        if (flowByCode.isEmpty()) return base;
+        Map<String, EtfDailyObservation> out = new LinkedHashMap<>(base.size());
+        for (Map.Entry<String, EtfDailyObservation> e : base.entrySet()) {
+            EtfDailyObservation obs = e.getValue();
+            MarketFlowDTO.EtfShareFlowRow flow = flowByCode.get(e.getKey());
+            BigDecimal flowYi = flow == null ? null : MarketQuotesSectorRules.yuanToYi(flow.estNetFlow());
+            out.put(e.getKey(), new EtfDailyObservation(
+                    obs.code(), obs.price(), obs.pctChange(), obs.amountYi(), obs.marketCapYi(), flowYi));
+        }
+        return out;
+    }
+
+    private static Map<String, EtfDailyObservation> buildClosedDayObservations(
+            LocalDate targetDate,
+            Map<String, List<DailyBarRow>> barsBySym,
+            Map<String, MarketFlowDTO.EtfShareFlowRow> flowByCode,
+            Map<String, EtfDailyObservation> liveTodayEnrich) {
+        Map<String, EtfDailyObservation> out = new LinkedHashMap<>();
+        for (MarketQuotesEtfCatalog.Entry entry : MarketQuotesEtfCatalog.ALL) {
+            List<DailyBarRow> bars = barsBySym.get(entry.tencentSymbol());
+            DailyBarRow targetBar = null;
+            BigDecimal prevClose = null;
+            if (bars != null) {
+                for (DailyBarRow bar : bars) {
+                    if (bar.tradeDate().equals(targetDate)) {
+                        targetBar = bar;
+                        break;
+                    }
+                    if (bar.tradeDate().isBefore(targetDate)
+                            && bar.closePrice() != null && bar.closePrice().signum() > 0) {
+                        prevClose = bar.closePrice();
+                    }
+                }
+            }
+            if (targetBar == null) continue;
+            BigDecimal pct = MarketQuotesSectorRules.resolvePctChange(
+                    targetBar.pctChange(), targetBar.closePrice(), prevClose);
+            MarketFlowDTO.EtfShareFlowRow flow = flowByCode.get(entry.code());
+            EtfDailyObservation liveRef = liveTodayEnrich.get(entry.code());
+            BigDecimal amountYi = (liveRef != null && liveRef.amountYi() != null)
+                    ? liveRef.amountYi()
+                    : MarketQuotesSectorRules.estimateAmountYi(
+                            targetBar.closePrice(), targetBar.volume(), flow == null ? null : flow.turnoverAmount());
+            BigDecimal mcapYi = liveRef == null ? null : liveRef.marketCapYi();
+            BigDecimal netFlowYi = flow == null ? null : MarketQuotesSectorRules.yuanToYi(flow.estNetFlow());
+            out.put(entry.code(), new EtfDailyObservation(
+                    entry.code(), targetBar.closePrice(), pct, amountYi, mcapYi, netFlowYi));
+        }
+        return out;
     }
 
     // ==================================================================
@@ -850,6 +1267,9 @@ public class MarketQuotesService {
                 }
             }
 
+            if (writtenBars > 0) {
+                availableDatesCache = null;
+            }
             lastBatchSyncAt = LocalDateTime.now(SHANGHAI);
             lastBatchSyncSummary = String.format(
                     "%s完成（目标 %d 只）：已是最新跳过 %d / 增量补齐 %d / 全量落库 %d / 失败 %d，共写入 %d 根日K",
