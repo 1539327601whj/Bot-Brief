@@ -1,6 +1,9 @@
 package com.ai.daily.screener.v2;
 
+import com.ai.daily.marketflow.MarketFlowDTO.EtfShareFlowRow;
+import com.ai.daily.marketflow.MarketFlowRepository;
 import com.ai.daily.screener.LookbackCalculator;
+import com.ai.daily.screener.SectorMoneyFlowRules;
 import com.ai.daily.screener.TencentInstrumentSearchClient;
 import com.ai.daily.screener.v2.analysis.AnalysisResult;
 import com.ai.daily.screener.v2.analysis.BuyZone;
@@ -10,14 +13,16 @@ import com.ai.daily.screener.v2.analysis.InvestmentAnalysisService;
 import com.ai.daily.screener.v2.analysis.Reason;
 import com.ai.daily.screener.v2.analysis.Scenario;
 import com.ai.daily.screener.v2.analysis.ScoreMetric;
+import com.ai.daily.screener.v2.analysis.ThreeLayerResearchBuilder;
 import com.ai.daily.screener.v2.analysis.Verdict;
 import com.ai.daily.warehouse.InstrumentCode;
 import com.ai.daily.warehouse.WarehouseProperties;
 import com.ai.daily.warehouse.WarehouseRepository;
 import com.ai.daily.warehouse.WarehouseRows;
 import com.ai.daily.warehouse.WarehouseSchemaGuard;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -47,7 +52,6 @@ import java.util.Set;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class CodeLookupV2Service {
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
@@ -61,6 +65,50 @@ public class CodeLookupV2Service {
     private final WarehouseSchemaGuard schemaGuard;
     private final WarehouseProperties properties;
     private final TencentInstrumentSearchClient instrumentSearchClient;
+    private final MarketFlowRepository marketFlowRepository;
+
+    @Autowired
+    public CodeLookupV2Service(
+            InstrumentFactsService factsService,
+            InvestmentAnalysisService analysisService,
+            WarehouseRepository repository,
+            WarehouseSchemaGuard schemaGuard,
+            WarehouseProperties properties,
+            TencentInstrumentSearchClient instrumentSearchClient,
+            ObjectProvider<MarketFlowRepository> marketFlowRepositoryProvider) {
+        this(factsService, analysisService, repository, schemaGuard, properties,
+                instrumentSearchClient,
+                marketFlowRepositoryProvider == null ? null : marketFlowRepositoryProvider.getIfAvailable());
+    }
+
+    /** 兼容既有 6 参构造器（单测与契约测试零改动）。 */
+    public CodeLookupV2Service(
+            InstrumentFactsService factsService,
+            InvestmentAnalysisService analysisService,
+            WarehouseRepository repository,
+            WarehouseSchemaGuard schemaGuard,
+            WarehouseProperties properties,
+            TencentInstrumentSearchClient instrumentSearchClient) {
+        this(factsService, analysisService, repository, schemaGuard, properties,
+                instrumentSearchClient, (MarketFlowRepository) null);
+    }
+
+    public CodeLookupV2Service(
+            InstrumentFactsService factsService,
+            InvestmentAnalysisService analysisService,
+            WarehouseRepository repository,
+            WarehouseSchemaGuard schemaGuard,
+            WarehouseProperties properties,
+            TencentInstrumentSearchClient instrumentSearchClient,
+            MarketFlowRepository marketFlowRepository) {
+        this.factsService = factsService;
+        this.analysisService = analysisService;
+        this.repository = repository;
+        this.schemaGuard = schemaGuard;
+        this.properties = properties;
+        this.instrumentSearchClient = instrumentSearchClient;
+        this.marketFlowRepository = marketFlowRepository;
+    }
 
     // ------------------------------------------------------------------
     // core
@@ -79,6 +127,9 @@ public class CodeLookupV2Service {
 
         Map<String, CodeLookupV2DTO.DomainView> data = domainMap(snapshot);
         List<String> notes = notes(snapshot);
+        SectorMoneyFlowRules.EtfFlowSummary etfFlow = loadEtfFlowSummarySafe(snapshot);
+        CodeLookupV2DTO.ThreeLayerResearchView researchLayers =
+                ThreeLayerResearchBuilder.build(snapshot, analysis, valuation, technical, etfFlow);
 
         return new CodeLookupV2DTO.CoreView(
                 snapshot.inputCode(),
@@ -107,7 +158,24 @@ public class CodeLookupV2Service {
                 notes,
                 analysis.rulesVersion(),
                 CodeLookupV2DTO.DISCLAIMER,
-                snapshot.etfResearch());
+                snapshot.etfResearch(),
+                researchLayers);
+    }
+
+    private SectorMoneyFlowRules.EtfFlowSummary loadEtfFlowSummarySafe(FactsSnapshot snapshot) {
+        if (marketFlowRepository == null || snapshot == null || snapshot.instrument() == null
+                || !snapshot.instrument().isEtf()) {
+            return null;
+        }
+        String code = snapshot.instrument().rawCode();
+        if (code == null || !code.matches("[0-9]{6}")) return null;
+        try {
+            List<EtfShareFlowRow> rows = marketFlowRepository.findEtfShareFlowHistory(code, 15);
+            return SectorMoneyFlowRules.summarizeEtfFlows(code, rows);
+        } catch (Exception e) {
+            log.debug("代码查询读取 ETF 官方份额净申赎跳过 code={}：{}", code, e.getMessage());
+            return null;
+        }
     }
 
     private static CodeLookupV2DTO.QuoteView quoteView(FactsSnapshot.Domain<FactsSnapshot.Quote> domain) {

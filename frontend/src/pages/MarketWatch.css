@@ -2740,3 +2740,215 @@
     padding: 18px 16px;
   }
 }
+
+/* ==================== 阶段三/四：ETF 卡片三层研究证据与干净样本进度 ==================== */
+
+.mp-evidence-strip {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.mp-evidence-strip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mp-evidence-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.mp-diag-pill,
+.mp-align-pill,
+.mp-flow-pill,
+.mp-sync-mini {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-muted);
+}
+
+.mp-diag-pill.diag-undervalued_improving,
+.mp-align-pill.align-resonance_bull {
+  border-color: rgba(var(--success-rgb), 0.42);
+  background: rgba(var(--success-rgb), 0.12);
+  color: var(--success);
+}
+
+.mp-diag-pill.diag-turnaround_watch,
+.mp-flow-pill.flow-etf_accumulating {
+  border-color: rgba(var(--teal-rgb), 0.42);
+  background: rgba(var(--teal-rgb), 0.12);
+  color: var(--teal);
+}
+
+.mp-diag-pill.diag-undervalued_deteriorating,
+.mp-align-pill.align-trap_alert {
+  border-color: rgba(var(--danger-rgb), 0.45);
+  background: rgba(var(--danger-rgb), 0.12);
+  color: var(--danger);
+}
+
+.mp-diag-pill.diag-growth_expensive,
+.mp-diag-pill.diag-price_low_no_pe,
+.mp-align-pill.align-short_hot_long_high,
+.mp-flow-pill.flow-sector_only_pulse,
+.mp-sync-mini.sync-leader_solo {
+  border-color: rgba(var(--warning-rgb), 0.42);
+  background: rgba(var(--warning-rgb), 0.12);
+  color: var(--warning);
+}
+
+.mp-flow-pill.flow-strong_sustained,
+.mp-sync-mini.sync-sync_strong {
+  border-color: rgba(var(--up-red-rgb), 0.4);
+  background: rgba(var(--up-red-rgb), 0.12);
+  color: var(--up-red);
+}
+
+.mp-flow-pill.flow-sustained_outflow,
+.mp-sync-mini.sync-sync_weak {
+  border-color: rgba(var(--down-green-rgb), 0.4);
+  background: rgba(var(--down-green-rgb), 0.12);
+  color: var(--down-green);
+}
+
+.mp-evidence-toggle {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-1);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mp-evidence-toggle:hover {
+  border-color: var(--accent);
+}
+
+.mp-evidence-detail {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mp-evidence-layer {
+  display: flex;
+  gap: 7px;
+  align-items: baseline;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.mp-evidence-layer strong {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-weight: 650;
+}
+
+.mp-evidence-gaps {
+  margin-top: 2px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--surface-1);
+  border: 1px dashed var(--border-strong);
+  color: var(--text-subtle);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.mp-track-method {
+  margin: 4px 0 6px;
+  color: var(--text-subtle);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.mp-track-progress-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mp-track-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.mp-track-progress-head strong {
+  color: var(--accent-strong);
+}
+
+.mp-track-progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.mp-track-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.mp-track-progress-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-subtle);
+}
+
+.mp-audit-btn {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mp-audit-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.mp-track-audit-note {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}

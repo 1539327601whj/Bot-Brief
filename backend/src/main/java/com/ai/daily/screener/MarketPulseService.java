@@ -413,7 +413,10 @@ public class MarketPulseService {
         List<EtfPulseCard> enrichedCards = attachTrackRecords(
                 evaluated.etfs(), allEtfCodes, closedSeries, allowPersistSettlement);
 
-        // 8. 盘中重磅突发哨兵检查与状态挂载（Demo 只读请求不触发哨兵推送）
+        // 8. 阶段三 & 阶段四前半段：零外呼挂接 EtfScreeningRules 六态三层研究证据 + 多日行业资金流/ETF份额净申赎/代表股同步
+        enrichedCards = attachResearchAndFlowPersistence(enrichedCards, allSpecs, liveSeries, today);
+
+        // 9. 盘中重磅突发哨兵检查与状态挂载（Demo 只读请求不触发哨兵推送）
         SentinelStatusView sentinelView = (alertSentinel == null || demoReadOnly)
                 ? new SentinelStatusView(false, 0, 3, null, null)
                 : alertSentinel.inspectAndDispatch(evaluated, now);
@@ -544,11 +547,11 @@ public class MarketPulseService {
                 && now.toLocalTime().isBefore(MARKET_CLOSE_TIME);
         Map<String, List<PricePositionCalculator.Bar>> out = new HashMap<>();
         if (etfCodes == null || etfCodes.isEmpty()) return out;
-        LocalDate from = today.minusDays(420);
+        LocalDate from = today.minusDays(2000);
 
         if (etfResearch != null) {
             try {
-                out.putAll(etfResearch.warehouseEtfBars(etfCodes, from, 300));
+                out.putAll(etfResearch.warehouseEtfBars(etfCodes, from, 1350));
             } catch (Exception e) {
                 log.debug("读取仓库 ETF 日线跳过：{}", e.getMessage());
             }
@@ -570,7 +573,7 @@ public class MarketPulseService {
                                         row.getSource(), row.getAdjustmentType()));
                     }
                     pointsByCode.forEach((code, pts) -> {
-                        List<PricePositionCalculator.Bar> selected = EtfPriceSeriesSelector.select(pts, 300);
+                        List<PricePositionCalculator.Bar> selected = EtfPriceSeriesSelector.select(pts, 1350);
                         if (!selected.isEmpty() && (!out.containsKey(code) || selected.size() > out.get(code).size())) {
                             out.put(code, selected);
                         }
@@ -675,6 +678,79 @@ public class MarketPulseService {
             out.add(rec == null ? c : c.withTrackRecord(rec));
         }
         return List.copyOf(out);
+    }
+
+    private List<EtfPulseCard> attachResearchAndFlowPersistence(
+            List<EtfPulseCard> cards,
+            List<EtfSpec> allSpecs,
+            Map<String, List<PricePositionCalculator.Bar>> liveSeries,
+            LocalDate today) {
+        if (cards == null || cards.isEmpty()) return cards;
+        try {
+            Map<String, IndexFundPool.Fund> poolByEtf = new HashMap<>();
+            List<String> indexCodes = new ArrayList<>();
+            if (indexFundPool != null) {
+                for (EtfSpec spec : allSpecs) {
+                    IndexFundPool.Fund f = indexFundPool.byEtfCode(spec.code());
+                    if (f != null) {
+                        poolByEtf.put(spec.code(), f);
+                        if (f.indexCode() != null && !f.indexCode().isBlank()) {
+                            indexCodes.add(f.indexCode());
+                        }
+                    }
+                }
+            }
+
+            Map<String, EtfResearch.Earnings> earningsByIndex = Map.of();
+            if (etfResearch != null && !indexCodes.isEmpty()) {
+                try {
+                    earningsByIndex = etfResearch.earnings(indexCodes, today);
+                } catch (Exception e) {
+                    log.debug("市场观察批量读取成分股盈利证据跳过：{}", e.getMessage());
+                }
+            }
+
+            Map<String, SectorMoneyFlowDTO.SectorFlowItem> sectorByCode =
+                    sectorMoneyFlowService == null ? Map.of() : sectorMoneyFlowService.peekLatestSectorItemsByCodeSafe();
+
+            Map<String, SectorMoneyFlowRules.EtfFlowSummary> etfFlowByCode = new HashMap<>();
+            if (marketFlowRepository != null) {
+                try {
+                    List<String> codes = cards.stream().map(EtfPulseCard::code).distinct().toList();
+                    Map<String, List<com.ai.daily.marketflow.MarketFlowDTO.EtfShareFlowRow>> rawFlows =
+                            marketFlowRepository.findRecentEtfShareFlowsBatch(codes, today.minusDays(28));
+                    for (Map.Entry<String, List<com.ai.daily.marketflow.MarketFlowDTO.EtfShareFlowRow>> e : rawFlows.entrySet()) {
+                        etfFlowByCode.put(e.getKey(), SectorMoneyFlowRules.summarizeEtfFlows(e.getKey(), e.getValue()));
+                    }
+                } catch (Exception e) {
+                    log.debug("市场观察批量读取 ETF 份额净申赎跳过：{}", e.getMessage());
+                }
+            }
+
+            List<EtfPulseCard> out = new ArrayList<>(cards.size());
+            for (EtfPulseCard card : cards) {
+                IndexFundPool.Fund poolFund = poolByEtf.get(card.code());
+                EtfResearch.Earnings earnings = poolFund == null ? null : earningsByIndex.get(poolFund.indexCode());
+                List<PricePositionCalculator.Bar> bars = liveSeries == null ? null : liveSeries.get(card.code());
+                PricePosition position = (bars != null && bars.size() >= 60)
+                        ? PricePositionCalculator.compute(bars)
+                        : null;
+
+                String sectorCode = SectorMoneyFlowRules.primarySectorCodeForEtf(card.code());
+                SectorMoneyFlowDTO.SectorFlowItem sectorItem = sectorCode == null ? null : sectorByCode.get(sectorCode);
+                SectorMoneyFlowRules.EtfFlowSummary etfFlow = etfFlowByCode.get(card.code());
+
+                MarketPulseDTO.FlowPersistenceView flowView =
+                        MarketPulseResearchAssembler.buildFlowPersistence(card, sectorItem, etfFlow);
+                MarketPulseDTO.ResearchEvidenceView evidenceView =
+                        MarketPulseResearchAssembler.buildQualityEvidence(card, poolFund, position, earnings, flowView);
+                out.add(card.withResearchAndFlow(evidenceView, flowView));
+            }
+            return List.copyOf(out);
+        } catch (Exception e) {
+            log.debug("挂接三层研究证据与资金持续性跳过：{}", e.getMessage());
+            return cards;
+        }
     }
 
     private record RadarNewsBundle(
@@ -990,6 +1066,15 @@ public class MarketPulseService {
 
     private final Object archiveLock = new Object();
     private volatile LocalDate lastFinalizedArchiveDate;
+
+    /** 只读审计正式回测账本干净样本进度与历史存量异常分布（零写库、零删改）。 */
+    public MarketPulseDTO.JournalAuditView auditJournalReadOnly() {
+        if (journalService == null) {
+            return MarketPulseJournalService.summarizeAuditRows(
+                    List.of(), MarketPulseJournalService.CLEAN_JOURNAL_CUTOFF_DATE);
+        }
+        return journalService.auditJournalReadOnly();
+    }
 
     /** 向后兼容布尔入口：仅正式归档落库成功时返回 true。 */
     public boolean archiveDailyReport(String runId) {

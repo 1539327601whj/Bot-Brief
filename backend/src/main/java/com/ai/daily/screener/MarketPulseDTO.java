@@ -267,7 +267,7 @@ public final class MarketPulseDTO {
     ) {
     }
 
-    /** 单只 ETF 的实时行情 + 消息面倾向 + 估值四象限 + IOPV 溢价风控 + 量价成色 + 历史回测账本。 */
+    /** 单只 ETF 的实时行情 + 消息面倾向 + 估值四象限 + IOPV 溢价风控 + 量价成色 + 历史回测账本 + 三层研究证据 + 多日资金持续性。 */
     public record EtfPulseCard(
             String code,
             String symbol,
@@ -293,14 +293,58 @@ public final class MarketPulseDTO {
             PremiumRiskView premiumRisk,
             PriceVolumeVerifyView tapeVerify,
             SignalTrackRecordView trackRecord,
-            List<PulseNewsItem> news
+            List<PulseNewsItem> news,
+            ResearchEvidenceView qualityEvidence,
+            FlowPersistenceView flowPersistence
     ) {
+        /** 兼容既有 25 参构造器。 */
+        public EtfPulseCard(
+                String code,
+                String symbol,
+                String name,
+                String fullName,
+                String category,
+                String categoryLabel,
+                String assetGroup,
+                boolean custom,
+                boolean qdii,
+                BigDecimal price,
+                BigDecimal changeAmount,
+                BigDecimal pctChange,
+                BigDecimal amountYi,
+                BigDecimal scaleYi,
+                String signal,
+                String signalLabel,
+                int sentimentScore,
+                String headline,
+                String rationale,
+                List<String> catalysts,
+                ValuationQuadrantView quadrant,
+                PremiumRiskView premiumRisk,
+                PriceVolumeVerifyView tapeVerify,
+                SignalTrackRecordView trackRecord,
+                List<PulseNewsItem> news) {
+            this(code, symbol, name, fullName, category, categoryLabel, assetGroup,
+                    custom, qdii, price, changeAmount, pctChange, amountYi, scaleYi,
+                    signal, signalLabel, sentimentScore, headline, rationale, catalysts,
+                    quadrant, premiumRisk, tapeVerify, trackRecord, news, null, null);
+        }
+
         public EtfPulseCard withTrackRecord(SignalTrackRecordView record) {
             return new EtfPulseCard(
                     code, symbol, name, fullName, category, categoryLabel, assetGroup,
                     custom, qdii, price, changeAmount, pctChange, amountYi, scaleYi,
                     signal, signalLabel, sentimentScore, headline, rationale, catalysts,
-                    quadrant, premiumRisk, tapeVerify, record, news
+                    quadrant, premiumRisk, tapeVerify, record, news, qualityEvidence, flowPersistence
+            );
+        }
+
+        public EtfPulseCard withResearchAndFlow(ResearchEvidenceView evidence, FlowPersistenceView flow) {
+            return new EtfPulseCard(
+                    code, symbol, name, fullName, category, categoryLabel, assetGroup,
+                    custom, qdii, price, changeAmount, pctChange, amountYi, scaleYi,
+                    signal, signalLabel, sentimentScore, headline, rationale, catalysts,
+                    quadrant, premiumRisk, tapeVerify, trackRecord, news, evidence, flow
             );
         }
     }
@@ -360,12 +404,107 @@ public final class MarketPulseDTO {
     ) {
     }
 
-    /** 功能 6：历史「利好 / 利空」T+1 / T+3 / T+5 真实反应回测账本。 */
+    /** 功能 6：历史「利好 / 利空」T+1 / T+3 / T+5 真实反应回测账本（含干净样本门禁与口径标识）。 */
     public record SignalTrackRecordView(
             int totalRecordedDays,
             SignalBucketStats bullishStats,
             SignalBucketStats bearishStats,
-            String summaryNote
+            String summaryNote,
+            String ruleVersion,
+            String cleanCutoffDate,
+            int cleanSampleCount,
+            int cleanSettledT1Count,
+            int minRequiredSamples,
+            boolean statsReliable,
+            String methodologyBasis,
+            String methodologyNote,
+            int legacyRowCount
+    ) {
+        /** 兼容既有 4 参构造器。 */
+        public SignalTrackRecordView(
+                int totalRecordedDays,
+                SignalBucketStats bullishStats,
+                SignalBucketStats bearishStats,
+                String summaryNote) {
+            this(totalRecordedDays, bullishStats, bearishStats, summaryNote,
+                    null, null, totalRecordedDays,
+                    (bullishStats == null ? 0 : bullishStats.settledT1Count())
+                            + (bearishStats == null ? 0 : bearishStats.settledT1Count()),
+                    20, false, "SIGNAL_CLOSE_TO_FUTURE_CLOSE",
+                    "收盘定稿次日起 T+1/T+3/T+5 口径（与资讯雷达盘中即时反应口径独立分列）", 0);
+        }
+    }
+
+    /** 阶段三：复用 EtfScreeningRules 六态的「真低估 vs 价值陷阱」三层研究证据视图。 */
+    public record ResearchEvidenceView(
+            String screeningStage,
+            String screeningStageLabel,
+            String strategyRole,
+            String strategyRoleLabel,
+            String diagnosisCode,
+            String diagnosisLabel,
+            String alignmentCode,
+            String alignmentLabel,
+            String longTermSummary,
+            String valuationSummary,
+            String catalystSummary,
+            String earningsState,
+            BigDecimal revenueYoyPct,
+            BigDecimal profitYoyPct,
+            BigDecimal weightedRoePct,
+            BigDecimal earningsKnownWeightPct,
+            BigDecimal threeYearCagrPct,
+            BigDecimal fiveYearCagrPct,
+            BigDecimal maxDrawdown3YPct,
+            Boolean drawdownRecovered,
+            List<String> highlights,
+            List<String> risks,
+            List<String> dataGaps
+    ) {
+    }
+
+    /** 阶段四前半段：多日行业资金流 × 关联 ETF 官方份额净申赎 × 代表股同步性视图。 */
+    public record FlowPersistenceView(
+            String sectorCode,
+            String sectorName,
+            BigDecimal sectorNet3dYi,
+            BigDecimal sectorNet5dYi,
+            BigDecimal sectorNet10dYi,
+            Integer sectorStreakDays,
+            BigDecimal etfNetFlow3dYi,
+            BigDecimal etfNetFlow5dYi,
+            BigDecimal etfNetFlow10dYi,
+            Integer etfFlowStreakDays,
+            String etfFlowAsOfDate,
+            String leaderCode,
+            String leaderName,
+            BigDecimal leaderPctChange,
+            String leaderSyncCode,
+            String leaderSyncLabel,
+            String persistenceCode,
+            String persistenceLabel,
+            String summary
+    ) {
+    }
+
+    /** 阶段四后半段只读底座：正式回测账本干净样本积累进度与历史存量只读自检摘要（零写库、零删改）。 */
+    public record JournalAuditView(
+            String ruleVersion,
+            String cleanCutoffDate,
+            int minRequiredSamples,
+            int targetObservationDays,
+            int totalRows,
+            int cleanRows,
+            int cleanTradingDays,
+            int cleanSettledT1Rows,
+            boolean statsReady,
+            int legacyRowsBeforeCutoff,
+            int legacyNonTradingDayRows,
+            int legacyPreCloseCreatedRows,
+            int legacyModifiedAfterSignalDateRows,
+            String methodologyBasis,
+            String methodologyNote,
+            String auditSummary
     ) {
     }
 

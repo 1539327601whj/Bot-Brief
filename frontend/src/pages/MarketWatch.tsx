@@ -32,12 +32,14 @@ import {
 import {
   archiveDailyMarketPulse,
   fetchMarketPulse,
+  fetchMarketPulseJournalAudit,
   previewDailyMarketPulse,
   refreshMarketPulse,
   searchEtfCandidates,
   type ArchiveDailyResult,
   type EtfPulseCard,
   type EtfSearchCandidate,
+  type JournalAuditView,
   type PulseNewsItem,
   type PulseSignal,
   type PulseSnapshot,
@@ -771,10 +773,38 @@ export default function MarketWatch() {
   const [activeBottomTab, setActiveBottomTab] = useState<'LIVE_FEED' | 'DAILY_REPORTS'>('LIVE_FEED')
   const [selectedNews, setSelectedNews] = useState<SelectedNewsModalState | null>(null)
   const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({})
+  const [expandedEvidence, setExpandedEvidence] = useState<Record<string, boolean>>({})
+  const [journalAudit, setJournalAudit] = useState<JournalAuditView | null>(null)
+  const [journalAuditLoading, setJournalAuditLoading] = useState(false)
   const [sectorRefreshTick, setSectorRefreshTick] = useState(0)
   const [pushSettings, setPushSettings] = useState<MarketWatchPushSettings | null>(null)
   const [pushSettingsLoading, setPushSettingsLoading] = useState(false)
   const [pushModalOpen, setPushModalOpen] = useState(false)
+
+  const etfPctByCode = useMemo(() => {
+    const out: Record<string, number | null> = {}
+    if (snapshot?.etfs) {
+      for (const e of snapshot.etfs) {
+        out[e.code] = e.pctChange
+      }
+    }
+    return out
+  }, [snapshot])
+
+  const handleLoadJournalAudit = useCallback(async () => {
+    if (journalAuditLoading) return
+    setJournalAuditLoading(true)
+    try {
+      const res = await fetchMarketPulseJournalAudit()
+      if (res.code === 200 && res.data) {
+        setJournalAudit(res.data)
+      }
+    } catch {
+      setErrorMsg('只读体检回测账本失败，请稍后重试')
+    } finally {
+      setJournalAuditLoading(false)
+    }
+  }, [journalAuditLoading])
 
   const [searchInput, setSearchInput] = useState('')
   const [searchHits, setSearchHits] = useState<EtfSearchCandidate[]>([])
@@ -1945,6 +1975,7 @@ export default function MarketWatch() {
             isAdmin={isAdmin}
             holdingCodes={userHoldingCodes}
             refreshSignal={sectorRefreshTick}
+            etfPctMap={etfPctByCode}
             onNotify={msg => setToastMsg(msg)}
             onOpenKline={(etf, siblings, sectorName, leader) => {
               const items: KlineSidebarItem[] = []
@@ -2362,6 +2393,104 @@ export default function MarketWatch() {
                             {card.quadrant.actionHint}
                           </div>
                         )}
+
+                        {/* 阶段三 + 阶段四前半段：三层研究证据与多日资金持续性摘要条 */}
+                        {(card.qualityEvidence || card.flowPersistence) && (
+                          <div className="mp-evidence-strip">
+                            <div className="mp-evidence-strip-top">
+                              <div className="mp-evidence-badges">
+                                {card.qualityEvidence && (
+                                  <span
+                                    className={`mp-diag-pill diag-${card.qualityEvidence.diagnosisCode.toLowerCase()}`}
+                                    title={`复用六态模型：${card.qualityEvidence.screeningStageLabel}（${card.qualityEvidence.strategyRoleLabel}）`}
+                                  >
+                                    {card.qualityEvidence.diagnosisLabel}
+                                  </span>
+                                )}
+                                {card.qualityEvidence &&
+                                  card.qualityEvidence.alignmentCode !== 'MIXED' && (
+                                    <span
+                                      className={`mp-align-pill align-${card.qualityEvidence.alignmentCode.toLowerCase()}`}
+                                    >
+                                      {card.qualityEvidence.alignmentLabel}
+                                    </span>
+                                  )}
+                                {card.flowPersistence &&
+                                  card.flowPersistence.persistenceCode !== 'NEUTRAL' && (
+                                    <span
+                                      className={`mp-flow-pill flow-${card.flowPersistence.persistenceCode.toLowerCase()}`}
+                                      title={card.flowPersistence.summary}
+                                    >
+                                      {card.flowPersistence.persistenceLabel}
+                                    </span>
+                                  )}
+                                {card.flowPersistence &&
+                                  card.flowPersistence.leaderName &&
+                                  card.flowPersistence.leaderSyncCode !== 'UNAVAILABLE' &&
+                                  card.flowPersistence.leaderSyncCode !== 'NEUTRAL' && (
+                                    <span
+                                      className={`mp-sync-mini sync-${card.flowPersistence.leaderSyncCode.toLowerCase()}`}
+                                    >
+                                      {card.flowPersistence.leaderSyncLabel}
+                                    </span>
+                                  )}
+                              </div>
+
+                              <button
+                                type="button"
+                                className="mp-evidence-toggle"
+                                onClick={() =>
+                                  setExpandedEvidence(prev => ({
+                                    ...prev,
+                                    [card.code]: !prev[card.code],
+                                  }))
+                                }
+                              >
+                                {expandedEvidence[card.code] ? '收起三层证据 ▴' : '三层证据 ▾'}
+                              </button>
+                            </div>
+
+                            {expandedEvidence[card.code] && (
+                              <div className="mp-evidence-detail">
+                                {card.qualityEvidence && (
+                                  <>
+                                    <div className="mp-evidence-layer">
+                                      <strong>① 长期质量</strong>
+                                      <span>{card.qualityEvidence.longTermSummary}</span>
+                                    </div>
+                                    <div className="mp-evidence-layer">
+                                      <strong>② 当前估值</strong>
+                                      <span>{card.qualityEvidence.valuationSummary}</span>
+                                    </div>
+                                    <div className="mp-evidence-layer">
+                                      <strong>③ 短期催化</strong>
+                                      <span>{card.qualityEvidence.catalystSummary}</span>
+                                    </div>
+                                  </>
+                                )}
+                                {card.flowPersistence && (
+                                  <div className="mp-evidence-layer is-flow">
+                                    <strong>资金持续性</strong>
+                                    <span>
+                                      {card.flowPersistence.summary}
+                                      {card.flowPersistence.sectorNet10dYi != null
+                                        ? `（行业10日 ${signedNum(card.flowPersistence.sectorNet10dYi, 1, '亿')}）`
+                                        : ''}
+                                      {card.flowPersistence.etfNetFlow10dYi != null
+                                        ? `（ETF10日净申 ${signedNum(card.flowPersistence.etfNetFlow10dYi, 1, '亿')}）`
+                                        : ''}
+                                    </span>
+                                  </div>
+                                )}
+                                {card.qualityEvidence && card.qualityEvidence.dataGaps.length > 0 && (
+                                  <div className="mp-evidence-gaps">
+                                    数据边界：{card.qualityEvidence.dataGaps.join('；')}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* 关联重要消息面列表（带 L1/L2/L3 硬核等级，点击打开新闻详情） */}
@@ -2411,8 +2540,64 @@ export default function MarketWatch() {
                         {trackOpen && card.trackRecord && (
                           <div className="mp-track-panel">
                             <div className="mp-track-note">{card.trackRecord.summaryNote}</div>
-                            <TrackBucketRow title="历史判【利好】" stats={card.trackRecord.bullishStats} />
-                            <TrackBucketRow title="历史判【利空】" stats={card.trackRecord.bearishStats} />
+                            {card.trackRecord.methodologyNote && (
+                              <div className="mp-track-method">{card.trackRecord.methodologyNote}</div>
+                            )}
+                            {card.trackRecord.statsReliable ? (
+                              <>
+                                <TrackBucketRow title="历史判【利好】" stats={card.trackRecord.bullishStats} />
+                                <TrackBucketRow title="历史判【利空】" stats={card.trackRecord.bearishStats} />
+                              </>
+                            ) : (
+                              <div className="mp-track-progress-box">
+                                <div className="mp-track-progress-head">
+                                  <span>
+                                    干净样本积累进度（自 {card.trackRecord.cleanCutoffDate || '2026-12-29'} 门禁起）
+                                  </span>
+                                  <strong>
+                                    {card.trackRecord.cleanSettledT1Count ?? 0} /{' '}
+                                    {card.trackRecord.minRequiredSamples ?? 20}
+                                  </strong>
+                                </div>
+                                <div className="mp-track-progress-bar" aria-hidden="true">
+                                  <div
+                                    className="mp-track-progress-fill"
+                                    style={{
+                                      width: `${Math.min(
+                                        100,
+                                        Math.round(
+                                          ((card.trackRecord.cleanSettledT1Count ?? 0) /
+                                            Math.max(1, card.trackRecord.minRequiredSamples ?? 20)) *
+                                            100,
+                                        ),
+                                      )}%`,
+                                    }}
+                                  />
+                                </div>
+                                <div className="mp-track-progress-foot">
+                                  <span>
+                                    有效样本达到 {card.trackRecord.minRequiredSamples ?? 20}{' '}
+                                    期前暂不展示胜率结论，避免小样本或门禁前旧记录误导。
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="mp-audit-btn"
+                                    disabled={journalAuditLoading}
+                                    onClick={() => void handleLoadJournalAudit()}
+                                  >
+                                    {journalAuditLoading ? '体检中…' : '全库只读自检'}
+                                  </button>
+                                </div>
+                                {journalAudit && (
+                                  <div className="mp-track-audit-note">
+                                    <div>
+                                      规则版本 <code>{journalAudit.ruleVersion}</code> ·{' '}
+                                      {journalAudit.auditSummary}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
                         )}
 

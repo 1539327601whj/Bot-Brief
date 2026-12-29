@@ -294,6 +294,46 @@ public class MarketFlowRepository {
         return out;
     }
 
+    /**
+     * 批量只读查询多只 ETF 自 {@code fromDate} 起的交易所官方每日份额净申赎序列（按 etf_code 分组、trade_date 升序）。
+     * 零外呼，供行业资金流持续性、市场观察 ETF 卡片与代码查询三层证据复用。
+     */
+    public Map<String, List<EtfShareFlowRow>> findRecentEtfShareFlowsBatch(
+            Collection<String> etfCodes, LocalDate fromDate) {
+        Map<String, List<EtfShareFlowRow>> out = new LinkedHashMap<>();
+        if (etfCodes == null || etfCodes.isEmpty()) return out;
+        List<String> clean = etfCodes.stream()
+                .filter(c -> c != null && c.trim().matches("[0-9]{6}"))
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (clean.isEmpty()) return out;
+        LocalDate safeFrom = fromDate == null ? LocalDate.now().minusDays(30) : fromDate;
+        for (int i = 0; i < clean.size(); i += 100) {
+            List<String> chunk = clean.subList(i, Math.min(i + 100, clean.size()));
+            String ph = String.join(",", Collections.nCopies(chunk.size(), "?"));
+            List<Object> params = new ArrayList<>(chunk.size() + 1);
+            params.addAll(chunk);
+            params.add(Date.valueOf(safeFrom));
+            try {
+                jdbc.query("SELECT etf_code, trade_date, exchange, etf_name, total_units, "
+                                + "units_delta, ref_price, est_net_flow, turnover_amount, source "
+                                + "FROM etf_share_flow_daily "
+                                + "WHERE etf_code IN (" + ph + ") AND trade_date >= ? "
+                                + "ORDER BY etf_code ASC, trade_date ASC",
+                        rs -> {
+                            EtfShareFlowRow row = mapEtfFlowRow(rs);
+                            if (row.etfCode() != null && row.tradeDate() != null) {
+                                out.computeIfAbsent(row.etfCode(), k -> new ArrayList<>()).add(row);
+                            }
+                        }, params.toArray());
+            } catch (Exception e) {
+                log.debug("批量读取 ETF 官方份额净申赎跳过：{}", e.getMessage());
+            }
+        }
+        return out;
+    }
+
     // =========================================================================
     // 2. etf_share_flow_daily 读写与 etf_observation 联动
     // =========================================================================
@@ -366,6 +406,41 @@ public class MarketFlowRepository {
                 """, (rs, i) -> mapEtfFlowRow(rs), etfCode, safe);
         Collections.reverse(desc);
         return desc;
+    }
+
+    /** 按指定交易日批量只读查询多只 ETF 的交易所官方份额净申赎与成交额（命中 trade_date 索引，零 N+1）。 */
+    public Map<String, EtfShareFlowRow> findEtfShareFlowsByDate(
+            Collection<String> etfCodes, LocalDate tradeDate) {
+        Map<String, EtfShareFlowRow> out = new LinkedHashMap<>();
+        if (etfCodes == null || etfCodes.isEmpty() || tradeDate == null) return out;
+        List<String> clean = etfCodes.stream()
+                .filter(c -> c != null && c.trim().matches("[0-9]{6}"))
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (clean.isEmpty()) return out;
+        for (int i = 0; i < clean.size(); i += 100) {
+            List<String> chunk = clean.subList(i, Math.min(i + 100, clean.size()));
+            String ph = String.join(",", Collections.nCopies(chunk.size(), "?"));
+            List<Object> params = new ArrayList<>(chunk.size() + 1);
+            params.add(Date.valueOf(tradeDate));
+            params.addAll(chunk);
+            try {
+                jdbc.query("SELECT etf_code, trade_date, exchange, etf_name, total_units, "
+                                + "units_delta, ref_price, est_net_flow, turnover_amount, source "
+                                + "FROM etf_share_flow_daily "
+                                + "WHERE trade_date = ? AND etf_code IN (" + ph + ")",
+                        rs -> {
+                            EtfShareFlowRow row = mapEtfFlowRow(rs);
+                            if (row.etfCode() != null) {
+                                out.put(row.etfCode(), row);
+                            }
+                        }, params.toArray());
+            } catch (Exception e) {
+                log.debug("按日批量读取 ETF 官方净申赎跳过 date={}: {}", tradeDate, e.getMessage());
+            }
+        }
+        return out;
     }
 
     public List<EtfShareFlowRow> findEtfShareFlowHistoryBetween(String etfCode, LocalDate fromDate, LocalDate toDate) {

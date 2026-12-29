@@ -48,6 +48,8 @@ interface Props {
   holdingCodes: string[]
   /** 父组件点击实时抓取刷新或自动刷新时递增，联动刷新板块资金流 */
   refreshSignal: number
+  /** 可选：来自大盘看板或持仓的 ETF 当日涨跌幅，用于零外呼计算代表股与关联 ETF 同步状态 */
+  etfPctMap?: Record<string, number | null>
   onOpenKline: (
     etf: RelatedFlagshipEtf,
     siblings: RelatedFlagshipEtf[],
@@ -60,6 +62,44 @@ interface Props {
     sectorName: string,
   ) => void
   onNotify?: (msg: string) => void
+}
+
+function persistenceCls(code?: string | null): string {
+  switch (code) {
+    case 'STRONG_SUSTAINED':
+      return 'is-persist-strong'
+    case 'ETF_ACCUMULATING':
+      return 'is-persist-etf'
+    case 'SECTOR_ONLY_PULSE':
+      return 'is-persist-pulse'
+    case 'SUSTAINED_OUTFLOW':
+      return 'is-persist-outflow'
+    default:
+      return ''
+  }
+}
+
+function computeLeaderEtfSync(
+  leaderPct: number | null | undefined,
+  relatedEtfs: RelatedFlagshipEtf[],
+  etfPctMap?: Record<string, number | null>,
+): { cls: string; label: string } | null {
+  if (leaderPct == null || !etfPctMap || relatedEtfs.length === 0) return null
+  const matched = relatedEtfs
+    .map(e => etfPctMap[e.code])
+    .filter((v): v is number => v != null && Number.isFinite(v))
+  if (matched.length === 0) return null
+  const avgEtfPct = matched.reduce((a, b) => a + b, 0) / matched.length
+  if (leaderPct >= 1.5 && avgEtfPct >= 0.8) {
+    return { cls: 'is-sync-strong', label: '股/ETF同步走强' }
+  }
+  if (leaderPct >= 2.0 && avgEtfPct <= 0.2) {
+    return { cls: 'is-sync-diverge', label: '股强ETF未跟' }
+  }
+  if (leaderPct <= -1.5 && avgEtfPct <= -0.8) {
+    return { cls: 'is-sync-weak', label: '股/ETF同步走弱' }
+  }
+  return null
 }
 
 function fmtSignedYi(val: number | null | undefined, digits = 2): string {
@@ -113,6 +153,7 @@ export default function SectorMoneyFlowPanel({
   isAdmin,
   holdingCodes,
   refreshSignal,
+  etfPctMap,
   onOpenKline,
   onOpenLeaderKline,
   onNotify,
@@ -460,6 +501,14 @@ export default function SectorMoneyFlowPanel({
               <span className="smf-tag smf-tag-streak-down">连出{Math.abs(item.streakDays)}日</span>
             )}
             {item.turnPositive && <span className="smf-tag smf-tag-turn">拐点转正</span>}
+            {item.persistenceCode && item.persistenceCode !== 'NEUTRAL' && item.persistenceLabel && (
+              <span
+                className={`smf-tag smf-tag-persist ${persistenceCls(item.persistenceCode)}`}
+                title="综合行业 3/5/10 日资金流与关联旗舰 ETF 交易所官方份额近 5 日净申赎交叉判定"
+              >
+                {item.persistenceLabel}
+              </span>
+            )}
           </div>
 
           <div className="smf-row-nums">
@@ -477,11 +526,18 @@ export default function SectorMoneyFlowPanel({
           </div>
           <span className="smf-ratio-text">
             占比 {fmtSignedPct(item.netRatioPct)}
-            {item.net5dYi != null
-              ? ` · 5日 ${fmtSignedYi(item.net5dYi, 1)}`
-              : item.net3dYi != null
-                ? ` · 3日 ${fmtSignedYi(item.net3dYi, 1)}`
-                : ''}
+            {item.net3dYi != null ? ` · 3日 ${fmtSignedYi(item.net3dYi, 1)}` : ''}
+            {item.net5dYi != null ? ` · 5日 ${fmtSignedYi(item.net5dYi, 1)}` : ''}
+            {item.net10dYi != null ? ` · 10日 ${fmtSignedYi(item.net10dYi, 1)}` : ''}
+            {item.etfNetFlow5dYi != null
+              ? ` · ETF5日净申 ${fmtSignedYi(item.etfNetFlow5dYi, 1)}${
+                  item.etfFlowStreakDays != null && Math.abs(item.etfFlowStreakDays) >= 2
+                    ? item.etfFlowStreakDays > 0
+                      ? `(连申${item.etfFlowStreakDays}日)`
+                      : `(连赎${Math.abs(item.etfFlowStreakDays)}日)`
+                    : ''
+                }`
+              : ''}
           </span>
         </div>
 
@@ -489,6 +545,12 @@ export default function SectorMoneyFlowPanel({
           <div className="smf-etf-pills">
             {item.relatedEtfs.map(etf => {
               const etfHeld = holdingSet.has(etf.code)
+              const etf5dTip =
+                etf.netFlow5dYi != null
+                  ? `；交易所官方近5日份额净申赎 ${fmtSignedYi(etf.netFlow5dYi, 2)}${
+                      etf.flowAsOfDate ? `（截至 ${etf.flowAsOfDate}）` : ''
+                    }`
+                  : ''
               return (
                 <button
                   key={etf.code}
@@ -498,10 +560,15 @@ export default function SectorMoneyFlowPanel({
                     e.stopPropagation()
                     onOpenKline(etf, item.relatedEtfs, item.sectorName, leaderTarget)
                   }}
-                  title={`点击打开 ${etf.name}（${etf.code}）全历史 K 线与 1/3/5/10 年 PE 分位`}
+                  title={`点击打开 ${etf.name}（${etf.code}）全历史 K 线与 1/3/5/10 年 PE 分位${etf5dTip}`}
                 >
                   <span className="smf-etf-code">{etf.code}</span>
                   <span className="smf-etf-name">{etf.name}</span>
+                  {etf.netFlow5dYi != null && Math.abs(etf.netFlow5dYi) >= 0.5 && (
+                    <span className={`smf-etf-flow-mini ${trendCls(etf.netFlow5dYi)}`}>
+                      {fmtSignedYi(etf.netFlow5dYi, 1)}
+                    </span>
+                  )}
                   {etfHeld && <span className="smf-etf-held-dot">持</span>}
                 </button>
               )
@@ -509,6 +576,10 @@ export default function SectorMoneyFlowPanel({
           </div>
 
           <div className="smf-row-meta-right">
+            {(() => {
+              const syncTag = computeLeaderEtfSync(item.leaderPctChange, item.relatedEtfs, etfPctMap)
+              return syncTag ? <span className={`smf-sync-pill ${syncTag.cls}`}>{syncTag.label}</span> : null
+            })()}
             {leaderTarget && onOpenLeaderKline ? (
               <button
                 type="button"

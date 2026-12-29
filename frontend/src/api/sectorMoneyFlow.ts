@@ -9,10 +9,22 @@ export type SectorQuadrantCode =
   | 'PANIC_OUTFLOW'
   | 'NEUTRAL'
 
+export type SectorPersistenceCode =
+  | 'STRONG_SUSTAINED'
+  | 'SECTOR_ONLY_PULSE'
+  | 'ETF_ACCUMULATING'
+  | 'SUSTAINED_OUTFLOW'
+  | 'NEUTRAL'
+
 export interface RelatedFlagshipEtf {
   code: string
   name: string
   sector: string
+  netFlow3dYi?: number | null
+  netFlow5dYi?: number | null
+  netFlow10dYi?: number | null
+  flowStreakDays?: number | null
+  flowAsOfDate?: string | null
 }
 
 export interface SectorFlowItem {
@@ -34,6 +46,11 @@ export interface SectorFlowItem {
   streakDays: number
   turnPositive: boolean
   relatedEtfs: RelatedFlagshipEtf[]
+  etfNetFlow5dYi?: number | null
+  etfFlowStreakDays?: number | null
+  etfFlowAsOfDate?: string | null
+  persistenceCode?: SectorPersistenceCode | null
+  persistenceLabel?: string | null
 }
 
 export interface SectorFlowSnapshot {

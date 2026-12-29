@@ -56,7 +56,74 @@ public final class CodeLookupV2DTO {
             List<String> notes,
             String rulesVersion,
             String disclaimer,
-            EtfResearch.View etfResearch
+            EtfResearch.View etfResearch,
+            /** 阶段三：复用既有决策、财报与本地资金流的「长期质量 / 当前估值 / 短期催化」三层证据解释视图。 */
+            ThreeLayerResearchView researchLayers
+    ) {
+        /** 兼容既有 27 参构造器。 */
+        public CoreView(
+                String inputCode,
+                String code,
+                String name,
+                String assetType,
+                String market,
+                String industry,
+                String sectorProfile,
+                String trackingIndexCode,
+                String snapshotId,
+                String snapshotAt,
+                boolean fromCache,
+                boolean syncPending,
+                long retryAfterMs,
+                QuoteView quote,
+                ValuationView valuation,
+                TechnicalView technical,
+                VerdictView verdict,
+                List<DimensionView> dimensions,
+                BuyZoneView buyZone,
+                DecisionView decision,
+                List<LookbackView> priceLookbacks,
+                List<LookbackView> peLookbacks,
+                Map<String, DomainView> data,
+                List<String> notes,
+                String rulesVersion,
+                String disclaimer,
+                EtfResearch.View etfResearch) {
+            this(inputCode, code, name, assetType, market, industry, sectorProfile, trackingIndexCode,
+                    snapshotId, snapshotAt, fromCache, syncPending, retryAfterMs, quote, valuation,
+                    technical, verdict, dimensions, buyZone, decision, priceLookbacks, peLookbacks,
+                    data, notes, rulesVersion, disclaimer, etfResearch, null);
+        }
+    }
+
+    /** 三层研究证据单指标条目（缺失不补 0）。 */
+    public record ResearchLayerMetric(
+            String label,
+            String value,
+            String tone
+    ) {
+    }
+
+    /** 单层研究证据卡片（长期质量 / 当前估值 / 短期催化）。 */
+    public record ResearchLayerSection(
+            String key,
+            String title,
+            String tone,
+            String badge,
+            String summary,
+            List<ResearchLayerMetric> metrics
+    ) {
+    }
+
+    /** 阶段三统一三层研究证据视图（覆盖个股与 ETF，不改动既有评分与阈值）。 */
+    public record ThreeLayerResearchView(
+            String diagnosisCode,
+            String diagnosisLabel,
+            String diagnosisTone,
+            ResearchLayerSection longTerm,
+            ResearchLayerSection valuation,
+            ResearchLayerSection catalyst,
+            List<String> dataGaps
     ) {
     }
 

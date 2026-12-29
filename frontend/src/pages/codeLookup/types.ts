@@ -285,6 +285,31 @@ export interface EtfResearchView {
   } | null
 }
 
+export interface ResearchLayerMetric {
+  label: string
+  value: string
+  tone: 'good' | 'ok' | 'warn' | 'bad' | 'muted' | string
+}
+
+export interface ResearchLayerSection {
+  key: string
+  title: string
+  tone: 'good' | 'ok' | 'warn' | 'bad' | 'muted' | string
+  badge: string
+  summary: string
+  metrics: ResearchLayerMetric[]
+}
+
+export interface ThreeLayerResearchView {
+  diagnosisCode: string
+  diagnosisLabel: string
+  diagnosisTone: 'good' | 'ok' | 'warn' | 'bad' | 'muted' | string
+  longTerm: ResearchLayerSection
+  valuation: ResearchLayerSection
+  catalyst: ResearchLayerSection
+  dataGaps: string[]
+}
+
 export interface CoreView {
   inputCode: string
   code: string
@@ -307,6 +332,7 @@ export interface CoreView {
   buyZone: BuyZoneView | null
   decision: DecisionView | null
   etfResearch?: EtfResearchView | null
+  researchLayers?: ThreeLayerResearchView | null
   priceLookbacks: LookbackView[]
   peLookbacks: LookbackView[]
   data: Record<string, DomainView>

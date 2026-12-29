@@ -4,6 +4,16 @@
 
 ## 当前阶段
 
+2026-12-29 · 完成「第三轮精实版：阶段三真低估 vs 价值陷阱三层证据 + 阶段四前半段多日资金持续性/ETF 净申赎/股-ETF 共振 + 阶段四后半段干净样本门禁底座」：
+- **阶段三 · 真低估 vs 价值陷阱三层研究证据（ETF + 个股全覆盖，零新增分类与阈值改动）**：
+  - ETF 端：新增纯函数 `MarketPulseResearchAssembler` 并拓宽 `MarketPulseService` 本地长日线读取窗口（2000 天 / 1350 根，零外呼），批量零外呼读取 `etfResearch.earnings` 与长周期 3/5 年 CAGR 及回撤修复，直接复用 `EtfScreeningRules.assess` 六态输出 `ResearchEvidenceView`（长期质量 / 当前估值 / 短期催化三层证据与显式 `dataGaps`），挂载至 `/market-watch` 每张 ETF 卡片可展开三层证据条。
+  - 个股与 ETF 通用端：新增纯函数 `ThreeLayerResearchBuilder` 挂接至 `CodeLookupV2Service`（零外呼补读单只 ETF 近 15 日官方净申赎），在不修改既有六维评分、决策与阈值的前提下向 `/code-lookup` 的 `DecisionCard` 透出统一三层研究证据卡与数据缺口说明（缺失绝不补 0）。
+- **阶段四前半段 · 多日资金持续性与代表股/ETF 同步走强**：
+  - `MarketFlowRepository.findRecentEtfShareFlowsBatch` 零外呼单次批量读取交易所官方 ETF 份额净申赎；`SectorMoneyFlowRules`/`SectorMoneyFlowService` 汇总行业 3/5/10 日资金流与关联旗舰 ETF 近 5 日官方净申赎/连申连赎天数，输出持续性标签（行业+ETF 双线持续流入 / ETF 逆势净申 / 行业活跃·ETF 反呈净赎 / 双线流出）与代表股-ETF 同步状态，同步接入 `/market-watch` 行业资金流面板与 ETF 卡片。
+- **阶段四后半段底座 · 干净样本门禁、两套 T+N 口径分离与只读账本审计**：
+  - `MarketPulseJournalService` 以 `2026-12-29` 为干净定稿分界日（`ruleVersion = pulse-v2-2026-12-29`），隔离门禁前历史旧行不混入胜率统计（只读保留零删改）；干净已结算样本未满 20 期时标记 `statsReliable=false`，前端改展示「干净样本积累进度（N/20）」进度条与口径声明，不展示误导性小样本胜率；开放只读 `GET /api/market-pulse/journal-audit` 供全库账本自检；`NewsRadarTrackBackfillService` 明确区分「新闻盘中昨收基准当日反应口径」与「收盘信号次日起 T+N 口径」。
+- **验证**：新增 `MarketPulsePhase3And4Test` 并扩展 `CodeLookupV2JsonContractTest`，后端相关回归全绿；前端 `npm run test` **23/23 PASS**、`npm run build` + `check-chunk-cycles`（**49 chunks / 0 cycles**）通过；CSS **0 硬编码色值**、合规禁止词 **0 违规**。
+
 2026-12-29 · 完成「市场观察、K 线终端、行业资金流、持仓自选与历史回测账本」一二阶段数据可信度治理与股票/ETF 联动升级：
 - **第一阶段 · 8 项数据正确性与可靠性修复（P0/P1）**：
   1. **K 线防串标与规范身份绑定**：`MarketKlineTerminal.tsx` + `marketWatchHelpers.ts` 引入 `assetType + normalizedCode` 规范身份（彻底隔离 `SH000001` 上证指数与 `SZ000001/000001` 股票），切换失败/竞态时立即清空旧图与旧数据，仅在图表数据与当前标的完全匹配时开放击球价与提醒设置。

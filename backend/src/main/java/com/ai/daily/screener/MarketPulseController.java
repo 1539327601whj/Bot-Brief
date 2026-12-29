@@ -4,6 +4,7 @@ import com.ai.daily.dto.Result;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.SyncSummaryResponse;
 import com.ai.daily.screener.MarketPulseDTO.ArchiveOutcome;
+import com.ai.daily.screener.MarketPulseDTO.JournalAuditView;
 import com.ai.daily.screener.MarketPulseDTO.PulseSnapshot;
 import com.ai.daily.screener.MarketPulseDTO.RefreshRequest;
 import com.ai.daily.screener.MarketPulseDTO.ReportPreviewView;
@@ -118,6 +119,19 @@ public class MarketPulseController {
         } catch (RuntimeException e) {
             log.error("强制刷新大盘与 ETF 消息面失败", e);
             return Result.error(500, "实时刷新失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/journal-audit")
+    public Result<JournalAuditView> journalAudit() {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "历史回测账本自检仅管理员和公开 Demo 可见");
+        }
+        try {
+            return Result.ok(marketPulseService.auditJournalReadOnly());
+        } catch (RuntimeException e) {
+            log.error("只读核查回测账本失败", e);
+            return Result.error(500, "读取账本自检信息失败：" + e.getMessage());
         }
     }
 

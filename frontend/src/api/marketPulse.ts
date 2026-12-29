@@ -149,6 +149,82 @@ export interface SignalTrackRecordView {
   bullishStats: SignalBucketStats
   bearishStats: SignalBucketStats
   summaryNote: string
+  ruleVersion?: string | null
+  cleanCutoffDate?: string | null
+  cleanSampleCount?: number
+  cleanSettledT1Count?: number
+  minRequiredSamples?: number
+  statsReliable?: boolean
+  methodologyBasis?: string | null
+  methodologyNote?: string | null
+  legacyRowCount?: number
+}
+
+export interface ResearchEvidenceView {
+  screeningStage: string
+  screeningStageLabel: string
+  strategyRole: string
+  strategyRoleLabel: string
+  diagnosisCode: string
+  diagnosisLabel: string
+  alignmentCode: string
+  alignmentLabel: string
+  longTermSummary: string
+  valuationSummary: string
+  catalystSummary: string
+  earningsState: string
+  revenueYoyPct: number | null
+  profitYoyPct: number | null
+  weightedRoePct: number | null
+  earningsKnownWeightPct: number | null
+  threeYearCagrPct: number | null
+  fiveYearCagrPct: number | null
+  maxDrawdown3YPct: number | null
+  drawdownRecovered: boolean | null
+  highlights: string[]
+  risks: string[]
+  dataGaps: string[]
+}
+
+export interface FlowPersistenceView {
+  sectorCode: string | null
+  sectorName: string | null
+  sectorNet3dYi: number | null
+  sectorNet5dYi: number | null
+  sectorNet10dYi: number | null
+  sectorStreakDays: number | null
+  etfNetFlow3dYi: number | null
+  etfNetFlow5dYi: number | null
+  etfNetFlow10dYi: number | null
+  etfFlowStreakDays: number | null
+  etfFlowAsOfDate: string | null
+  leaderCode: string | null
+  leaderName: string | null
+  leaderPctChange: number | null
+  leaderSyncCode: string
+  leaderSyncLabel: string
+  persistenceCode: string
+  persistenceLabel: string
+  summary: string
+}
+
+export interface JournalAuditView {
+  ruleVersion: string
+  cleanCutoffDate: string
+  minRequiredSamples: number
+  targetObservationDays: number
+  totalRows: number
+  cleanRows: number
+  cleanTradingDays: number
+  cleanSettledT1Rows: number
+  statsReady: boolean
+  legacyRowsBeforeCutoff: number
+  legacyNonTradingDayRows: number
+  legacyPreCloseCreatedRows: number
+  legacyModifiedAfterSignalDateRows: number
+  methodologyBasis: string
+  methodologyNote: string
+  auditSummary: string
 }
 
 export interface SentinelStatusView {
@@ -185,6 +261,8 @@ export interface EtfPulseCard {
   tapeVerify: PriceVolumeVerifyView | null
   trackRecord: SignalTrackRecordView | null
   news: PulseNewsItem[]
+  qualityEvidence?: ResearchEvidenceView | null
+  flowPersistence?: FlowPersistenceView | null
 }
 
 export interface PulseSnapshot {
@@ -269,6 +347,13 @@ export async function previewDailyMarketPulse(customCodes: string[] = []) {
   const res = await api.get<{ code: number; message?: string; data?: ReportPreviewView }>(
     '/market-pulse/preview-report',
     { params },
+  )
+  return res.data
+}
+
+export async function fetchMarketPulseJournalAudit() {
+  const res = await api.get<{ code: number; message?: string; data?: JournalAuditView }>(
+    '/market-pulse/journal-audit',
   )
   return res.data
 }

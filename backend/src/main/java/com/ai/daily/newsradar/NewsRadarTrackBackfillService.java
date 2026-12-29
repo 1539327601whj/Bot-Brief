@@ -209,6 +209,9 @@ public class NewsRadarTrackBackfillService {
         targetStats.sort(Comparator.comparingInt(TrackTargetStat::sampleCount).reversed());
         List<TrackTargetStat> topTargets = targetStats.stream().limit(6).toList();
 
+        String sampleHint = rows.size() < 20
+                ? "（当前有效样本仅 " + rows.size() + " 条，低于 20 条统计门槛，仅供参考）"
+                : "";
         return new TrackStatsResponse(
                 days,
                 rows.size(),
@@ -221,7 +224,9 @@ public class NewsRadarTrackBackfillService {
                 bearT1Cnt > 0 ? round1(bearT1Hit * 100.0 / bearT1Cnt) : null,
                 bearT1Cnt > 0 ? round2(bearT1Sum / bearT1Cnt) : null,
                 topTargets,
-                "基于近 " + days + " 天已结算的 " + rows.size() + " 条 L1/L2 重磅消息历史统计（同向兑现占比仅反映历史规律，不代表未来走势）。"
+                "新闻即时反应口径：基于近 " + days + " 天已结算的 " + rows.size()
+                        + " 条 L1/L2 重磅消息（盘中新闻以昨收为基准看当日收盘，收盘后以当日收盘为基准；与大盘收盘信号 T+1/T+3/T+5 口径独立分列不混算）"
+                        + sampleHint
         );
     }
 

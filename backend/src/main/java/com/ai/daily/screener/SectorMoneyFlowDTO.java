@@ -21,15 +21,30 @@ public final class SectorMoneyFlowDTO {
     public static final String QUADRANT_PANIC_OUTFLOW = "PANIC_OUTFLOW";
     public static final String QUADRANT_NEUTRAL = "NEUTRAL";
 
-    /** 与该行业板块对应的旗舰场内 ETF（来源：MarketQuotesEtfCatalog，点击直达 K 线与 1/3/5/10 年 PE 分位）。 */
+    public static final String PERSISTENCE_STRONG_SUSTAINED = "STRONG_SUSTAINED";
+    public static final String PERSISTENCE_SECTOR_ONLY_PULSE = "SECTOR_ONLY_PULSE";
+    public static final String PERSISTENCE_ETF_ACCUMULATING = "ETF_ACCUMULATING";
+    public static final String PERSISTENCE_SUSTAINED_OUTFLOW = "SUSTAINED_OUTFLOW";
+    public static final String PERSISTENCE_NEUTRAL = "NEUTRAL";
+
+    /** 与该行业板块对应的旗舰场内 ETF（含零外呼交易所官方近 3/5/10 日净申赎与连续申购天数）。 */
     public record RelatedFlagshipEtf(
             String code,
             String name,
-            String sector
+            String sector,
+            BigDecimal netFlow3dYi,
+            BigDecimal netFlow5dYi,
+            BigDecimal netFlow10dYi,
+            Integer flowStreakDays,
+            String flowAsOfDate
     ) {
+        /** 向后兼容既有 3 参构造器。 */
+        public RelatedFlagshipEtf(String code, String name, String sector) {
+            this(code, name, sector, null, null, null, null, null);
+        }
     }
 
-    /** 单个行业板块资金流向条目（含四象限量价背离标签与多日持续性指标）。 */
+    /** 单个行业板块资金流向条目（含四象限量价背离、多日持续性及关联 ETF 官方份额净申赎交叉印证）。 */
     public record SectorFlowItem(
             String sectorCode,
             String sectorName,
@@ -48,8 +63,38 @@ public final class SectorMoneyFlowDTO {
             BigDecimal net10dYi,
             int streakDays,
             boolean turnPositive,
-            List<RelatedFlagshipEtf> relatedEtfs
+            List<RelatedFlagshipEtf> relatedEtfs,
+            BigDecimal etfNetFlow5dYi,
+            Integer etfFlowStreakDays,
+            String etfFlowAsOfDate,
+            String persistenceCode,
+            String persistenceLabel
     ) {
+        /** 向后兼容既有 18 参构造器。 */
+        public SectorFlowItem(
+                String sectorCode,
+                String sectorName,
+                BigDecimal inflowYi,
+                BigDecimal outflowYi,
+                BigDecimal netYi,
+                BigDecimal netRatioPct,
+                BigDecimal pctChange,
+                String leaderSymbol,
+                String leaderName,
+                BigDecimal leaderPctChange,
+                String quadrantCode,
+                String quadrantLabel,
+                BigDecimal net3dYi,
+                BigDecimal net5dYi,
+                BigDecimal net10dYi,
+                int streakDays,
+                boolean turnPositive,
+                List<RelatedFlagshipEtf> relatedEtfs) {
+            this(sectorCode, sectorName, inflowYi, outflowYi, netYi, netRatioPct, pctChange,
+                    leaderSymbol, leaderName, leaderPctChange, quadrantCode, quadrantLabel,
+                    net3dYi, net5dYi, net10dYi, streakDays, turnPositive, relatedEtfs,
+                    null, null, null, PERSISTENCE_NEUTRAL, null);
+        }
     }
 
     /** 看板整体快照（支持「今日实时」与「历史收盘归档」无缝切换）。 */

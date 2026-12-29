@@ -93,6 +93,14 @@ class CodeLookupV2JsonContractTest {
         }
         assertThat(json.path("quote").has("iopv")).isTrue();
         assertThat(json.path("quote").has("premiumRatePct")).isTrue();
+
+        JsonNode layers = json.path("researchLayers");
+        assertThat(layers.path("diagnosisCode").asText()).isNotBlank();
+        assertThat(layers.path("diagnosisLabel").asText()).isNotBlank();
+        assertThat(layers.path("longTerm").path("title").asText()).contains("长期质量");
+        assertThat(layers.path("valuation").path("title").asText()).contains("当前估值");
+        assertThat(layers.path("catalyst").path("title").asText()).contains("短期催化");
+        assertThat(layers.path("dataGaps").isArray()).isTrue();
     }
 
     @Test

@@ -129,6 +129,44 @@ export default function DecisionCard({ core, portfolioManaged }: Props) {
         </div>
       )}
 
+      {core.researchLayers && (
+        <div className="cl-layers-box" aria-label="真低估与价值陷阱三层研究证据">
+          <div className="cl-layers-head">
+            <span className="cl-layers-title">三层研究证据（长期质量 × 当前估值 × 短期催化）</span>
+            <span className={`cl-layers-diag cl-tone-${core.researchLayers.diagnosisTone}`}>
+              {core.researchLayers.diagnosisLabel}
+            </span>
+          </div>
+          <div className="cl-layers-grid">
+            {[core.researchLayers.longTerm, core.researchLayers.valuation, core.researchLayers.catalyst].map(layer => (
+              <div key={layer.key} className={`cl-layer-card cl-tone-${layer.tone}`}>
+                <div className="cl-layer-top">
+                  <strong>{layer.title}</strong>
+                  <span className={`cl-layer-badge cl-tone-${layer.tone}`}>{layer.badge}</span>
+                </div>
+                <p className="cl-layer-summary">{layer.summary}</p>
+                {layer.metrics.length > 0 && (
+                  <div className="cl-layer-metrics">
+                    {layer.metrics.map(m => (
+                      <span key={m.label} className={`cl-layer-metric cl-tone-${m.tone}`}>
+                        <em>{m.label}</em>
+                        <b>{m.value}</b>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          {core.researchLayers.dataGaps.length > 0 && (
+            <div className="cl-layers-gaps">
+              <span>缺失与边界说明：</span>
+              {core.researchLayers.dataGaps.join('；')}
+            </div>
+          )}
+        </div>
+      )}
+
       {axes.length > 0 && (
         <div className="cl-decision-axes" aria-label="位置轴明细">
           {axes.map(axis => (

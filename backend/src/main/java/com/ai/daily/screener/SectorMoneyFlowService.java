@@ -1,11 +1,16 @@
 package com.ai.daily.screener;
 
+import com.ai.daily.marketflow.MarketFlowDTO.EtfShareFlowRow;
+import com.ai.daily.marketflow.MarketFlowRepository;
 import com.ai.daily.screener.SectorMoneyFlowClient.RawSectorFlow;
 import com.ai.daily.screener.SectorMoneyFlowDTO.ArchiveResult;
+import com.ai.daily.screener.SectorMoneyFlowDTO.SectorFlowItem;
 import com.ai.daily.screener.SectorMoneyFlowDTO.SectorFlowSnapshot;
 import com.ai.daily.screener.SectorMoneyFlowDTO.SectorHistoryView;
 import com.ai.daily.screener.SectorMoneyFlowRules.DailySectorRow;
+import com.ai.daily.screener.SectorMoneyFlowRules.EtfFlowSummary;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -51,6 +56,7 @@ public class SectorMoneyFlowService {
 
     private final SectorMoneyFlowClient client;
     private final SectorMoneyFlowRepository repository;
+    private final MarketFlowRepository marketFlowRepository;
     private final long liveCacheSeconds;
     private final boolean schedulerEnabled;
     private final Clock clock;
@@ -85,9 +91,12 @@ public class SectorMoneyFlowService {
     public SectorMoneyFlowService(
             SectorMoneyFlowClient client,
             SectorMoneyFlowRepository repository,
+            ObjectProvider<MarketFlowRepository> marketFlowRepositoryProvider,
             @Value("${sector-flow.live-cache-seconds:60}") long liveCacheSeconds,
             @Value("${sector-flow.scheduler.enabled:true}") boolean schedulerEnabled) {
-        this(client, repository, liveCacheSeconds, schedulerEnabled, Clock.system(SHANGHAI), DEFAULT_POD_RETRY_SLEEP_MS);
+        this(client, repository,
+                marketFlowRepositoryProvider == null ? null : marketFlowRepositoryProvider.getIfAvailable(),
+                liveCacheSeconds, schedulerEnabled, Clock.system(SHANGHAI), DEFAULT_POD_RETRY_SLEEP_MS);
     }
 
     SectorMoneyFlowService(
@@ -96,7 +105,7 @@ public class SectorMoneyFlowService {
             long liveCacheSeconds,
             boolean schedulerEnabled,
             Clock clock) {
-        this(client, repository, liveCacheSeconds, schedulerEnabled, clock, 0L);
+        this(client, repository, null, liveCacheSeconds, schedulerEnabled, clock, 0L);
     }
 
     SectorMoneyFlowService(
@@ -106,8 +115,20 @@ public class SectorMoneyFlowService {
             boolean schedulerEnabled,
             Clock clock,
             long podRetrySleepMs) {
+        this(client, repository, null, liveCacheSeconds, schedulerEnabled, clock, podRetrySleepMs);
+    }
+
+    SectorMoneyFlowService(
+            SectorMoneyFlowClient client,
+            SectorMoneyFlowRepository repository,
+            MarketFlowRepository marketFlowRepository,
+            long liveCacheSeconds,
+            boolean schedulerEnabled,
+            Clock clock,
+            long podRetrySleepMs) {
         this.client = client;
         this.repository = repository;
+        this.marketFlowRepository = marketFlowRepository;
         this.liveCacheSeconds = Math.max(5, liveCacheSeconds);
         this.schedulerEnabled = schedulerEnabled;
         this.clock = clock;
@@ -220,6 +241,7 @@ public class SectorMoneyFlowService {
                     .filter(t -> t != null)
                     .max(Comparator.naturalOrder())
                     .orElse(requestedDate.atTime(15, 5));
+            Map<String, EtfFlowSummary> etfFlows = loadRelatedEtfFlowSummaries(requestedDate);
             return SectorMoneyFlowRules.buildSnapshot(
                     SectorMoneyFlowDTO.MODE_HISTORY,
                     requestedDate,
@@ -228,7 +250,8 @@ public class SectorMoneyFlowService {
                     hist,
                     historyDates,
                     true,
-                    null
+                    null,
+                    etfFlows
             );
         }
 
@@ -240,6 +263,7 @@ public class SectorMoneyFlowService {
             String mode = live.staleFallback()
                     ? SectorMoneyFlowDTO.MODE_FALLBACK_HISTORY
                     : SectorMoneyFlowDTO.MODE_LIVE;
+            Map<String, EtfFlowSummary> etfFlows = loadRelatedEtfFlowSummaries(live.tradeDate());
             return SectorMoneyFlowRules.buildSnapshot(
                     mode,
                     live.tradeDate(),
@@ -248,7 +272,8 @@ public class SectorMoneyFlowService {
                     hist,
                     historyDates,
                     archivedToday,
-                    live.degradationNote()
+                    live.degradationNote(),
+                    etfFlows
             );
         } catch (RuntimeException e) {
             CachedLive stale = liveCache;
@@ -262,6 +287,7 @@ public class SectorMoneyFlowService {
                 String note = "实时拉取受限，当前展示 " + stale.capturedAt().format(DT_FMT)
                         + (isStaleFallback ? (" 历史缓存快照（" + stale.tradeDate() + "）") : " 缓存快照")
                         + "（" + e.getMessage() + "）";
+                Map<String, EtfFlowSummary> etfFlows = loadRelatedEtfFlowSummaries(stale.tradeDate());
                 return SectorMoneyFlowRules.buildSnapshot(
                         isStaleFallback ? SectorMoneyFlowDTO.MODE_FALLBACK_HISTORY : SectorMoneyFlowDTO.MODE_LIVE,
                         stale.tradeDate(),
@@ -270,7 +296,8 @@ public class SectorMoneyFlowService {
                         hist,
                         historyDates,
                         archivedToday,
-                        note
+                        note,
+                        etfFlows
                 );
             }
             if (!historyDates.isEmpty()) {
@@ -285,6 +312,7 @@ public class SectorMoneyFlowService {
                             .orElse(latestDate.atTime(15, 5));
                     String note = "新浪实时资金流暂不可用，已自动展示最近收盘归档 " + latestDate
                             + "（" + e.getMessage() + "）";
+                    Map<String, EtfFlowSummary> etfFlows = loadRelatedEtfFlowSummaries(latestDate);
                     return SectorMoneyFlowRules.buildSnapshot(
                             SectorMoneyFlowDTO.MODE_FALLBACK_HISTORY,
                             latestDate,
@@ -293,11 +321,77 @@ public class SectorMoneyFlowService {
                             hist,
                             historyDates,
                             true,
-                            note
+                            note,
+                            etfFlows
                     );
                 }
             }
             throw e;
+        }
+    }
+
+    /**
+     * 零外呼读取最新行业板块多日资金流与代表股（优先复用内存缓存，无缓存时读取数据库最近归档，绝不触发新浪 HTTP 请求）。
+     */
+    public Map<String, SectorFlowItem> peekLatestSectorItemsByCodeSafe() {
+        try {
+            CachedLive cached = liveCache;
+            LocalDate tradeDate = null;
+            List<DailySectorRow> currentRows = null;
+            LocalDateTime capturedAt = null;
+            if (cached != null && cached.rows() != null && !cached.rows().isEmpty()
+                    && !isAllZeroDailyRows(cached.rows())) {
+                tradeDate = cached.tradeDate();
+                currentRows = cached.rows();
+                capturedAt = cached.capturedAt();
+            } else if (repository != null) {
+                List<LocalDate> dates = repository.findRecentArchivedDates(1);
+                if (dates != null && !dates.isEmpty()) {
+                    tradeDate = dates.get(0);
+                    currentRows = repository.findByTradeDate(tradeDate);
+                    capturedAt = tradeDate.atTime(15, 5);
+                }
+            }
+            if (tradeDate == null || currentRows == null || currentRows.isEmpty()) {
+                return Map.of();
+            }
+            List<DailySectorRow> hist = repository == null
+                    ? List.of()
+                    : repository.findRowsUpToDate(tradeDate, ROLLING_WINDOW_DAYS);
+            SectorFlowSnapshot snap = SectorMoneyFlowRules.buildSnapshot(
+                    SectorMoneyFlowDTO.MODE_LIVE, tradeDate, capturedAt, currentRows, hist, List.of(), false, null);
+            Map<String, SectorFlowItem> out = new LinkedHashMap<>(snap.allSectors().size() * 2);
+            for (SectorFlowItem item : snap.allSectors()) {
+                out.put(item.sectorCode(), item);
+            }
+            return out;
+        } catch (Exception e) {
+            log.debug("零外呼读取行业资金流快照跳过：{}", e.getMessage());
+            return Map.of();
+        }
+    }
+
+    private Map<String, EtfFlowSummary> loadRelatedEtfFlowSummaries(LocalDate asOfDate) {
+        if (marketFlowRepository == null) return Map.of();
+        try {
+            LocalDate safeAsOf = asOfDate == null ? LocalDate.now(clock) : asOfDate;
+            LocalDate from = safeAsOf.minusDays(28);
+            Map<String, List<EtfShareFlowRow>> raw = marketFlowRepository.findRecentEtfShareFlowsBatch(
+                    SectorMoneyFlowRules.allMappedEtfCodes(), from);
+            if (raw == null || raw.isEmpty()) return Map.of();
+            Map<String, EtfFlowSummary> out = new LinkedHashMap<>(raw.size() * 2);
+            for (Map.Entry<String, List<EtfShareFlowRow>> e : raw.entrySet()) {
+                List<EtfShareFlowRow> filtered = e.getValue().stream()
+                        .filter(r -> r != null && r.tradeDate() != null && !r.tradeDate().isAfter(safeAsOf))
+                        .toList();
+                if (!filtered.isEmpty()) {
+                    out.put(e.getKey(), SectorMoneyFlowRules.summarizeEtfFlows(e.getKey(), filtered));
+                }
+            }
+            return out;
+        } catch (Exception e) {
+            log.debug("批量读取行业关联 ETF 官方净申赎跳过：{}", e.getMessage());
+            return Map.of();
         }
     }
 

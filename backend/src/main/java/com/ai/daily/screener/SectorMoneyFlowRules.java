@@ -1,5 +1,6 @@
 package com.ai.daily.screener;
 
+import com.ai.daily.marketflow.MarketFlowDTO.EtfShareFlowRow;
 import com.ai.daily.screener.SectorMoneyFlowClient.RawSectorFlow;
 import com.ai.daily.screener.SectorMoneyFlowDTO.RelatedFlagshipEtf;
 import com.ai.daily.screener.SectorMoneyFlowDTO.SectorFlowItem;
@@ -127,6 +128,131 @@ public final class SectorMoneyFlowRules {
     public record QuadrantTag(String code, String label) {
     }
 
+    public record PersistenceTag(String code, String label) {
+    }
+
+    public record LeaderSyncTag(String code, String label) {
+    }
+
+    /** 单只 ETF 交易所官方份额近 3/5/10 日净申赎摘要（纯计算、零 I/O）。 */
+    public record EtfFlowSummary(
+            String etfCode,
+            BigDecimal netFlow3dYi,
+            BigDecimal netFlow5dYi,
+            BigDecimal netFlow10dYi,
+            int streakDays,
+            String asOfDate,
+            int validDays
+    ) {
+    }
+
+    /** 汇总单只 ETF 升序份额流记录为近 3/5/10 日净申赎与连申/连赎天数（缺失不补 0）。 */
+    public static EtfFlowSummary summarizeEtfFlows(String etfCode, List<EtfShareFlowRow> ascRows) {
+        if (ascRows == null || ascRows.isEmpty()) {
+            return new EtfFlowSummary(etfCode, null, null, null, 0, null, 0);
+        }
+        List<EtfShareFlowRow> valid = ascRows.stream()
+                .filter(r -> r != null && r.tradeDate() != null && r.estNetFlow() != null)
+                .sorted(Comparator.comparing(EtfShareFlowRow::tradeDate))
+                .toList();
+        if (valid.isEmpty()) {
+            return new EtfFlowSummary(etfCode, null, null, null, 0, null, 0);
+        }
+        BigDecimal f3 = sumEtfTailYi(valid, 3, 2);
+        BigDecimal f5 = sumEtfTailYi(valid, 5, 3);
+        BigDecimal f10 = sumEtfTailYi(valid, 10, 5);
+        int streak = computeEtfFlowStreak(valid);
+        String asOf = valid.get(valid.size() - 1).tradeDate().toString();
+        return new EtfFlowSummary(etfCode, f3, f5, f10, streak, asOf, valid.size());
+    }
+
+    private static BigDecimal sumEtfTailYi(List<EtfShareFlowRow> asc, int window, int minSamples) {
+        if (asc.size() < minSamples) return null;
+        int start = Math.max(0, asc.size() - window);
+        BigDecimal sumYuan = BigDecimal.ZERO;
+        for (int i = start; i < asc.size(); i++) {
+            sumYuan = sumYuan.add(asc.get(i).estNetFlow());
+        }
+        return sumYuan.divide(YI, 2, RoundingMode.HALF_UP);
+    }
+
+    private static int computeEtfFlowStreak(List<EtfShareFlowRow> asc) {
+        if (asc.isEmpty()) return 0;
+        BigDecimal last = asc.get(asc.size() - 1).estNetFlow();
+        if (last == null || last.signum() == 0) return 0;
+        int sign = last.signum();
+        int count = 0;
+        for (int i = asc.size() - 1; i >= 0; i--) {
+            BigDecimal cur = asc.get(i).estNetFlow();
+            if (cur == null || cur.signum() != sign) break;
+            count++;
+        }
+        return sign > 0 ? count : -count;
+    }
+
+    /** 交叉判断「行业多日资金流 × 关联 ETF 官方份额净申赎」持续性。 */
+    public static PersistenceTag classifyPersistence(
+            BigDecimal sectorNet3dYi,
+            BigDecimal sectorNet5dYi,
+            int sectorStreak,
+            BigDecimal etfNet5dYi,
+            Integer etfStreakObj) {
+        int etfStreak = etfStreakObj == null ? 0 : etfStreakObj;
+        boolean sectorIn = (sectorNet5dYi != null && sectorNet5dYi.compareTo(new BigDecimal("1.00")) >= 0)
+                || (sectorNet3dYi != null && sectorNet3dYi.compareTo(new BigDecimal("1.00")) >= 0 && sectorStreak >= 2);
+        boolean sectorOut = (sectorNet5dYi != null && sectorNet5dYi.compareTo(new BigDecimal("-1.50")) <= 0)
+                || sectorStreak <= -3;
+        boolean etfIn = (etfNet5dYi != null && etfNet5dYi.compareTo(new BigDecimal("0.80")) >= 0)
+                || etfStreak >= 3;
+        boolean etfOut = (etfNet5dYi != null && etfNet5dYi.compareTo(new BigDecimal("-0.80")) <= 0)
+                || etfStreak <= -3;
+
+        if (sectorIn && etfIn) {
+            return new PersistenceTag(SectorMoneyFlowDTO.PERSISTENCE_STRONG_SUSTAINED, "行业+ETF双线持续流入");
+        }
+        if (sectorIn && etfOut) {
+            return new PersistenceTag(SectorMoneyFlowDTO.PERSISTENCE_SECTOR_ONLY_PULSE, "行业活跃·ETF反呈净赎");
+        }
+        if (sectorOut && etfIn) {
+            return new PersistenceTag(SectorMoneyFlowDTO.PERSISTENCE_ETF_ACCUMULATING, "行业偏弱·ETF逆势净申");
+        }
+        if (sectorOut && etfOut) {
+            return new PersistenceTag(SectorMoneyFlowDTO.PERSISTENCE_SUSTAINED_OUTFLOW, "行业+ETF双线持续流出");
+        }
+        if (etfIn) {
+            return new PersistenceTag(SectorMoneyFlowDTO.PERSISTENCE_ETF_ACCUMULATING, "ETF份额持续净申购");
+        }
+        if (sectorIn && sectorStreak >= 2) {
+            return new PersistenceTag(SectorMoneyFlowDTO.PERSISTENCE_SECTOR_ONLY_PULSE, "行业连入·待ETF份额确认");
+        }
+        if (sectorOut) {
+            return new PersistenceTag(SectorMoneyFlowDTO.PERSISTENCE_SUSTAINED_OUTFLOW, "行业多日持续净流出");
+        }
+        return new PersistenceTag(SectorMoneyFlowDTO.PERSISTENCE_NEUTRAL, "多日资金流向中性");
+    }
+
+    /** 判断当日行业代表股与关联 ETF 是否同步走强或出现分化（纯计算）。 */
+    public static LeaderSyncTag classifyLeaderSync(BigDecimal leaderPct, BigDecimal etfPct) {
+        if (leaderPct == null || etfPct == null) {
+            return new LeaderSyncTag("UNAVAILABLE", "代表股同步状态待数据补齐");
+        }
+        double lp = leaderPct.doubleValue();
+        double ep = etfPct.doubleValue();
+        if (lp >= 1.5 && ep >= 0.8) {
+            return new LeaderSyncTag("SYNC_STRONG", "代表股与ETF同步走强");
+        }
+        if (lp >= 2.0 && ep <= 0.2) {
+            return new LeaderSyncTag("LEADER_SOLO", "代表股独涨·ETF未跟涨");
+        }
+        if (ep >= 1.0 && lp <= 0.0) {
+            return new LeaderSyncTag("ETF_LEAD", "ETF走强·板块内部轮动");
+        }
+        if (lp <= -1.5 && ep <= -0.8) {
+            return new LeaderSyncTag("SYNC_WEAK", "代表股与ETF同步走弱");
+        }
+        return new LeaderSyncTag("NEUTRAL", "代表股与ETF温和联动");
+    }
+
     /** 结构性高成长主线行业代码集（屏蔽传统夕阳周期，聚焦科技/AI/医药/高端制造/军工/新能源）。 */
     public static final java.util.Set<String> GROWTH_MAINLINE_SECTORS = java.util.Set.of(
             "new_dzqj", "new_dzxx", "new_yqyb", "new_cmyl",
@@ -210,7 +336,49 @@ public final class SectorMoneyFlowRules {
         return Map.copyOf(m);
     }
 
+    /** 反查 ETF 代码对应的主行业板块代码（必须置于 SECTOR_ETF_CODES 初始化之后）。 */
+    private static final Map<String, String> ETF_PRIMARY_SECTOR = buildEtfPrimarySectorMap();
+
+    private static Map<String, String> buildEtfPrimarySectorMap() {
+        Map<String, String> out = new LinkedHashMap<>();
+        // 明确优先映射默认核心 ETF 到最具代表性的新浪行业板块
+        out.put("512480", "new_dzqj"); // 半导体 -> 电子器件
+        out.put("588000", "new_dzqj"); // 科创50 -> 电子器件
+        out.put("515070", "new_dzxx"); // 人工智能 -> 电子信息
+        out.put("515030", "new_qczz"); // 新能源车 -> 汽车制造
+        out.put("159847", "new_ylqx"); // 医疗ETF -> 医疗器械
+        out.put("159672", "new_sphy"); // 主要消费 -> 食品行业
+        out.put("512000", "new_jrhy"); // 券商ETF -> 金融行业
+        out.put("512890", "new_dlhy"); // 红利低波 -> 电力行业
+        out.put("562500", "new_jxhy"); // 机器人ETF -> 机械行业
+        // 其余从 SECTOR_ETF_CODES 自动补全首条匹配
+        for (Map.Entry<String, List<String>> e : SECTOR_ETF_CODES.entrySet()) {
+            for (String code : e.getValue()) {
+                out.putIfAbsent(code, e.getKey());
+            }
+        }
+        return Map.copyOf(out);
+    }
+
+    public static String primarySectorCodeForEtf(String etfCode) {
+        if (etfCode == null || etfCode.isBlank()) return null;
+        return ETF_PRIMARY_SECTOR.get(etfCode.trim());
+    }
+
+    public static java.util.Set<String> allMappedEtfCodes() {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (List<String> list : SECTOR_ETF_CODES.values()) {
+            out.addAll(list);
+        }
+        return out;
+    }
+
     public static List<RelatedFlagshipEtf> resolveRelatedEtfs(String sectorCode) {
+        return resolveRelatedEtfs(sectorCode, Map.of());
+    }
+
+    public static List<RelatedFlagshipEtf> resolveRelatedEtfs(
+            String sectorCode, Map<String, EtfFlowSummary> etfFlowByCode) {
         if (sectorCode == null) return List.of();
         List<String> codes = SECTOR_ETF_CODES.get(sectorCode);
         if (codes == null || codes.isEmpty()) return List.of();
@@ -218,7 +386,17 @@ public final class SectorMoneyFlowRules {
         for (String code : codes) {
             MarketQuotesEtfCatalog.Entry entry = MarketQuotesEtfCatalog.byCode(code);
             if (entry != null) {
-                out.add(new RelatedFlagshipEtf(entry.code(), entry.name(), entry.sector()));
+                EtfFlowSummary flow = etfFlowByCode == null ? null : etfFlowByCode.get(entry.code());
+                out.add(new RelatedFlagshipEtf(
+                        entry.code(),
+                        entry.name(),
+                        entry.sector(),
+                        flow == null ? null : flow.netFlow3dYi(),
+                        flow == null ? null : flow.netFlow5dYi(),
+                        flow == null ? null : flow.netFlow10dYi(),
+                        flow == null || flow.validDays() == 0 ? null : flow.streakDays(),
+                        flow == null ? null : flow.asOfDate()
+                ));
             }
         }
         return out;
@@ -297,6 +475,20 @@ public final class SectorMoneyFlowRules {
             List<LocalDate> historyDates,
             boolean archivedToday,
             String degradationNote) {
+        return buildSnapshot(mode, tradeDate, capturedAt, currentRows, historicalRows,
+                historyDates, archivedToday, degradationNote, Map.of());
+    }
+
+    public static SectorFlowSnapshot buildSnapshot(
+            String mode,
+            LocalDate tradeDate,
+            LocalDateTime capturedAt,
+            List<DailySectorRow> currentRows,
+            List<DailySectorRow> historicalRows,
+            List<LocalDate> historyDates,
+            boolean archivedToday,
+            String degradationNote,
+            Map<String, EtfFlowSummary> etfFlowByCode) {
 
         // 按 sectorCode 聚合每日序列（按 tradeDate 升序，currentRows 覆盖同日历史，防止当日实时与归档重复计数）
         Map<String, TreeMap<LocalDate, DailySectorRow>> seriesBySector = new LinkedHashMap<>();
@@ -349,6 +541,27 @@ public final class SectorMoneyFlowRules {
                 boolean turnPositive = isTurnPositive(asc);
                 QuadrantTag quadrant = classifyQuadrant(pct, netYi, netRatio);
 
+                List<RelatedFlagshipEtf> relatedEtfs = resolveRelatedEtfs(row.sectorCode(), etfFlowByCode);
+                BigDecimal etf5dSum = null;
+                Integer leadEtfStreak = null;
+                String etfAsOf = null;
+                for (RelatedFlagshipEtf etf : relatedEtfs) {
+                    if (etf.netFlow5dYi() != null) {
+                        etf5dSum = etf5dSum == null ? etf.netFlow5dYi() : etf5dSum.add(etf.netFlow5dYi());
+                    }
+                    if (leadEtfStreak == null && etf.flowStreakDays() != null) {
+                        leadEtfStreak = etf.flowStreakDays();
+                    }
+                    if (etf.flowAsOfDate() != null
+                            && (etfAsOf == null || etf.flowAsOfDate().compareTo(etfAsOf) > 0)) {
+                        etfAsOf = etf.flowAsOfDate();
+                    }
+                }
+                if (etf5dSum != null) {
+                    etf5dSum = etf5dSum.setScale(2, RoundingMode.HALF_UP);
+                }
+                PersistenceTag persistence = classifyPersistence(net3d, net5d, streakDays, etf5dSum, leadEtfStreak);
+
                 allItems.add(new SectorFlowItem(
                         row.sectorCode(),
                         row.sectorName(),
@@ -367,7 +580,12 @@ public final class SectorMoneyFlowRules {
                         net10d,
                         streakDays,
                         turnPositive,
-                        resolveRelatedEtfs(row.sectorCode())
+                        relatedEtfs,
+                        etf5dSum,
+                        leadEtfStreak,
+                        etfAsOf,
+                        persistence.code(),
+                        persistence.label()
                 ));
             }
         }
