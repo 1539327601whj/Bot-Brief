@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -315,6 +316,107 @@ class SectorMoneyFlowTest {
         assertThat(controller.getSectorMoneyFlow(null, true).getCode()).isEqualTo(200);
         verify(flowService).getSnapshot(null, true);
         assertThat(controller.archiveSectorMoneyFlow().getCode()).isEqualTo(200);
+    }
+
+    @Test
+    void retriesPastSinaStaleAndAllZeroPodsAndNeverRegressesOrPollutesArchive() {
+        LocalDate yesterday = LocalDate.of(2026, 12, 28);
+        LocalDate today = LocalDate.of(2026, 12, 29);
+        Clock morningClock = Clock.fixed(Instant.parse("2026-12-29T01:36:00Z"), SHANGHAI); // 周二 09:36
+
+        List<DailySectorRow> prevArchive = List.of(
+                row(yesterday, "new_jxhy", "机械行业", 29.30, 0.31),
+                row(yesterday, "new_fdsb", "发电设备", 18.98, 0.23),
+                row(yesterday, "new_jdhy", "家电行业", -9.96, -0.60)
+        );
+        List<RawSectorFlow> staleYesterdayPod = List.of(
+                raw("new_jxhy", "机械行业", 29.30, 0.31),
+                raw("new_fdsb", "发电设备", 18.98, 0.23),
+                raw("new_jdhy", "家电行业", -9.96, -0.60)
+        );
+        List<RawSectorFlow> allZeroPod = List.of(
+                rawZero("new_jxhy", "机械行业"),
+                rawZero("new_fdsb", "发电设备"),
+                rawZero("new_jdhy", "家电行业")
+        );
+        List<RawSectorFlow> freshTodayPod = List.of(
+                raw("new_dzxx", "电子信息", 22.64, 1.45),
+                raw("new_jxhy", "机械行业", -3.20, -0.40),
+                raw("new_fdsb", "发电设备", 5.10, 0.80)
+        );
+
+        // 校验纯指纹识别规则
+        assertThat(SectorMoneyFlowRules.isAllZeroSnapshot(allZeroPod)).isTrue();
+        assertThat(SectorMoneyFlowRules.isAllZeroSnapshot(freshTodayPod)).isFalse();
+        assertThat(SectorMoneyFlowRules.matchesPreviousArchiveFingerprint(staleYesterdayPod, prevArchive)).isTrue();
+        assertThat(SectorMoneyFlowRules.matchesPreviousArchiveFingerprint(freshTodayPod, prevArchive)).isFalse();
+
+        // 场景 1：前 2 次分别命中昨日僵尸节点与全零重置节点，第 3 次命中今日真节点 -> 自动换节点成功返回今日实时
+        SectorMoneyFlowClient client = mock(SectorMoneyFlowClient.class);
+        SectorMoneyFlowRepository repo = mock(SectorMoneyFlowRepository.class);
+        when(repo.findRecentArchivedDates(anyInt())).thenReturn(List.of(yesterday));
+        when(repo.findByTradeDate(yesterday)).thenReturn(prevArchive);
+        when(repo.findRowsUpToDate(any(), anyInt())).thenReturn(prevArchive);
+        when(client.fetchLiveSectors())
+                .thenReturn(staleYesterdayPod)
+                .thenReturn(allZeroPod)
+                .thenReturn(freshTodayPod);
+
+        SectorMoneyFlowService service = new SectorMoneyFlowService(client, repo, 60, true, morningClock, 0L);
+        SectorFlowSnapshot snap = service.getSnapshot(null, true);
+        assertThat(snap.mode()).isEqualTo(SectorMoneyFlowDTO.MODE_LIVE);
+        assertThat(snap.tradeDate()).isEqualTo(today.toString());
+        assertThat(snap.degradationNote()).isNull();
+        assertThat(snap.inflowTop().get(0).sectorCode()).isEqualTo("new_dzxx");
+        verify(client, times(3)).fetchLiveSectors();
+
+        // 场景 2：已有今日真缓存，再次强制刷新连续 4 次命中昨日旧节点 -> 绝不倒退回昨天，保留今日真数据并提示
+        when(client.fetchLiveSectors()).thenReturn(staleYesterdayPod);
+        SectorFlowSnapshot afterStaleRefresh = service.getSnapshot(null, true);
+        assertThat(afterStaleRefresh.mode()).isEqualTo(SectorMoneyFlowDTO.MODE_LIVE);
+        assertThat(afterStaleRefresh.tradeDate()).isEqualTo(today.toString());
+        assertThat(afterStaleRefresh.inflowTop().get(0).sectorCode()).isEqualTo("new_dzxx");
+        assertThat(afterStaleRefresh.degradationNote()).contains("今日有效实时数据");
+
+        // 场景 3：冷缓存且连续 4 次只命中昨日僵尸节点 -> 诚实按昨日归档兜底（标昨日日期，不冒充今日造成假连入）
+        SectorMoneyFlowClient alwaysStaleClient = mock(SectorMoneyFlowClient.class);
+        when(alwaysStaleClient.fetchLiveSectors()).thenReturn(staleYesterdayPod);
+        SectorMoneyFlowService coldService =
+                new SectorMoneyFlowService(alwaysStaleClient, repo, 60, true, morningClock, 0L);
+        SectorFlowSnapshot honestFallback = coldService.getSnapshot(null, true);
+        assertThat(honestFallback.mode()).isEqualTo(SectorMoneyFlowDTO.MODE_FALLBACK_HISTORY);
+        assertThat(honestFallback.tradeDate()).isEqualTo(yesterday.toString());
+        assertThat(honestFallback.archivedToday()).isFalse();
+        assertThat(honestFallback.degradationNote()).contains(yesterday.toString());
+        // 核验连入天数仍为 1（绝不把昨日重复计成今日造成假连入 2 日）
+        SectorFlowItem mach = honestFallback.allSectors().stream()
+                .filter(i -> i.sectorCode().equals("new_jxhy")).findFirst().orElseThrow();
+        assertThat(mach.streakDays()).isEqualTo(1);
+
+        // 场景 4：收盘归档若连续 4 次命中僵尸或全零节点 -> 拒绝落库，保护历史账本不被污染
+        assertThatThrownBy(() -> coldService.archiveCurrentSnapshot("scheduled-1505"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("已拦截写入");
+        verify(repo, never()).batchUpsert(anyList());
+    }
+
+    private static RawSectorFlow raw(String code, String name, double netYi, double pctChange) {
+        BigDecimal netYuan = BigDecimal.valueOf(netYi).multiply(BigDecimal.valueOf(100_000_000L));
+        BigDecimal inflow = BigDecimal.valueOf(20_000_000_000L);
+        return new RawSectorFlow(
+                code, name, inflow, inflow.subtract(netYuan), netYuan,
+                BigDecimal.valueOf(netYi > 0 ? 8.0 : -6.0),
+                BigDecimal.valueOf(pctChange),
+                "sh600036", "代表股", BigDecimal.valueOf(pctChange)
+        );
+    }
+
+    private static RawSectorFlow rawZero(String code, String name) {
+        return new RawSectorFlow(
+                code, name, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                BigDecimal.ZERO, BigDecimal.ZERO,
+                "sh600103", "青山纸业", BigDecimal.ONE
+        );
     }
 
     private static BigDecimal bd(String s) {

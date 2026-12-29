@@ -45,17 +45,40 @@ public class SectorMoneyFlowService {
     private static final Pattern SECTOR_CODE_PATTERN = Pattern.compile("^[a-zA-Z0-9_]{2,32}$");
     private static final int HISTORY_DATES_LIMIT = 730;
     private static final int ROLLING_WINDOW_DAYS = 15;
+    private static final int MAX_POD_PROBE_ATTEMPTS = 4;
+    private static final long DEFAULT_POD_RETRY_SLEEP_MS = 280L;
+    private static final long STALE_CACHE_MAX_SECONDS = 10L;
 
     private final SectorMoneyFlowClient client;
     private final SectorMoneyFlowRepository repository;
     private final long liveCacheSeconds;
     private final boolean schedulerEnabled;
     private final Clock clock;
+    private final long podRetrySleepMs;
 
     private final Object liveLock = new Object();
     private volatile CachedLive liveCache;
 
-    private record CachedLive(LocalDate tradeDate, LocalDateTime capturedAt, List<DailySectorRow> rows) {
+    private record CachedLive(
+            LocalDate tradeDate,
+            LocalDateTime capturedAt,
+            LocalDateTime fetchedAt,
+            List<DailySectorRow> rows,
+            boolean staleFallback,
+            String degradationNote
+    ) {
+    }
+
+    private record FetchOutcome(
+            List<RawSectorFlow> rows,
+            boolean allZero,
+            boolean stalePrev,
+            LocalDate prevArchiveDate,
+            List<DailySectorRow> prevArchiveRows
+    ) {
+        boolean isValid() {
+            return !allZero && !stalePrev;
+        }
     }
 
     @Autowired
@@ -64,7 +87,7 @@ public class SectorMoneyFlowService {
             SectorMoneyFlowRepository repository,
             @Value("${sector-flow.live-cache-seconds:60}") long liveCacheSeconds,
             @Value("${sector-flow.scheduler.enabled:true}") boolean schedulerEnabled) {
-        this(client, repository, liveCacheSeconds, schedulerEnabled, Clock.system(SHANGHAI));
+        this(client, repository, liveCacheSeconds, schedulerEnabled, Clock.system(SHANGHAI), DEFAULT_POD_RETRY_SLEEP_MS);
     }
 
     SectorMoneyFlowService(
@@ -73,11 +96,22 @@ public class SectorMoneyFlowService {
             long liveCacheSeconds,
             boolean schedulerEnabled,
             Clock clock) {
+        this(client, repository, liveCacheSeconds, schedulerEnabled, clock, 0L);
+    }
+
+    SectorMoneyFlowService(
+            SectorMoneyFlowClient client,
+            SectorMoneyFlowRepository repository,
+            long liveCacheSeconds,
+            boolean schedulerEnabled,
+            Clock clock,
+            long podRetrySleepMs) {
         this.client = client;
         this.repository = repository;
         this.liveCacheSeconds = Math.max(5, liveCacheSeconds);
         this.schedulerEnabled = schedulerEnabled;
         this.clock = clock;
+        this.podRetrySleepMs = Math.max(0L, podRetrySleepMs);
     }
 
     /**
@@ -138,16 +172,20 @@ public class SectorMoneyFlowService {
         try {
             CachedLive live = getOrFetchLive(forceRefresh);
             List<DailySectorRow> hist = repository.findRowsUpToDate(live.tradeDate(), ROLLING_WINDOW_DAYS);
-            boolean archivedToday = historyDates.contains(live.tradeDate());
+            LocalDate effectiveToday = resolveEffectiveTradeDate(LocalDateTime.now(clock));
+            boolean archivedToday = historyDates.contains(effectiveToday);
+            String mode = live.staleFallback()
+                    ? SectorMoneyFlowDTO.MODE_FALLBACK_HISTORY
+                    : SectorMoneyFlowDTO.MODE_LIVE;
             return SectorMoneyFlowRules.buildSnapshot(
-                    SectorMoneyFlowDTO.MODE_LIVE,
+                    mode,
                     live.tradeDate(),
                     live.capturedAt(),
                     live.rows(),
                     hist,
                     historyDates,
                     archivedToday,
-                    null
+                    live.degradationNote()
             );
         } catch (RuntimeException e) {
             CachedLive stale = liveCache;
@@ -221,7 +259,7 @@ public class SectorMoneyFlowService {
             }
         }
         String fallbackName = code;
-        if (live != null) {
+        if (live != null && !live.staleFallback()) {
             for (DailySectorRow r : live.rows()) {
                 if (code.equals(r.sectorCode())) {
                     fallbackName = r.sectorName();
@@ -239,14 +277,20 @@ public class SectorMoneyFlowService {
         return SectorMoneyFlowRules.buildHistoryView(code, fallbackName, ordered);
     }
 
-    /** 抓取最新 48 行业板块资金流向并幂等归档入库。 */
+    /** 抓取最新 48 行业板块资金流向并幂等归档入库（自动校验换节点，严禁将昨日僵尸或全零快照污染当日账本）。 */
     public ArchiveResult archiveCurrentSnapshot(String trigger) {
         LocalDateTime now = LocalDateTime.now(clock);
         LocalDate tradeDate = resolveEffectiveTradeDate(now);
-        List<RawSectorFlow> raw = client.fetchLiveSectors();
-        List<DailySectorRow> rows = SectorMoneyFlowRules.toDailyRows(raw, tradeDate, now);
+        FetchOutcome outcome = fetchValidatedLiveSectors(tradeDate);
+        if (!outcome.isValid()) {
+            String reason = outcome.allZero() ? "全零重置节点" : "昨日收盘陈旧节点";
+            throw new IllegalStateException(
+                    "新浪板块资金流连续 " + MAX_POD_PROBE_ATTEMPTS + " 次命中" + reason
+                            + "，已拦截写入以防污染 " + tradeDate + " 收盘账本，请稍后重试");
+        }
+        List<DailySectorRow> rows = SectorMoneyFlowRules.toDailyRows(outcome.rows(), tradeDate, now);
         int saved = repository.batchUpsert(rows);
-        liveCache = new CachedLive(tradeDate, now, rows);
+        liveCache = new CachedLive(tradeDate, now, now, rows, false, null);
         String capturedStr = now.format(DT_FMT);
         log.info("板块资金流向收盘归档成功 trigger={} tradeDate={} saved={}", trigger, tradeDate, saved);
         return new ArchiveResult(
@@ -299,21 +343,118 @@ public class SectorMoneyFlowService {
             if (!forceRefresh && isFresh(cached, now)) {
                 return cached;
             }
-            List<RawSectorFlow> raw = client.fetchLiveSectors();
             LocalDate effectiveDate = resolveEffectiveTradeDate(now);
-            List<DailySectorRow> rows = SectorMoneyFlowRules.toDailyRows(raw, effectiveDate, now);
-            CachedLive fresh = new CachedLive(effectiveDate, now, rows);
-            liveCache = fresh;
-            return fresh;
+            FetchOutcome outcome = fetchValidatedLiveSectors(effectiveDate);
+            if (outcome.isValid()) {
+                List<DailySectorRow> rows = SectorMoneyFlowRules.toDailyRows(outcome.rows(), effectiveDate, now);
+                CachedLive fresh = new CachedLive(effectiveDate, now, now, rows, false, null);
+                liveCache = fresh;
+                return fresh;
+            }
+
+            // 防倒退守门：若内存已持有今日真实实时数据，绝不用新浪旧节点/全零节点倒退覆盖
+            if (cached != null && !cached.staleFallback()
+                    && effectiveDate.equals(cached.tradeDate())
+                    && !cached.rows().isEmpty()) {
+                String reason = outcome.allZero() ? "全零重置节点" : "昨日收盘旧节点";
+                String note = "新浪集群部分节点暂返回" + reason + "，已自动保留 "
+                        + cached.capturedAt().format(DT_FMT) + " 今日有效实时数据";
+                CachedLive preserved = new CachedLive(
+                        cached.tradeDate(), cached.capturedAt(), now, cached.rows(), false, note);
+                liveCache = preserved;
+                return preserved;
+            }
+
+            // 今日尚未拉到有效节点：诚实回退到上一交易日收盘参考，杜绝把昨日数据冒充今日实时造成假连入
+            LocalDate fallbackDate = outcome.prevArchiveDate() != null
+                    ? outcome.prevArchiveDate()
+                    : ChinaTradingCalendar.previousTradingDay(effectiveDate);
+            if (outcome.prevArchiveRows() != null && !outcome.prevArchiveRows().isEmpty()) {
+                LocalDateTime captured = outcome.prevArchiveRows().stream()
+                        .map(DailySectorRow::capturedAt)
+                        .filter(t -> t != null)
+                        .max(Comparator.naturalOrder())
+                        .orElse(fallbackDate.atTime(15, 5));
+                String reason = outcome.allZero()
+                        ? "新浪板块资金流节点正在清零重置今日盘中数据"
+                        : "新浪板块资金流部分集群节点尚未切换至今日盘中数据";
+                String note = reason + "，已自动识别并按上一交易日（" + fallbackDate + "）收盘参考展示，请稍后刷新";
+                CachedLive fallback = new CachedLive(fallbackDate, captured, now, outcome.prevArchiveRows(), true, note);
+                liveCache = fallback;
+                return fallback;
+            }
+
+            // 无历史归档可回退（冷启动全零）时返回原始行并显式提示
+            List<DailySectorRow> rows = SectorMoneyFlowRules.toDailyRows(outcome.rows(), effectiveDate, now);
+            String note = "新浪板块资金流今日盘中数据初始化中（当前全零），请稍后刷新";
+            CachedLive init = new CachedLive(effectiveDate, now, now, rows, true, note);
+            liveCache = init;
+            return init;
         }
     }
 
+    /**
+     * 受控换节点探测：新浪负载均衡后端不同 Pod 在早盘可能出现个别节点停留在昨日收盘或全零清零，
+     * 命中异常指纹时短暂间隔重探（最多共 4 次，遇限流异常立即透传不盲目重试）。
+     */
+    private FetchOutcome fetchValidatedLiveSectors(LocalDate effectiveDate) {
+        LocalDate prevDate = null;
+        List<DailySectorRow> prevRows = List.of();
+        List<LocalDate> archivedDates = repository.findRecentArchivedDates(5);
+        for (LocalDate d : archivedDates) {
+            if (d != null && d.isBefore(effectiveDate)) {
+                prevDate = d;
+                break;
+            }
+        }
+        if (prevDate != null) {
+            prevRows = repository.findByTradeDate(prevDate);
+        }
+
+        List<RawSectorFlow> lastRaw = List.of();
+        boolean lastAllZero = false;
+        boolean lastStalePrev = false;
+        for (int attempt = 1; attempt <= MAX_POD_PROBE_ATTEMPTS; attempt++) {
+            List<RawSectorFlow> raw = client.fetchLiveSectors();
+            lastRaw = raw;
+            lastAllZero = SectorMoneyFlowRules.isAllZeroSnapshot(raw);
+            lastStalePrev = !lastAllZero
+                    && !prevRows.isEmpty()
+                    && SectorMoneyFlowRules.matchesPreviousArchiveFingerprint(raw, prevRows);
+            if (!lastAllZero && !lastStalePrev) {
+                if (attempt > 1) {
+                    log.info("新浪板块资金流第 {} 次换节点探测命中今日有效实时数据 tradeDate={}", attempt, effectiveDate);
+                }
+                return new FetchOutcome(raw, false, false, prevDate, prevRows);
+            }
+            log.info("新浪板块资金流第 {}/{} 次命中{}，准备换节点重探 tradeDate={}",
+                    attempt, MAX_POD_PROBE_ATTEMPTS,
+                    lastAllZero ? "全零重置节点" : "昨日收盘僵尸节点(" + prevDate + ")",
+                    effectiveDate);
+            if (attempt < MAX_POD_PROBE_ATTEMPTS && podRetrySleepMs > 0) {
+                try {
+                    Thread.sleep(podRetrySleepMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return new FetchOutcome(lastRaw, lastAllZero, lastStalePrev, prevDate, prevRows);
+    }
+
     private boolean isFresh(CachedLive cached, LocalDateTime now) {
-        if (cached == null || cached.capturedAt() == null || cached.rows().isEmpty()) {
+        if (cached == null || cached.fetchedAt() == null || cached.rows().isEmpty()) {
             return false;
         }
-        long ageSeconds = Duration.between(cached.capturedAt(), now).getSeconds();
-        return ageSeconds >= 0 && ageSeconds < liveCacheSeconds;
+        LocalDate effectiveToday = resolveEffectiveTradeDate(now);
+        // 若缓存已跨交易日且非兜底态，立即失效以拉取新交易日数据
+        if (!cached.staleFallback() && !effectiveToday.equals(cached.tradeDate())) {
+            return false;
+        }
+        long ttl = cached.staleFallback() ? Math.min(liveCacheSeconds, STALE_CACHE_MAX_SECONDS) : liveCacheSeconds;
+        long ageSeconds = Duration.between(cached.fetchedAt(), now).getSeconds();
+        return ageSeconds >= 0 && ageSeconds < ttl;
     }
 
     /**

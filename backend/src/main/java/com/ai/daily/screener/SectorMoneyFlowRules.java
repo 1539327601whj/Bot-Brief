@@ -41,7 +41,59 @@ public final class SectorMoneyFlowRules {
 
     private static final BigDecimal YI = BigDecimal.valueOf(100_000_000L);
     private static final BigDecimal TURN_POSITIVE_MIN_YI = new BigDecimal("0.50");
+    private static final BigDecimal STALE_MATCH_TOLERANCE_YUAN = BigDecimal.valueOf(10_000L);
     private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    /**
+     * 判断新浪返回是否为早盘清零重置期的全零快照（所有行业净流入、总流入、总流出均为 0）。
+     */
+    static boolean isAllZeroSnapshot(List<RawSectorFlow> rows) {
+        if (rows == null || rows.isEmpty()) return false;
+        for (RawSectorFlow r : rows) {
+            if (r == null) continue;
+            if (r.netAmount() != null && r.netAmount().signum() != 0) return false;
+            if (r.inflowAmount() != null && r.inflowAmount().signum() != 0) return false;
+            if (r.outflowAmount() != null && r.outflowAmount().signum() != 0) return false;
+        }
+        return true;
+    }
+
+    /**
+     * 指纹比对判断新浪返回是否命中了「昨日收盘僵尸节点」：
+     * 当至少 2 个重叠行业且 ≥ 80% 行业的净流入金额与上一交易日收盘归档几乎完全一致（误差 ≤ 1 万元），
+     * 同时存在非零匹配项时，判定为新浪旧集群节点回传昨日快照。
+     */
+    static boolean matchesPreviousArchiveFingerprint(
+            List<RawSectorFlow> liveRows, List<DailySectorRow> prevArchiveRows) {
+        if (liveRows == null || liveRows.size() < 2
+                || prevArchiveRows == null || prevArchiveRows.size() < 2) {
+            return false;
+        }
+        Map<String, BigDecimal> prevNetByCode = new LinkedHashMap<>(prevArchiveRows.size() * 2);
+        for (DailySectorRow prev : prevArchiveRows) {
+            if (prev != null && prev.sectorCode() != null && prev.netAmount() != null) {
+                prevNetByCode.put(prev.sectorCode(), prev.netAmount());
+            }
+        }
+        if (prevNetByCode.size() < 2) return false;
+
+        int compared = 0;
+        int matched = 0;
+        int nonZeroMatched = 0;
+        for (RawSectorFlow cur : liveRows) {
+            if (cur == null || cur.sectorCode() == null || cur.netAmount() == null) continue;
+            BigDecimal prevNet = prevNetByCode.get(cur.sectorCode());
+            if (prevNet == null) continue;
+            compared++;
+            if (cur.netAmount().subtract(prevNet).abs().compareTo(STALE_MATCH_TOLERANCE_YUAN) <= 0) {
+                matched++;
+                if (prevNet.signum() != 0) {
+                    nonZeroMatched++;
+                }
+            }
+        }
+        return compared >= 2 && nonZeroMatched >= 1 && (matched * 100 >= compared * 80);
+    }
 
     /** 持久化与规则计算共用的单行业单交易日行模型（金额单位：元）。 */
     public record DailySectorRow(
