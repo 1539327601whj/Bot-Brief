@@ -93,3 +93,4 @@ python -m pytest automation/tests/test_warehouse_eastmoney.py -q
 3. 不擅自改筛选阈值、迁移顺序、限流策略；需要变更时先写进 `docs/DECISIONS.md`。
 4. 每个任务结束更新 `docs/PROJECT_STATE.md`：改了什么、没改什么、下次从哪继续。
 5. 前端改动至少跑 `npm run build`；后端改动至少跑相关 `mvn -Dtest=... test`。
+6. **默认自动推送部署与监控**：功能改动或 Bug 修复在本地测试/构建验证无误后，除非用户明确说明暂不推送，直接提交并推送至 `origin main`，主动全程监控 GitHub Actions 的「市场数据链路测试 → Deploy on server」直至线上部署完成，并向用户汇报完整部署结果（提交 SHA、发布范围、镜像版本与运行链接）。

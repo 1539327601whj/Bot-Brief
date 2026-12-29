@@ -309,6 +309,28 @@ export default function MarketKlineTerminal({
     ma40: true,
     ma60: true,
   })
+  const lastVisibleMaRef = useRef<Record<MaToggleSpec['key'], boolean>>({
+    ma5: true,
+    ma10: true,
+    ma20: true,
+    ma40: true,
+    ma60: true,
+  })
+  const anyMaVisible = MA_TOGGLES.some(m => visibleMa[m.key])
+  const handleToggleAllMa = useCallback(() => {
+    setVisibleMa(prev => {
+      const hasAny = MA_TOGGLES.some(m => prev[m.key])
+      if (hasAny) {
+        lastVisibleMaRef.current = { ...prev }
+        return { ma5: false, ma10: false, ma20: false, ma40: false, ma60: false }
+      }
+      const saved = lastVisibleMaRef.current
+      const savedHasAny = MA_TOGGLES.some(m => saved[m.key])
+      return savedHasAny
+        ? { ...saved }
+        : { ma5: true, ma10: true, ma20: true, ma40: true, ma60: true }
+    })
+  }, [])
   const [showSubPane, setShowSubPane] = useState(true)
   const [showFlowPane, setShowFlowPane] = useState(true)
   const [flowScaleMode, setFlowScaleMode] = useState<FlowScaleMode>('compress')
@@ -2044,6 +2066,18 @@ export default function MarketKlineTerminal({
           </div>
 
           <div className="mp-kterm-ctrl-right">
+            <button
+              type="button"
+              className={`mp-kterm-seg-btn mp-kterm-ma-all-btn ${!anyMaVisible ? 'is-naked' : ''}`}
+              onClick={handleToggleAllMa}
+              title={
+                anyMaVisible
+                  ? '一键隐藏 5/10/20/40/60 全部均线（切换为裸 K 视图，记忆当前勾选）'
+                  : '一键恢复之前勾选的均线'
+              }
+            >
+              {anyMaVisible ? '隐藏均线' : '恢复均线'}
+            </button>
             {MA_TOGGLES.map(m => (
               <label key={m.key} className="mp-kterm-ma-check">
                 <input
@@ -2280,11 +2314,11 @@ export default function MarketKlineTerminal({
               </div>
 
               <div className="mp-kterm-hud-ma-row">
-                <span className="is-ma5">MA5 {formatPrice(activeBar.ma5, scale)}</span>
-                <span className="is-ma10">MA10 {formatPrice(activeBar.ma10, scale)}</span>
-                <span className="is-ma20">MA20 {formatPrice(activeBar.ma20, scale)}</span>
-                <span className="is-ma40">MA40 {formatPrice(activeBar.ma40, scale)}</span>
-                <span className="is-ma60">MA60 {formatPrice(activeBar.ma60, scale)}</span>
+                <span className={`is-ma5 ${!visibleMa.ma5 ? 'is-dim' : ''}`}>MA5 {formatPrice(activeBar.ma5, scale)}</span>
+                <span className={`is-ma10 ${!visibleMa.ma10 ? 'is-dim' : ''}`}>MA10 {formatPrice(activeBar.ma10, scale)}</span>
+                <span className={`is-ma20 ${!visibleMa.ma20 ? 'is-dim' : ''}`}>MA20 {formatPrice(activeBar.ma20, scale)}</span>
+                <span className={`is-ma40 ${!visibleMa.ma40 ? 'is-dim' : ''}`}>MA40 {formatPrice(activeBar.ma40, scale)}</span>
+                <span className={`is-ma60 ${!visibleMa.ma60 ? 'is-dim' : ''}`}>MA60 {formatPrice(activeBar.ma60, scale)}</span>
                 {sinceLatestStats && (
                   <span
                     className="mp-kterm-hud-extrema"

@@ -514,6 +514,25 @@
   gap: 10px;
 }
 
+.mp-kterm-ma-all-btn {
+  padding: 2px 8px;
+  border: 1px solid var(--kterm-border);
+  background: var(--kterm-surface);
+  color: var(--kterm-text-2);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.mp-kterm-ma-all-btn.is-naked {
+  border-color: var(--kterm-active-border);
+  background: var(--kterm-surface-2);
+  color: var(--kterm-text);
+}
+
+.mp-kterm-hud-ma-row .is-dim {
+  opacity: 0.38;
+}
+
 .mp-kterm-ma-check {
   display: inline-flex;
   align-items: center;
