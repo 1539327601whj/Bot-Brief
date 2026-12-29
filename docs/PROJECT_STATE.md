@@ -4,6 +4,12 @@
 
 ## 当前阶段
 
+2026-12-29 · 完成全项目可靠性治理 **B6：首页分区块独立加载、投研驾驶舱五态区分与店铺分析环比/趋势缺口修正**：
+- **首页各区域独立加载与失败恢复**：重构 [Dashboard.tsx](frontend/src/pages/Dashboard.tsx) 拆解原 10 请求阻塞式 `Promise.all`，将简报统计、订阅排期与推送日志拆为三个独立加载域并即时渲染首屏 Hero / 驾驶舱 / 快捷入口；慢请求或单模块报错不再整页阻塞，也不在加载中/失败时误发虚假告警，支持单区域内联报错与点击重试，完整保持 `isDemo` / `isAdmin` / `canSeePublicDigest` 权限隔离。
+- **驾驶舱明确区分加载中 / 无持仓 / 失败 / 过期缓存 / 正常五态**：新增纯函数模块 [dashboardShopHelpers.ts](frontend/src/utils/dashboardShopHelpers.ts)，重构 [InvestmentCockpitStrip.tsx](frontend/src/components/InvestmentCockpitStrip.tsx) 五路卡片独立加载与按 `userId + accountType` 隔离的 24h 历史缓存降级；持仓接口失败无缓存时展示「持仓数据加载失败 + 重试」，绝不再误报「尚未导入个人实盘持仓」。
+- **店铺分析环比失真与趋势缺口修复**：[ShopTodayMetricsDTO.java](backend/src/main/java/com/ai/daily/dto/ShopTodayMetricsDTO.java) 向后兼容新增 `salesCompareStatus` / `orderCompareStatus` / `previousDayHasData` / `previousSalesAmount` / `previousOrderCount`，[ShopSalesTrendDTO.java](backend/src/main/java/com/ai/daily/dto/ShopSalesTrendDTO.java) 新增 `hasData`；[ShopAnalyticsServiceImpl.java](backend/src/main/java/com/ai/daily/service/impl/ShopAnalyticsServiceImpl.java) 严格区分「昨日缺数据 (`MISSING_PREVIOUS`)」「昨日真实零销售 (`PREVIOUS_ZERO` / `0->0=0.00%`)」「正常可比 (`COMPARABLE`)」且趋势图保留缺失日 `hasData=false`（不补 0 伪装零销售）；[ShopAnalytics.tsx](frontend/src/pages/ShopAnalytics.tsx) / [ShopAnalytics.css](frontend/src/pages/ShopAnalytics.css) 清晰展示「前一日缺数据，暂不可比」「前一日 ¥0.00，今日新增销售」及趋势图虚线缺失槽（0 硬编码色值）。
+- **验证**：扩展 `ShopAnalyticsServiceImplTest`（**7/7 PASS**），新增 `frontend/scripts/dashboard-shop-helpers.test.mjs` 并接入 `npm run test`，前端 `npm run test` **37/37 PASS**、`npm run build` + `check-chunk-cycles`（50 JS chunks / 0 cycles）全绿。
+
 2026-12-29 · 完成全项目可靠性治理 **B5：可观测性增强、部署期分级健康检查与 AI 按模块用量成本统计**：
 - **区分 Python 进程存活与主循环真实进度**：[poll_loop.py](automation/poll_loop.py) 新增线程安全 `PollerRuntimeState`，向 `ops_heartbeat.detail` 发送紧凑 JSON（严格 `<=250` 字符，零 DDL 变更）记录 `state` / `loop` / `lastLoopOk` / `lastTask` / `lastDataDate` / `errCnt` / `lastErr`；[HealthCheckService.java](backend/src/main/java/com/ai/daily/service/HealthCheckService.java) 向下兼容纯文本心跳，独立暴露 `processAlive` / `loopHealthy` / `stalled` / `loopCount` / `lastSuccessTask` / `lastDataDate` / `consecutiveErrors` / `lastError`、核心表 `dataFreshness` 及顶层 `criticalOk` / `degradedReasons`。
 - **部署健康检查按发布范围分级判定**：[deploy_plan.py](scripts/deploy_plan.py) 新增 `evaluate_health_response` 与 `check-health` 子命令，[release-backend.sh](scripts/release-backend.sh) 改由真实 JSON 字段校验数据库、`jwt`、`ingestToken` 及环境已配置时的 `pushChannelEncryption`，对非关键降级（如 `mail` 未配或 `poller` 短暂抖动）仅打印明确告警不误触发回滚，同时校验新 poller 启动日志无致命 import/syntax 错。

@@ -1,5 +1,5 @@
 import type React from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
@@ -27,7 +27,7 @@ import {
   IconSubscription,
 } from '../components/Icons'
 import dayjs, { parseBeijing } from '../utils/dayjs'
-import api from '../utils/api'
+import api, { isSessionChangedError } from '../utils/api'
 import { getReportEditionInfo, reportIsOnDate, reportSlotStamp } from '../utils/reportEdition'
 import { coversWeekday, weekdayRangeLabel, weekdaysOf } from '../utils/weekdays'
 import { useAuth } from '../context/AuthContext'
@@ -160,25 +160,42 @@ function greetingByHour() {
   return '晚上好'
 }
 
-async function safeGet<T>(url: string, config?: Record<string, unknown>): Promise<T | null> {
+interface FetchOutcome<T> {
+  ok: boolean
+  data: T | null
+  sessionChanged?: boolean
+  error?: string
+}
+
+async function fetchSection<T>(url: string, config?: Record<string, unknown>): Promise<FetchOutcome<T>> {
   try {
     const res = await api.get(url, config)
-    if (res.data?.code === 200) return res.data.data as T
-    return null
-  } catch {
-    return null
+    if (res.data?.code === 200) return { ok: true, data: res.data.data as T }
+    return { ok: false, data: null, error: res.data?.message || '服务返回异常' }
+  } catch (err) {
+    if (isSessionChangedError(err)) return { ok: false, data: null, sessionChanged: true }
+    const candidate = err as { response?: { data?: { message?: string } }; message?: string }
+    return { ok: false, data: null, error: candidate?.response?.data?.message || candidate?.message || '网络请求失败' }
   }
+}
+
+async function safeGet<T>(url: string, config?: Record<string, unknown>): Promise<T | null> {
+  const res = await fetchSection<T>(url, config)
+  return res.ok ? res.data : null
 }
 
 function firstByEdition(reports: Report[] | undefined, edition: string) {
   return reports?.find(report => report.edition === edition) || null
 }
 
-async function latestPublicReport(edition: string): Promise<Report | null> {
-  const latest = await safeGet<Report>('/reports/latest', { params: { edition } })
-  if (latest) return latest
-  const page = await safeGet<{ records: Report[] }>('/reports', { params: { edition, page: 1, size: 1 } })
-  return page?.records?.[0] || null
+async function latestPublicReport(edition: string): Promise<FetchOutcome<Report>> {
+  const latest = await fetchSection<Report>('/reports/latest', { params: { edition } })
+  if (latest.sessionChanged) return latest
+  if (latest.ok && latest.data) return latest
+  const page = await fetchSection<{ records: Report[] }>('/reports', { params: { edition, page: 1, size: 1 } })
+  if (page.sessionChanged) return { ok: false, data: null, sessionChanged: true }
+  if (page.ok) return { ok: true, data: page.data?.records?.[0] || null }
+  return { ok: false, data: null, error: page.error || latest.error }
 }
 
 function DashboardSkeleton() {
@@ -825,45 +842,139 @@ export default function Dashboard() {
   const [subscription, setSubscription] = useState<Subscription | null>(null)
   const [pushLogs, setPushLogs] = useState<PushLog[]>([])
   const [todayProgress, setTodayProgress] = useState<TodayProgress>({ items: [] })
-  const [loading, setLoading] = useState(true)
+
+  // 各区块独立加载与失败恢复：不因慢接口或单模块异常阻塞整个首页
+  const [reportsLoading, setReportsLoading] = useState(true)
+  const [reportsError, setReportsError] = useState<string | null>(null)
+  const [subLoading, setSubLoading] = useState(true)
+  const [subError, setSubError] = useState<string | null>(null)
+  const [logsLoading, setLogsLoading] = useState(true)
+  const [logsError, setLogsError] = useState<string | null>(null)
+
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const loadReportsSection = useCallback(async () => {
+    setReportsLoading(true)
+    setReportsError(null)
+    const today = dayjs.tz().format('YYYY-MM-DD')
+
+    // 1. 统计摘要与最近列表先回流，优先点亮首屏 KPI 与列表
+    const statsTask = fetchSection<DashboardStats>('/stats/dashboard').then(res => {
+      if (!mountedRef.current || res.sessionChanged) return res
+      if (res.ok) setStats(res.data)
+      return res
+    })
+    const recentTask = fetchSection<{ records: Report[] }>('/reports', {
+      params: { page: 1, size: canSeePublicDigest ? 12 : 6 },
+    }).then(res => {
+      if (!mountedRef.current || res.sessionChanged) return res
+      if (res.ok) {
+        const records = res.data?.records || []
+        setRecentReports(records)
+        setMorning(prev => prev || firstByEdition(records, 'morning'))
+        setEvening(prev => prev || firstByEdition(records, 'evening'))
+        setMarketPulse(prev => prev || firstByEdition(records, 'market_watch_pulse'))
+        setMarketWatch(prev => prev || firstByEdition(records, 'market_watch_evening'))
+      }
+      return res
+    })
+    const personalTask = isDemo
+      ? Promise.resolve<FetchOutcome<{ records: Report[] }>>({ ok: true, data: { records: [] } })
+      : fetchSection<{ records: Report[] }>('/reports', {
+          params: { edition: 'personal', startDate: today, endDate: today, page: 1, size: 20 },
+        }).then(res => {
+          if (!mountedRef.current || res.sessionChanged) return res
+          if (res.ok) setPersonalReports(res.data?.records || [])
+          return res
+        })
+    const morningTask = canSeePublicDigest
+      ? latestPublicReport('morning').then(res => {
+          if (!mountedRef.current || res.sessionChanged) return res
+          if (res.ok && res.data) setMorning(res.data)
+          return res
+        })
+      : Promise.resolve<FetchOutcome<Report>>({ ok: true, data: null })
+    const eveningTask = canSeePublicDigest
+      ? latestPublicReport('evening').then(res => {
+          if (!mountedRef.current || res.sessionChanged) return res
+          if (res.ok && res.data) setEvening(res.data)
+          return res
+        })
+      : Promise.resolve<FetchOutcome<Report>>({ ok: true, data: null })
+    const pulseTask = latestPublicReport('market_watch_pulse').then(res => {
+      if (!mountedRef.current || res.sessionChanged) return res
+      if (res.ok && res.data) setMarketPulse(res.data)
+      return res
+    })
+    const watchTask = latestPublicReport('market_watch_evening').then(res => {
+      if (!mountedRef.current || res.sessionChanged) return res
+      if (res.ok && res.data) setMarketWatch(res.data)
+      return res
+    })
+
+    const results = await Promise.all([
+      statsTask, recentTask, personalTask, morningTask, eveningTask, pulseTask, watchTask,
+    ])
+    if (!mountedRef.current) return
+    if (results.some(r => r.sessionChanged)) return
+    const failed = results.filter(r => !r.ok)
+    if (failed.length === results.length) {
+      setReportsError(failed[0]?.error || '简报与统计数据加载失败')
+    } else if (!results[1].ok && !results[2].ok) {
+      setReportsError(results[1].error || results[2].error || '部分简报加载失败')
+    }
+    setReportsLoading(false)
+  }, [isDemo, canSeePublicDigest])
+
+  const loadSubscriptionSection = useCallback(async () => {
+    setSubLoading(true)
+    setSubError(null)
+    if (isDemo) {
+      setSubscription(demoSubscription)
+      setTodayProgress(demoTodayStatus)
+      setSubLoading(false)
+      return
+    }
+    const [subRes, progressRes] = await Promise.all([
+      fetchSection<Subscription>('/subscription'),
+      fetchSection<TodayProgress>('/subscription/today-status'),
+    ])
+    if (!mountedRef.current || subRes.sessionChanged || progressRes.sessionChanged) return
+    if (subRes.ok) setSubscription(subRes.data)
+    if (progressRes.ok) setTodayProgress(progressRes.data || { items: [] })
+    if (!subRes.ok || !progressRes.ok) {
+      setSubError(subRes.error || progressRes.error || '订阅排期或今日进度加载失败')
+    }
+    setSubLoading(false)
+  }, [isDemo])
+
+  const loadLogsSection = useCallback(async () => {
+    setLogsLoading(true)
+    setLogsError(null)
+    if (isDemo) {
+      setPushLogs(demoPushLogs)
+      setLogsLoading(false)
+      return
+    }
+    const res = await fetchSection<PushLog[]>('/push-logs', { params: { limit: 20 } })
+    if (!mountedRef.current || res.sessionChanged) return
+    if (res.ok) {
+      setPushLogs(res.data || [])
+    } else {
+      setLogsError(res.error || '推送日志加载失败')
+    }
+    setLogsLoading(false)
+  }, [isDemo])
 
   useEffect(() => {
-    let mounted = true
-
-    async function loadOverview() {
-      setLoading(true)
-      const today = dayjs.tz().format('YYYY-MM-DD')
-      const [morningReport, eveningReport, etfPulse, etfEvening, personalPage, statsData, subscriptionData, pushLogData, recentData, progressData] = await Promise.all([
-        canSeePublicDigest ? latestPublicReport('morning') : Promise.resolve(null),
-        canSeePublicDigest ? latestPublicReport('evening') : Promise.resolve(null),
-        latestPublicReport('market_watch_pulse'),
-        latestPublicReport('market_watch_evening'),
-        isDemo ? Promise.resolve(null) : safeGet<{ records: Report[] }>('/reports', { params: { edition: 'personal', startDate: today, endDate: today, page: 1, size: 20 } }),
-        safeGet<DashboardStats>('/stats/dashboard'),
-        isDemo ? Promise.resolve(demoSubscription) : safeGet<Subscription>('/subscription'),
-        isDemo ? Promise.resolve(demoPushLogs) : safeGet<PushLog[]>('/push-logs', { params: { limit: 20 } }),
-        safeGet<{ records: Report[] }>('/reports', { params: { page: 1, size: canSeePublicDigest ? 12 : 6 } }),
-        isDemo ? Promise.resolve(demoTodayStatus) : safeGet<TodayProgress>('/subscription/today-status'),
-      ])
-
-      if (!mounted) return
-      const recent = recentData?.records || []
-      setMorning(morningReport || firstByEdition(recent, 'morning'))
-      setEvening(eveningReport || firstByEdition(recent, 'evening'))
-      setMarketPulse(etfPulse || firstByEdition(recent, 'market_watch_pulse'))
-      setMarketWatch(etfEvening || firstByEdition(recent, 'market_watch_evening'))
-      setPersonalReports(personalPage?.records || [])
-      setStats(statsData)
-      setSubscription(subscriptionData)
-      setPushLogs(pushLogData || [])
-      setRecentReports(recent)
-      setTodayProgress(progressData || { items: [] })
-      setLoading(false)
-    }
-
-    loadOverview()
-    return () => { mounted = false }
-  }, [isDemo, canSeePublicDigest])
+    void loadReportsSection()
+    void loadSubscriptionSection()
+    void loadLogsSection()
+  }, [loadReportsSection, loadSubscriptionSection, loadLogsSection])
 
   const todayProgressRef = useRef(todayProgress)
   todayProgressRef.current = todayProgress
@@ -945,14 +1056,14 @@ export default function Dashboard() {
     const isWeekday = todayIsoWeekday() <= 5
     const recent: string[] = []
     const extras: string[] = []
-    if ((stats?.todayCount ?? todayReports.length) === 0) {
+    if (!reportsLoading && !reportsError && (stats?.todayCount ?? todayReports.length) === 0) {
       extras.push(isDemo ? '今日暂无任何报告入库' : canSeePublicDigest ? '今日暂无公共简报或你的简报' : '今日暂无属于你的简报')
     }
-    if (canSeePublicDigest && showAiDigest) {
+    if (!reportsLoading && !reportsError && canSeePublicDigest && showAiDigest) {
       if (now.hour() >= 9 && !reportIsOnDate(morning)) extras.push('今日早间简报尚未生成')
       if (now.hour() >= 21 && !reportIsOnDate(evening)) extras.push('今日晚间简报尚未生成')
     }
-    if (!isDemo) {
+    if (!isDemo && !subLoading && !subError) {
       todayProgress.items.forEach(item => {
         if (item.status === 'failed') recent.push(`${item.time} 「${item.topic}」生成失败`)
         if (item.status === 'skipped') recent.push(`${item.time} 「${item.topic}」没有匹配资讯`)
@@ -968,24 +1079,27 @@ export default function Dashboard() {
         extras.push('订阅生成器心跳超时，个人简报可能不会自动生成')
       }
     }
-    if (isWeekday && showPulseDigest && now.hour() >= 16 && !reportIsOnDate(marketPulse)) {
+    if (!reportsLoading && !reportsError && isWeekday && showPulseDigest && now.hour() >= 16 && !reportIsOnDate(marketPulse)) {
       extras.push('大盘与ETF消息面日报尚未生成')
     }
-    if (isWeekday && showEtfDigest && now.hour() >= 18 && !reportIsOnDate(marketWatch)) {
+    if (!reportsLoading && !reportsError && isWeekday && showEtfDigest && now.hour() >= 18 && !reportIsOnDate(marketWatch)) {
       extras.push('ETF/A股日报尚未生成')
     }
-    if (failedLogs.length > 0) extras.push(`今日有 ${failedLogs.length} 条推送失败`)
-    const hasSystemBrief = todayReports.some(report => isSystemBriefEdition(report.edition))
-    if (enabledSubs.length > 0 && todayLogs.length === 0 && now.hour() >= 9) {
-      extras.push(hasSystemBrief
-        ? '你的简报已生成，但个人渠道今天还没有投递记录'
-        : '订阅已开启，但今日暂无推送记录')
+    if (!logsLoading && !logsError) {
+      if (failedLogs.length > 0) extras.push(`今日有 ${failedLogs.length} 条推送失败`)
+      const hasSystemBrief = todayReports.some(report => isSystemBriefEdition(report.edition))
+      if (!subLoading && !subError && enabledSubs.length > 0 && todayLogs.length === 0 && now.hour() >= 9) {
+        extras.push(hasSystemBrief
+          ? '你的简报已生成，但个人渠道今天还没有投递记录'
+          : '订阅已开启，但今日暂无推送记录')
+      }
     }
     return [...new Set([...recent, ...extras])]
-  }, [stats, todayReports, morning, evening, marketPulse, marketWatch, failedLogs.length, enabledSubs.length, todayLogs.length, isDemo, canSeePublicDigest, todayProgress, isAdmin, showAiDigest, showPulseDigest, showEtfDigest])
+  }, [stats, todayReports, morning, evening, marketPulse, marketWatch, failedLogs.length, enabledSubs.length, todayLogs.length, isDemo, canSeePublicDigest, todayProgress, isAdmin, showAiDigest, showPulseDigest, showEtfDigest, reportsLoading, reportsError, subLoading, subError, logsLoading, logsError])
 
   const suggestions = useMemo(() => {
     if (failedLogs.length > 0) return ['检查推送渠道配置与 Webhook 连通性，优先处理今日投递失败记录。']
+    if (subLoading || reportsLoading) return ['正在同步今日简报与订阅排期状态，各模块就绪后将自动更新。']
     if (scheduleItems.length > 0 && enabledSubs.length === 0) {
       return ['当前全部订阅主题处于暂停状态，开启任意主题并保存后即可恢复自动生成与推送。']
     }
@@ -995,16 +1109,31 @@ export default function Dashboard() {
     }
     if (reportIsOnDate(marketWatch)) return ['今日 ETF / A 股市场观察日报已就绪，建议结合大盘脉搏与今日重点交叉研读。']
     return ['今日生成与投递链路运行正常，建议先阅读今日重点摘要并关注热点标签动向。']
-  }, [failedLogs.length, scheduleItems.length, enabledSubs.length, slotTimes, personalByTime, marketWatch, isDemo])
-
-  if (loading) return <DashboardSkeleton />
+  }, [failedLogs.length, scheduleItems.length, enabledSubs.length, slotTimes, personalByTime, marketWatch, isDemo, subLoading, reportsLoading])
 
   const greeting = greetingByHour()
   const displayName = user?.displayName ? `，${user.displayName}` : ''
+  const sectionErrors: Array<{ key: string; label: string; error: string; retry: () => void }> = []
+  if (reportsError) sectionErrors.push({ key: 'reports', label: '简报汇总', error: reportsError, retry: () => void loadReportsSection() })
+  if (subError) sectionErrors.push({ key: 'sub', label: '订阅与排期', error: subError, retry: () => void loadSubscriptionSection() })
+  if (logsError) sectionErrors.push({ key: 'logs', label: '推送日志', error: logsError, retry: () => void loadLogsSection() })
 
   return (
     <div className="dashboard-new">
       {isDemo && <DemoNotice publicContent />}
+      {sectionErrors.length > 0 && (
+        <div className="dash-section-errors" role="alert">
+          {sectionErrors.map(item => (
+            <div key={item.key} className="dash-section-error-bar">
+              <IconAlertTriangle size={15} />
+              <span>{item.label}加载失败：{item.error}（其余区域不受影响）</span>
+              <button type="button" className="dash-section-retry-btn" onClick={item.retry}>
+                重新加载
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {isAdmin && todayProgress.poller && !todayProgress.poller.healthy && (
         <div className="poller-warning-banner" role="alert">
           <IconAlertTriangle size={17} />
@@ -1053,19 +1182,21 @@ export default function Dashboard() {
               <span className="hero-kpi-label">今日简报</span>
               <span className="hero-kpi-icon"><IconReports size={15} /></span>
             </div>
-            <strong className="tabular-nums">{stats?.todayCount ?? todayReports.length}</strong>
-            <small>累计归档 {stats?.totalCount ?? '—'} 份</small>
+            <strong className="tabular-nums">
+              {reportsLoading && !stats ? '…' : reportsError && !stats ? '--' : (stats?.todayCount ?? todayReports.length)}
+            </strong>
+            <small>{reportsError && !stats ? '统计加载失败' : `累计归档 ${stats?.totalCount ?? '—'} 份`}</small>
           </div>
 
-          <div className={`hero-kpi-card ${failedLogs.length > 0 ? 'is-alert' : 'is-healthy'}`}>
+          <div className={`hero-kpi-card ${failedLogs.length > 0 || logsError ? 'is-alert' : 'is-healthy'}`}>
             <div className="hero-kpi-top">
               <span className="hero-kpi-label">推送异常</span>
               <span className="hero-kpi-icon">
-                {failedLogs.length > 0 ? <IconAlertTriangle size={15} /> : <IconCheckCircle size={15} />}
+                {failedLogs.length > 0 || logsError ? <IconAlertTriangle size={15} /> : <IconCheckCircle size={15} />}
               </span>
             </div>
-            <strong className="tabular-nums">{failedLogs.length}</strong>
-            <small>{failedLogs.length > 0 ? '需排查渠道日志' : '今日投递无报错'}</small>
+            <strong className="tabular-nums">{logsLoading ? '…' : logsError ? '--' : failedLogs.length}</strong>
+            <small>{logsLoading ? '正在同步日志' : logsError ? '推送日志加载失败' : failedLogs.length > 0 ? '需排查渠道日志' : '今日投递无报错'}</small>
           </div>
 
           <div className="hero-kpi-card">
@@ -1073,8 +1204,8 @@ export default function Dashboard() {
               <span className="hero-kpi-label">下次推送</span>
               <span className="hero-kpi-icon"><IconClock size={15} /></span>
             </div>
-            <strong className="tabular-nums hero-kpi-clock">{nextPushLabel}</strong>
-            <small>{enabledSubs.length > 0 ? `${enabledSubs.length} 项排期生效中` : '暂未启用定时主题'}</small>
+            <strong className="tabular-nums hero-kpi-clock">{reportsLoading && !stats ? '…' : nextPushLabel}</strong>
+            <small>{subLoading ? '同步排期中…' : subError ? '排期加载失败' : enabledSubs.length > 0 ? `${enabledSubs.length} 项排期生效中` : '暂未启用定时主题'}</small>
           </div>
         </div>
       </div>

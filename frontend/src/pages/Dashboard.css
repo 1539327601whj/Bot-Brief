@@ -1760,3 +1760,106 @@
   color: var(--text);
   font-size: 13px;
 }
+
+.cockpit-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.cockpit-state-error {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--danger-soft);
+  line-height: 1.45;
+}
+
+.cockpit-state-error strong {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.cockpit-retry-btn {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(var(--danger-rgb), 0.36);
+  background: rgba(var(--danger-rgb), 0.12);
+  color: var(--danger-pale);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cockpit-retry-btn:hover {
+  background: rgba(var(--danger-rgb), 0.2);
+}
+
+.cockpit-stale-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(var(--warning-rgb), 0.34);
+  background: rgba(var(--warning-rgb), 0.1);
+  color: var(--warning);
+  font-size: 11px;
+}
+
+.cockpit-retry-link {
+  border: 0;
+  background: transparent;
+  color: var(--teal);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 2px;
+  text-decoration: underline;
+  margin-left: 4px;
+}
+
+.cockpit-pm-error {
+  color: var(--warning);
+}
+
+.dash-section-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.dash-section-error-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(var(--warning-rgb), 0.35);
+  background: rgba(var(--warning-rgb), 0.1);
+  color: var(--warning);
+  font-size: 12.5px;
+}
+
+.dash-section-retry-btn {
+  margin-left: auto;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(var(--warning-rgb), 0.45);
+  background: rgba(var(--warning-rgb), 0.14);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dash-section-retry-btn:hover {
+  background: rgba(var(--warning-rgb), 0.24);
+}

@@ -12,13 +12,24 @@ export interface NameValue {
   value: number
 }
 
+export type ShopCompareStatus =
+  | 'COMPARABLE'
+  | 'MISSING_PREVIOUS'
+  | 'PREVIOUS_ZERO'
+  | 'MISSING_CURRENT'
+
 export interface ShopTodayMetrics {
   salesAmount: number
   orderCount: number
   buyerCount: number
   averageOrderValue: number
-  salesChangeRate: number
-  orderChangeRate: number
+  salesChangeRate: number | null
+  orderChangeRate: number | null
+  salesCompareStatus?: ShopCompareStatus
+  orderCompareStatus?: ShopCompareStatus
+  previousDayHasData?: boolean
+  previousSalesAmount?: number | null
+  previousOrderCount?: number | null
   repeatCustomerCount: number
 }
 
@@ -49,9 +60,10 @@ export interface ShopCustomerProfile {
 
 export interface ShopSalesTrend {
   date: string
-  salesAmount: number
-  orderCount: number
-  buyerCount: number
+  hasData?: boolean | null
+  salesAmount: number | null
+  orderCount: number | null
+  buyerCount: number | null
 }
 
 export interface ShopReplenishmentSuggestion {

@@ -27,6 +27,7 @@ import DemoNotice from '../components/DemoNotice'
 import TaskStatusBanner from '../components/TaskStatusBanner'
 import { isSessionChangedError } from '../utils/api'
 import { runBackgroundTask, useBackgroundTask } from '../utils/backgroundTasks'
+import { classifyShopTrendDay, formatShopCompareHint } from '../utils/dashboardShopHelpers'
 import { demoShopReportPage, demoShopStores, getDemoShopOverview } from '../demo/fixtures'
 import './ShopAnalytics.css'
 
@@ -46,20 +47,16 @@ const importLabels: Record<ShopImportType, string> = {
   PRODUCT: '商品基础数据', STORE_DAILY: '店铺每日经营数据', PRODUCT_DAILY: '商品每日销售与库存',
 }
 
-function money(value?: number) {
+function money(value?: number | null) {
   return `¥${Number(value || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-}
-function rate(value?: number) {
-  const num = Number(value || 0)
-  return `${num > 0 ? '+' : ''}${num.toFixed(2)}%`
 }
 function errorText(error: unknown, fallback: string) {
   const candidate = error as { response?: { data?: { message?: string } }; message?: string }
   return candidate?.response?.data?.message || candidate?.message || fallback
 }
 
-function MetricCard({ label, value, hint, tone }: { label: string; value: string | number; hint?: string; tone?: string }) {
-  return <div className={`shop-metric-card ${tone || ''}`}><span className="shop-metric-label">{label}</span><strong className="shop-metric-value">{value}</strong>{hint && <span className="shop-metric-hint">{hint}</span>}</div>
+function MetricCard({ label, value, hint, hintTone, tone }: { label: string; value: string | number; hint?: string; hintTone?: string; tone?: string }) {
+  return <div className={`shop-metric-card ${tone || ''}`}><span className="shop-metric-label">{label}</span><strong className="shop-metric-value">{value}</strong>{hint && <span className={`shop-metric-hint ${hintTone ? `is-${hintTone}` : ''}`}>{hint}</span>}</div>
 }
 function TrendTag({ trend, slow }: { trend: string; slow?: boolean }) {
   const text = slow
@@ -71,8 +68,40 @@ function ProductList({ title, items, empty, slow }: { title: string; items: Shop
   return <div className="shop-panel"><h2>{title}</h2>{items.length === 0 ? <div className="shop-empty-small">{empty}</div> : <div className="shop-product-list">{items.map(item => <div className="shop-product-item" key={item.productId}><div><div className="shop-product-name">{item.productName}</div><div className="shop-product-meta">销量 {item.quantitySold} 件 · 销售额 {money(item.salesAmount)} · 库存 {item.stock}</div>{item.reason && <div className="shop-product-reason">{item.reason}</div>}</div><TrendTag trend={item.trend} slow={slow} /></div>)}</div>}</div>
 }
 function SalesTrend({ overview }: { overview: ShopOverview }) {
-  const maxSales = Math.max(...overview.salesTrend.map(item => Number(item.salesAmount || 0)), 1)
-  return <div className="shop-panel shop-panel-wide"><h2>销售趋势</h2><div className="shop-trend-chart">{overview.salesTrend.map(item => <div className="shop-trend-column" key={item.date} title={`${item.date} ${money(item.salesAmount)} / ${item.orderCount} 单`}><div className="shop-trend-bar-wrap"><div className="shop-trend-bar" style={{ height: `${Math.max(3, Number(item.salesAmount || 0) / maxSales * 100)}%` }} /></div><span>{item.date.slice(5)}</span></div>)}</div></div>
+  const numericValues = overview.salesTrend
+    .filter(item => item.hasData !== false && item.salesAmount != null)
+    .map(item => Number(item.salesAmount || 0))
+  const maxSales = Math.max(...numericValues, 1)
+  const missingCount = overview.salesTrend.filter(item => item.hasData === false || item.salesAmount == null).length
+  return (
+    <div className="shop-panel shop-panel-wide">
+      <div className="shop-trend-head">
+        <h2>销售趋势</h2>
+        {missingCount > 0 && (
+          <span className="shop-trend-legend">
+            虚线槽表示当日无导入数据（缺失 {missingCount} 天），不按零销售伪造
+          </span>
+        )}
+      </div>
+      <div className="shop-trend-chart">
+        {overview.salesTrend.map(item => {
+          const day = classifyShopTrendDay(item, maxSales)
+          return (
+            <div className={`shop-trend-column is-${day.kind}`} key={item.date} title={day.tooltip}>
+              <div className={`shop-trend-bar-wrap is-${day.kind}`}>
+                {day.kind === 'missing' ? (
+                  <span className="shop-trend-missing-tag" aria-label="当日缺失数据">缺</span>
+                ) : (
+                  <div className={`shop-trend-bar is-${day.kind}`} style={{ height: `${day.heightPct}%` }} />
+                )}
+              </div>
+              <span>{item.date.slice(5)}</span>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
 }
 function CustomerProfile({ overview }: { overview: ShopOverview }) {
   const { customers } = overview
@@ -369,6 +398,12 @@ export default function ShopAnalytics() {
   const currentPlatformLabel = platformLabels[selectedStore?.platform || 'manual'] || selectedStore?.platform || '手动/模拟'
   const isToday = hasSalesData && overview?.analysisDate === new Date().toLocaleDateString('sv-SE')
   const metricPrefix = isToday ? '今日' : '最新'
+  const salesCompare = overview
+    ? formatShopCompareHint(overview.today.salesChangeRate, overview.today.salesCompareStatus, 'sales')
+    : { text: '', tone: 'muted' as const }
+  const orderCompare = overview
+    ? formatShopCompareHint(overview.today.orderChangeRate, overview.today.orderCompareStatus, 'order')
+    : { text: '', tone: 'muted' as const }
 
   if (loading && !overview) return <div className="loading">加载中...</div>
   return <div className="shop-analytics-page">
@@ -376,7 +411,7 @@ export default function ShopAnalytics() {
     <div className="shop-hero"><div><h1>店铺分析</h1><p>导入真实经营数据，分析销售、商品、客户和库存；也可生成演示数据体验功能。</p><div className="shop-platform-tags">{platformOptions.filter(item => item.value !== 'manual').map(item => <span key={item.value}>{item.label}</span>)}</div></div><div className="shop-actions"><select value={storeId || ''} onChange={e => setStoreId(Number(e.target.value) || undefined)}>{stores.length === 0 ? <option value="">加载店铺中...</option> : stores.map(store => <option key={store.id} value={store.id}>{store.storeName} · {platformLabels[store.platform] || store.platform}</option>)}</select><select value={range} disabled={isDemo} onChange={e => setRange(Number(e.target.value))}><option value={7}>近 7 日</option><option value={30}>近 30 日</option></select><button className="shop-btn-secondary" disabled={isDemo} onClick={() => { if (!isDemo) setShowCreate(true) }}>添加店铺</button><button className="shop-btn-secondary" disabled={isDemo || acting || stores.length <= 1} onClick={handleDisableStore}>移除店铺</button><button disabled={isDemo || !storeId} onClick={() => { if (!isDemo) setShowImport(true) }}>导入真实数据</button><button className="shop-btn-secondary" disabled={isDemo || acting} onClick={handleDemoData}>生成演示数据</button><button disabled={isDemo || acting || !hasSalesData} onClick={handleAiReport}>{aiReportTask?.status === 'running' ? '生成日报中...' : '生成经营日报'}</button></div></div>
     <TaskStatusBanner tasks={[aiReportTask]} showSuccess={true} showError={false} />
     {notice && <div className={`shop-message ${notice.type}`}>{notice.text}{notice.type === 'error' && <button onClick={() => loadOverview(storeId, range)}>重试</button>}</div>}
-    {!overview || !hasSalesData ? <EmptyAnalysis storeName={currentStoreName} platformLabel={currentPlatformLabel} multiStore={stores.length > 1} storeId={storeId} isDemo={!!isDemo} acting={acting} onImport={() => setShowImport(true)} onDemo={handleDemoData} /> : <><div className="shop-store-line">当前店铺：<strong>{currentStoreName}</strong><span>{platformLabels[selectedStore?.platform || 'manual']}</span><em>分析日期：{overview.analysisDate} · 近 {overview.requestedRange} 日 · {overview.effectiveDays} 个有效数据日</em></div>{!isToday && <div className="shop-data-date-warning">今天暂无经营汇总，当前展示最近数据日 {overview.analysisDate}，不会将历史数据冒充今日。</div>}<div className="shop-metrics-grid"><MetricCard label={`${metricPrefix}销售额`} value={money(overview.today.salesAmount)} hint={`较前一日 ${rate(overview.today.salesChangeRate)}`} tone="green" /><MetricCard label={`${metricPrefix}订单数`} value={`${overview.today.orderCount} 单`} hint={`较前一日 ${rate(overview.today.orderChangeRate)}`} tone="purple" /><MetricCard label="客单价" value={money(overview.today.averageOrderValue)} hint={`${overview.today.buyerCount} 位买家`} /><MetricCard label="复购用户" value={`${overview.today.repeatCustomerCount} 人`} hint={`高价值客户 ${overview.customers.highValueCustomerCount} 人`} /></div><div className="shop-grid-two"><ProductList title={`爆款商品 · 近 ${overview.requestedRange} 日`} items={overview.hotProducts} empty="暂无爆款商品" /><ProductList title={`滞销商品 · 近 ${overview.requestedRange} 日`} items={overview.slowProducts} empty="暂无明显滞销商品" slow /></div><div className="shop-grid-two"><CustomerProfile overview={overview} /><ActivitySuggestions items={overview.activitySuggestions} /></div><SalesTrend overview={overview} /><ReplenishmentTable items={overview.replenishmentSuggestions} /><div className="shop-panel shop-panel-wide shop-ai-report"><div className="shop-section-header"><h2>经营日报</h2><button disabled={isDemo || acting} onClick={handleAiReport}>重新生成</button></div><div className="shop-report-layout"><div className="shop-report-content">{selectedReport?.content ? <ReactMarkdown>{selectedReport.content}</ReactMarkdown> : <div className="shop-empty-small">暂无经营日报，点击生成后查看。</div>}</div>{storeId && <ReportHistory storeId={storeId} latest={selectedReport} onLatestChange={setSelectedReport} isDemo={isDemo} />}</div></div></>}
+    {!overview || !hasSalesData ? <EmptyAnalysis storeName={currentStoreName} platformLabel={currentPlatformLabel} multiStore={stores.length > 1} storeId={storeId} isDemo={!!isDemo} acting={acting} onImport={() => setShowImport(true)} onDemo={handleDemoData} /> : <><div className="shop-store-line">当前店铺：<strong>{currentStoreName}</strong><span>{platformLabels[selectedStore?.platform || 'manual']}</span><em>分析日期：{overview.analysisDate} · 近 {overview.requestedRange} 日 · {overview.effectiveDays} 个有效数据日</em></div>{!isToday && <div className="shop-data-date-warning">今天暂无经营汇总，当前展示最近数据日 {overview.analysisDate}，不会将历史数据冒充今日。</div>}<div className="shop-metrics-grid"><MetricCard label={`${metricPrefix}销售额`} value={money(overview.today.salesAmount)} hint={salesCompare.text} hintTone={salesCompare.tone} tone="green" /><MetricCard label={`${metricPrefix}订单数`} value={`${overview.today.orderCount} 单`} hint={orderCompare.text} hintTone={orderCompare.tone} tone="purple" /><MetricCard label="客单价" value={money(overview.today.averageOrderValue)} hint={`${overview.today.buyerCount} 位买家`} /><MetricCard label="复购用户" value={`${overview.today.repeatCustomerCount} 人`} hint={`高价值客户 ${overview.customers.highValueCustomerCount} 人`} /></div><div className="shop-grid-two"><ProductList title={`爆款商品 · 近 ${overview.requestedRange} 日`} items={overview.hotProducts} empty="暂无爆款商品" /><ProductList title={`滞销商品 · 近 ${overview.requestedRange} 日`} items={overview.slowProducts} empty="暂无明显滞销商品" slow /></div><div className="shop-grid-two"><CustomerProfile overview={overview} /><ActivitySuggestions items={overview.activitySuggestions} /></div><SalesTrend overview={overview} /><ReplenishmentTable items={overview.replenishmentSuggestions} /><div className="shop-panel shop-panel-wide shop-ai-report"><div className="shop-section-header"><h2>经营日报</h2><button disabled={isDemo || acting} onClick={handleAiReport}>重新生成</button></div><div className="shop-report-layout"><div className="shop-report-content">{selectedReport?.content ? <ReactMarkdown>{selectedReport.content}</ReactMarkdown> : <div className="shop-empty-small">暂无经营日报，点击生成后查看。</div>}</div>{storeId && <ReportHistory storeId={storeId} latest={selectedReport} onLatestChange={setSelectedReport} isDemo={isDemo} />}</div></div></>}
     {!isDemo && showImport && storeId && <CsvImportModal storeId={storeId} onClose={() => setShowImport(false)} onImported={handleImported} />}
     {!isDemo && showCreate && <CreateStoreModal onClose={() => setShowCreate(false)} onCreated={handleCreated} />}
   </div>

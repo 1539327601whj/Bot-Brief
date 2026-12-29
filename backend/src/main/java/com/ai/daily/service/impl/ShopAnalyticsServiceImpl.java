@@ -324,13 +324,28 @@ public class ShopAnalyticsServiceImpl implements ShopAnalyticsService {
         int orderCount = currentRow == null ? 0 : nvl(currentRow.getOrderCount());
         int buyerCount = currentRow == null ? 0 : nvl(currentRow.getBuyerCount());
 
+        BigDecimal prevSales = previousRow == null ? null : nvl(previousRow.getSalesAmount());
+        Integer prevOrders = previousRow == null ? null : nvl(previousRow.getOrderCount());
+
+        CompareResult salesCmp = compareDayOverDay(currentRow != null, previousRow != null, salesAmount, prevSales);
+        CompareResult orderCmp = compareDayOverDay(
+                currentRow != null,
+                previousRow != null,
+                BigDecimal.valueOf(orderCount),
+                prevOrders == null ? null : BigDecimal.valueOf(prevOrders));
+
         ShopTodayMetricsDTO dto = new ShopTodayMetricsDTO();
         dto.setSalesAmount(salesAmount);
         dto.setOrderCount(orderCount);
         dto.setBuyerCount(buyerCount);
         dto.setAverageOrderValue(orderCount == 0 ? ZERO : salesAmount.divide(BigDecimal.valueOf(orderCount), 2, RoundingMode.HALF_UP));
-        dto.setSalesChangeRate(changeRate(salesAmount, previousRow == null ? ZERO : nvl(previousRow.getSalesAmount())));
-        dto.setOrderChangeRate(changeRate(BigDecimal.valueOf(orderCount), BigDecimal.valueOf(previousRow == null ? 0 : nvl(previousRow.getOrderCount()))));
+        dto.setSalesChangeRate(salesCmp.rate());
+        dto.setOrderChangeRate(orderCmp.rate());
+        dto.setSalesCompareStatus(salesCmp.status());
+        dto.setOrderCompareStatus(orderCmp.status());
+        dto.setPreviousDayHasData(previousRow != null);
+        dto.setPreviousSalesAmount(prevSales);
+        dto.setPreviousOrderCount(prevOrders);
         dto.setRepeatCustomerCount(customer.getRepeatCustomerCount());
         return dto;
     }
@@ -343,9 +358,17 @@ public class ShopAnalyticsServiceImpl implements ShopAnalyticsService {
             ShopSalesDaily row = byDate.get(date);
             ShopSalesTrendDTO dto = new ShopSalesTrendDTO();
             dto.setDate(date);
-            dto.setSalesAmount(row == null ? ZERO : nvl(row.getSalesAmount()));
-            dto.setOrderCount(row == null ? 0 : nvl(row.getOrderCount()));
-            dto.setBuyerCount(row == null ? 0 : nvl(row.getBuyerCount()));
+            if (row == null) {
+                dto.setHasData(false);
+                dto.setSalesAmount(null);
+                dto.setOrderCount(null);
+                dto.setBuyerCount(null);
+            } else {
+                dto.setHasData(true);
+                dto.setSalesAmount(nvl(row.getSalesAmount()));
+                dto.setOrderCount(nvl(row.getOrderCount()));
+                dto.setBuyerCount(nvl(row.getBuyerCount()));
+            }
             result.add(dto);
         }
         return result;
@@ -556,6 +579,32 @@ public class ShopAnalyticsServiceImpl implements ShopAnalyticsService {
         dto.setGeneratedBy(report.getGeneratedBy());
         dto.setCreatedAt(report.getCreatedAt());
         return dto;
+    }
+
+    private record CompareResult(BigDecimal rate, String status) {}
+
+    /**
+     * 区分「前一日缺数据」「前一日真实零销售」「前一日正常销售」三类环比场景，
+     * 杜绝昨日缺数据或零销售时错误渲染虚假 +100.00% 增长。
+     */
+    static CompareResult compareDayOverDay(
+            boolean hasCurrent, boolean hasPrevious, BigDecimal current, BigDecimal previous) {
+        if (!hasCurrent) {
+            return new CompareResult(null, "MISSING_CURRENT");
+        }
+        if (!hasPrevious || previous == null) {
+            return new CompareResult(null, "MISSING_PREVIOUS");
+        }
+        BigDecimal cur = current == null ? ZERO : current;
+        if (previous.compareTo(BigDecimal.ZERO) == 0) {
+            return cur.compareTo(BigDecimal.ZERO) == 0
+                    ? new CompareResult(ZERO, "COMPARABLE")
+                    : new CompareResult(null, "PREVIOUS_ZERO");
+        }
+        BigDecimal pct = cur.subtract(previous)
+                .multiply(BigDecimal.valueOf(100))
+                .divide(previous, 2, RoundingMode.HALF_UP);
+        return new CompareResult(pct, "COMPARABLE");
     }
 
     private BigDecimal changeRate(BigDecimal current, BigDecimal previous) {

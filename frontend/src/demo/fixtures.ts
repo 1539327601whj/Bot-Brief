@@ -87,7 +87,7 @@ const demoShopReports: ShopAiReport[] = [
 export function getDemoShopOverview(): ShopOverview {
   return {
     analysisDate: demoNow.format('YYYY-MM-DD'), requestedRange: 7, effectiveDays: 7,
-    today: { salesAmount: 18642.5, orderCount: 238, buyerCount: 221, averageOrderValue: 78.33, salesChangeRate: 8.6, orderChangeRate: 6.2, repeatCustomerCount: 57 },
+    today: { salesAmount: 18642.5, orderCount: 238, buyerCount: 221, averageOrderValue: 78.33, salesChangeRate: 8.6, orderChangeRate: 6.2, salesCompareStatus: 'COMPARABLE', orderCompareStatus: 'COMPARABLE', previousDayHasData: true, repeatCustomerCount: 57 },
     hotProducts: [
       { productId: 801, productName: '旅行收纳袋组合', salesAmount: 6280, orderCount: 82, quantitySold: 96, stock: 188, trend: 'up', trendRate: 18.2, dataDays: 7, avgDailySales: 13.7, reason: '收藏转化率与组合购买率提升' },
       { productId: 802, productName: '桌面理线器', salesAmount: 3940, orderCount: 71, quantitySold: 85, stock: 326, trend: 'stable', trendRate: 1.4, dataDays: 7, avgDailySales: 12.1 },

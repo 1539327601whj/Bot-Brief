@@ -110,4 +110,94 @@ class ShopAnalyticsServiceImplTest {
         verify(reports, never()).insert(any());
         verify(reports, never()).updateById(any());
     }
+
+    @Test
+    void missingPreviousDayMarksIncomparableAndPreservesTrendGapsInsteadOfFake100Pct() {
+        LocalDate latestDay = LocalDate.of(2026, 12, 29);
+        ShopSalesDaily todayRow = salesRow(latestDay, "5000.00", 40, 35);
+        ShopSalesDaily threeDaysAgo = salesRow(latestDay.minusDays(3), "4200.00", 30, 28);
+        when(sales.selectOne(any())).thenReturn(todayRow);
+        when(sales.selectList(any())).thenReturn(List.of(threeDaysAgo, todayRow));
+
+        ShopOverviewDTO overview = service.getOverview(7L, 3L, 7);
+
+        // 昨日（12-28）缺数据：不得伪造 +100% 增长
+        assertThat(overview.getToday().getPreviousDayHasData()).isFalse();
+        assertThat(overview.getToday().getSalesCompareStatus()).isEqualTo("MISSING_PREVIOUS");
+        assertThat(overview.getToday().getOrderCompareStatus()).isEqualTo("MISSING_PREVIOUS");
+        assertThat(overview.getToday().getSalesChangeRate()).isNull();
+        assertThat(overview.getToday().getOrderChangeRate()).isNull();
+        assertThat(overview.getToday().getPreviousSalesAmount()).isNull();
+        assertThat(overview.getToday().getPreviousOrderCount()).isNull();
+
+        // 趋势图保留缺失日缺口（hasData=false, salesAmount=null），不补 0 伪装零销售
+        assertThat(overview.getSalesTrend()).hasSize(7);
+        long presentDays = overview.getSalesTrend().stream().filter(d -> Boolean.TRUE.equals(d.getHasData())).count();
+        long missingDays = overview.getSalesTrend().stream().filter(d -> Boolean.FALSE.equals(d.getHasData())).count();
+        assertThat(presentDays).isEqualTo(2);
+        assertThat(missingDays).isEqualTo(5);
+        assertThat(overview.getSalesTrend().stream()
+                .filter(d -> Boolean.FALSE.equals(d.getHasData()))
+                .allMatch(d -> d.getSalesAmount() == null && d.getOrderCount() == null)).isTrue();
+    }
+
+    @Test
+    void genuineZeroPreviousDayDistinguishesZeroToPositiveVsZeroToZero() {
+        LocalDate latestDay = LocalDate.of(2026, 12, 29);
+        ShopSalesDaily yesterdayZero = salesRow(latestDay.minusDays(1), "0.00", 0, 0);
+        ShopSalesDaily todayPositive = salesRow(latestDay, "1200.00", 12, 10);
+        when(sales.selectOne(any())).thenReturn(todayPositive);
+        when(sales.selectList(any())).thenReturn(List.of(yesterdayZero, todayPositive));
+
+        ShopOverviewDTO overview = service.getOverview(7L, 3L, 7);
+
+        assertThat(overview.getToday().getPreviousDayHasData()).isTrue();
+        assertThat(overview.getToday().getPreviousSalesAmount()).isEqualByComparingTo("0.00");
+        assertThat(overview.getToday().getPreviousOrderCount()).isEqualTo(0);
+        assertThat(overview.getToday().getSalesCompareStatus()).isEqualTo("PREVIOUS_ZERO");
+        assertThat(overview.getToday().getOrderCompareStatus()).isEqualTo("PREVIOUS_ZERO");
+        assertThat(overview.getToday().getSalesChangeRate()).isNull();
+        assertThat(overview.getToday().getOrderChangeRate()).isNull();
+
+        // 昨日真实 0 销售在趋势图中保留 hasData=true 与 0.00
+        var yesterdayPoint = overview.getSalesTrend().stream()
+                .filter(d -> d.getDate().equals(latestDay.minusDays(1)))
+                .findFirst().orElseThrow();
+        assertThat(yesterdayPoint.getHasData()).isTrue();
+        assertThat(yesterdayPoint.getSalesAmount()).isEqualByComparingTo("0.00");
+
+        // 昨日 0 -> 今日 0 为可比 0.00%
+        ShopSalesDaily todayZero = salesRow(latestDay, "0.00", 0, 0);
+        when(sales.selectOne(any())).thenReturn(todayZero);
+        when(sales.selectList(any())).thenReturn(List.of(yesterdayZero, todayZero));
+        ShopOverviewDTO flatOverview = service.getOverview(7L, 3L, 7);
+        assertThat(flatOverview.getToday().getSalesCompareStatus()).isEqualTo("COMPARABLE");
+        assertThat(flatOverview.getToday().getSalesChangeRate()).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void normalPreviousDayComputesExactPercentageChange() {
+        LocalDate latestDay = LocalDate.of(2026, 12, 29);
+        ShopSalesDaily yesterday = salesRow(latestDay.minusDays(1), "2000.00", 20, 18);
+        ShopSalesDaily today = salesRow(latestDay, "2500.00", 15, 14);
+        when(sales.selectOne(any())).thenReturn(today);
+        when(sales.selectList(any())).thenReturn(List.of(yesterday, today));
+
+        ShopOverviewDTO overview = service.getOverview(7L, 3L, 7);
+
+        assertThat(overview.getToday().getPreviousDayHasData()).isTrue();
+        assertThat(overview.getToday().getSalesCompareStatus()).isEqualTo("COMPARABLE");
+        assertThat(overview.getToday().getSalesChangeRate()).isEqualByComparingTo("25.00");
+        assertThat(overview.getToday().getOrderCompareStatus()).isEqualTo("COMPARABLE");
+        assertThat(overview.getToday().getOrderChangeRate()).isEqualByComparingTo("-25.00");
+    }
+
+    private static ShopSalesDaily salesRow(LocalDate date, String amount, int orders, int buyers) {
+        ShopSalesDaily row = new ShopSalesDaily();
+        row.setStatDate(date);
+        row.setSalesAmount(new BigDecimal(amount));
+        row.setOrderCount(orders);
+        row.setBuyerCount(buyers);
+        return row;
+    }
 }
