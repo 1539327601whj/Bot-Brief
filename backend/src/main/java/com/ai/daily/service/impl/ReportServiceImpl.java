@@ -153,6 +153,28 @@ public class ReportServiceImpl extends ServiceImpl<ReportMapper, Report> impleme
     }
 
     @Override
+    public Report updateUserReport(Report existing, String title, String content, String summary) {
+        if (existing == null || existing.getId() == null) {
+            throw new IllegalArgumentException("待更新的用户简报不存在");
+        }
+        if (!hasSubstantiveContent(content)) {
+            throw new IllegalArgumentException("简报缺少实质正文");
+        }
+        if (java.util.Objects.equals(existing.getTitle(), title)
+                && java.util.Objects.equals(existing.getContent(), content)
+                && java.util.Objects.equals(existing.getSummary(), summary)) {
+            return existing;
+        }
+        existing.setTitle(title);
+        existing.setContent(content);
+        existing.setSummary(summary);
+        baseMapper.updateById(existing);
+        log.info("用户简报已补全更新 user={} date={} time={} report_id={}",
+                existing.getUserId(), existing.getReportDate(), existing.getDisplayTime(), existing.getId());
+        return existing;
+    }
+
+    @Override
     public Report getLatestReport() {
         return this.lambdaQuery()
                 .eq(Report::getUserId, Report.PUBLIC_OWNER_ID)

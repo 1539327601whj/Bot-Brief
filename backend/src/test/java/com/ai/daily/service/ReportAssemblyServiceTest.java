@@ -46,20 +46,87 @@ class ReportAssemblyServiceTest {
     }
 
     @Test
-    void returnsExistingUserReportWithoutReassembling() {
+    void skipsWriteWhenExistingUserReportContentIsAlreadyUpToDate() {
         TopicSectionService sections = mock(TopicSectionService.class);
         ReportService reports = mock(ReportService.class);
         ReportAssemblyService service = new ReportAssemblyService(sections, reports);
         LocalDate date = LocalDate.of(2026, 8, 28);
         LocalTime time = LocalTime.of(20, 15);
+        TopicSection security = section("安全", "## 安全\n\n披露新的鉴权漏洞。");
+        when(sections.findFor(date, ReportWindows.W18_24, List.of("安全"))).thenReturn(List.of(security));
+
         Report existing = new Report();
         existing.setId(3L);
-        existing.setContent("已经发出的内容");
+        existing.setTitle("【20:15】安全日报 2026-08-28");
+        existing.setContent("# 安全日报 · 20:15 · 2026-08-28\n\n---\n\n## 安全\n\n披露新的鉴权漏洞。\n");
         when(reports.getByUserEditionDateAndTime(7L, Report.PERSONAL, date, time)).thenReturn(existing);
 
         assertThat(service.assembleAndPersist(7L, date, time, List.of("安全"))).isSameAs(existing);
-        verify(sections, never()).findFor(any(), any(), any());
         verify(reports, never()).saveUserReport(any(), any(), any(), any(), any(), any());
+        verify(reports, never()).updateUserReport(any(), any(), any(), any());
+    }
+
+    @Test
+    void updatesExistingWebReportWhenLateTopicsArrive() {
+        TopicSectionService sections = mock(TopicSectionService.class);
+        ReportService reports = mock(ReportService.class);
+        ReportAssemblyService service = new ReportAssemblyService(sections, reports);
+        LocalDate date = LocalDate.of(2026, 8, 28);
+        LocalTime time = LocalTime.of(8, 0);
+        TopicSection ai = section("AI科技", "## AI科技\n\n大模型进展。");
+        TopicSection stock = section("股票资讯", "## 股票资讯\n\n成交放量。");
+        when(sections.findFor(date, ReportWindows.W06_12, List.of("股票资讯"))).thenReturn(List.of(stock));
+        Report digest = new Report();
+        digest.setTitle("【早间版】AI 每日简报 2026-08-28");
+        digest.setContent("## AI科技\n\n大模型进展。");
+        when(reports.getLatestByEditionForDate("morning", date)).thenReturn(digest);
+
+        Report existing = new Report();
+        existing.setId(33L);
+        existing.setTitle("【早间版】AI 每日简报 2026-08-28");
+        existing.setContent("## AI科技\n\n大模型进展。");
+        when(reports.getByUserEditionDateAndTime(7L, Report.PERSONAL, date, time)).thenReturn(existing);
+        when(reports.updateUserReport(eq(existing), any(), any(), any())).thenAnswer(inv -> {
+            existing.setTitle(inv.getArgument(1));
+            existing.setContent(inv.getArgument(2));
+            existing.setSummary(inv.getArgument(3));
+            return existing;
+        });
+
+        Report updated = service.assembleAndPersist(7L, date, time, List.of("AI科技", "股票资讯"));
+
+        assertThat(updated).isSameAs(existing);
+        assertThat(updated.getTitle()).isEqualTo("【08:00】AI科技与股票资讯 2026-08-28");
+        assertThat(updated.getContent()).contains("大模型进展").contains("成交放量");
+        verify(reports).updateUserReport(eq(existing), any(), any(), any());
+        verify(reports, never()).saveUserReport(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void assembleChannelReportsReadyAndMissingTopicsAndAppendsNoticeOnTimeout() {
+        TopicSectionService sections = mock(TopicSectionService.class);
+        ReportService reports = mock(ReportService.class);
+        ReportAssemblyService service = new ReportAssemblyService(sections, reports);
+        LocalDate date = LocalDate.of(2026, 8, 28);
+        LocalTime time = LocalTime.of(8, 0);
+        TopicSection ai = section("AI动态", "## AI动态\n\n新模型发布。");
+        when(sections.findFor(date, ReportWindows.W06_12, List.of("AI动态", "股票资讯", "国际新闻")))
+                .thenReturn(List.of(ai));
+
+        var waiting = service.assembleChannelFocuses(
+                10L, date, time, TopicFocus.fromTopics(List.of("AI动态", "股票资讯", "国际新闻")), false);
+        assertThat(waiting.hasContent()).isTrue();
+        assertThat(waiting.isComplete()).isFalse();
+        assertThat(waiting.readyTopics()).containsExactly("AI动态");
+        assertThat(waiting.missingTopics()).containsExactly("股票资讯", "国际新闻");
+        assertThat(waiting.report().getContent()).doesNotContain("暂未就绪");
+
+        var timedOut = service.assembleChannelFocuses(
+                10L, date, time, TopicFocus.fromTopics(List.of("AI动态", "股票资讯", "国际新闻")), true);
+        assertThat(timedOut.hasContent()).isTrue();
+        assertThat(timedOut.isComplete()).isFalse();
+        assertThat(timedOut.report().getTitle()).contains("部分主题未就绪");
+        assertThat(timedOut.report().getContent()).contains("股票资讯、国际新闻").contains("新模型发布");
     }
 
     @Test

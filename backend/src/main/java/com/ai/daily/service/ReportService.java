@@ -21,6 +21,13 @@ public interface ReportService extends IService<Report> {
     Report saveUserReport(Long userId, LocalDate reportDate, java.time.LocalTime displayTime, String title, String content, String summary);
 
     /**
+     * 当迟到主题到达或订阅内容补全时，原地更新已有用户个人简报的标题、正文与摘要（保留原 reportId）。
+     */
+    default Report updateUserReport(Report existing, String title, String content, String summary) {
+        return existing;
+    }
+
+    /**
      * 获取最新公共简报
      */
     Report getLatestReport();

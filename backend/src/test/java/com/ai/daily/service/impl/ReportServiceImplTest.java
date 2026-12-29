@@ -149,4 +149,28 @@ class ReportServiceImplTest {
                 "morning", "测试早报", "## 要点\n\n这是有效正文。", "摘要", "run-2"
         )).isInstanceOf(DuplicateKeyException.class);
     }
+
+    @Test
+    void updateUserReportUpdatesInPlaceWhenChangedAndSkipsWhenIdentical() {
+        ReportMapper mapper = mock(ReportMapper.class);
+        ReportServiceImpl service = new ReportServiceImpl();
+        ReflectionTestUtils.setField(service, "baseMapper", mapper);
+
+        Report existing = new Report();
+        existing.setId(88L);
+        existing.setUserId(1L);
+        existing.setTitle("【08:00】AI动态日报 2026-09-02");
+        existing.setContent("## AI动态\n\n旧内容。");
+        existing.setSummary("旧摘要");
+
+        // 内容完全相同时不写库
+        service.updateUserReport(existing, "【08:00】AI动态日报 2026-09-02", "## AI动态\n\n旧内容。", "旧摘要");
+        verify(mapper, never()).updateById(any());
+
+        // 迟到主题到达后原地补全更新
+        service.updateUserReport(existing, "【08:00】AI动态与股票资讯 2026-09-02", "## AI动态\n\n旧内容。\n\n## 股票资讯\n\n新内容。", "新摘要");
+        verify(mapper).updateById(existing);
+        assertThat(existing.getId()).isEqualTo(88L);
+        assertThat(existing.getContent()).contains("新内容");
+    }
 }

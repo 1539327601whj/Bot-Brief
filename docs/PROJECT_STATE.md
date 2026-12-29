@@ -4,6 +4,12 @@
 
 ## 当前阶段
 
+2026-12-29 · 完成全项目可靠性治理 **B2：订阅推送可靠性（防跨渠道串发、同渠道部分就绪宽限等待与迟到网页补全）**：
+- **杜绝渠道串发与独立就绪判定**：`ReportAssemblyService` 新增 `ChannelAssemblyResult`（`assembleChannelItems` / `assembleChannelFocuses`），严格核对渠道绑定主题的已就绪与缺失清单；`ScheduledPushTask` 逐渠道独立判定就绪状态，渠道 0 主题就绪时严禁回退包含其他主题的整份网页简报（仅在旧式兼容路径且渠道与整槽主题集合完全一致时才允许回退），已就绪渠道立即推送、不被其他渠道阻塞。
+- **同渠道多主题宽限等待与超时显式告知**：当同一渠道绑定多主题但仅部分就绪时，在可配置宽限期（`push.channel-wait-timeout-minutes`，默认 10 分钟、跨零点封顶 `23:59` 防回绕）内暂缓发送且不提前占用 `PushDispatcher` 幂等锁；待迟到主题到达时合并一次推送；超过宽限期仍缺主题则发出已有内容并在标题与正文顶部显式标注缺失主题，同时保持同一渠道同一时段不重复骚扰用户与 Demo/停用账号严格隔离。
+- **网页个人简报迟到自动补全**：`ReportService` / `ReportServiceImpl` 新增原地更新方法 `updateUserReport`（保留原 `reportId`，内容一致时跳过写库）；`ReportAssemblyService.assembleAndPersistFocuses` 与 `assembleForWebIfReadyFocuses` 在迟到主题到达或订阅调整后自动补全已有网页简报。
+- **验证**：扩展 `ReportAssemblyServiceTest`、`ScheduledPushTaskTest` 与 `ReportServiceImplTest`（覆盖多渠道隔离、同渠道等待合发、超时标注缺失、重复扫描、并发补发、修改订阅新增渠道、零点边界与网页原地补全），定向 7 组后端单测 **50/50 PASS**。
+
 2026-12-29 · 完成全项目可靠性治理 **B1：自动部署可靠性、版本先后校验与分模块状态追踪**：
 - **独立可测的发布规划与状态脚本**：新增 [scripts/deploy_plan.py](scripts/deploy_plan.py)（纯 Python 标准库 `plan` / `record` / `finalize` / `inspect` 四子命令），支持按 `frontend` / `backend` / `automation` 三端分别记录实际运行 `deployed_sha`、`synced_sha`、容器镜像与 `warehouse_included` 至 `/opt/Bot-Brief/.deploy-state.json`，平滑迁移并向后兼容 `.last-deployed-sha`（原子落盘、损坏文件直接中止）。
 - **版本先后门禁与差异完整性保护**：自动部署通过 GitHub Compare API 对每个模块的基线 SHA 校验提交关系——`behind`（旧提交 CI 晚于新提交完成）安全跳过、`diverged` 或 Compare API 失败（无法确认先后关系）直接中止（不再盲退单提交列表）；`ahead` 且命中 GitHub Compare 300 文件上限 / `files` 缺失时保守全量发布；完整提取 `filename` 与 `previous_filename` 覆盖跨目录重命名；将 `scripts/deploy_plan.py` 自身变更纳入全量触发路径与 `market-data-tests.yml` `paths` 门禁。
