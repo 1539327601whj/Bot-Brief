@@ -4,6 +4,13 @@
 
 ## 当前阶段
 
+2026-12-29 · 完成全项目可靠性治理 **B4：AI 错误统一处理、阻断错单入库与对话上下文防污染**：
+- **统一错误识别与低基数原因码**：扩展 [AiClientService.java](backend/src/main/java/com/ai/daily/service/AiClientService.java) 覆盖 `isErrorReply` 全部降级文案前缀并新增 `classifyErrorReason`（仅输出低基数安全原因码，不记录敏感完整输入）。
+- **阻断内容增长错误入库**：修复 [ContentGrowthServiceImpl.java](backend/src/main/java/com/ai/daily/service/impl/ContentGrowthServiceImpl.java) 爆款拆解/选题推荐/改稿建议三处入口，前置 `AiClientService.isErrorReply` 校验，AI 降级或失败时严禁写入 `content_growth_analysis` 表。
+- **修复 AI 对话报错污染上下文**：[ChatResponseDTO.java](backend/src/main/java/com/ai/daily/dto/ChatResponseDTO.java) 向后兼容新增 `degraded` 与 `errorMessage`；[ChatServiceImpl.java](backend/src/main/java/com/ai/daily/service/impl/ChatServiceImpl.java) 统一判错并在 `sanitize(history)` 服务端防御性剔除历史报错文案；[Chat.tsx](frontend/src/pages/Chat.tsx) 将降级响应转为错误提示，绝不写入聊天历史缓存或回传下一轮上下文。
+- **全仓 AI 调用点收口**：将 `PortfolioWeeklyReviewService`、`PortfolioBriefingService`、`PortfolioService`、`PreMarketEtfService`、`MarketPulseService`、`StrategyBacktestService`、`AnalysisBrief` 全部统一复用 `AiClientService.isErrorReply` 并保留各自合规词与长度校验及纯规则降级。
+- **验证**：新增 `ContentGrowthAiFallbackTest` 并扩展 `ChatServiceImplTest`，后端相关 AI 回归单测与前端 `npm run test` / `npm run build` 全绿。
+
 2026-12-29 · 完成全项目可靠性治理 **B3：跨标签页账号隔离、旧请求防借号写入与后台任务防回写**：
 - **统一会话代际与漂移拦截底座**：新增 [authSession.ts](frontend/src/utils/authSession.ts)（单调递增 `authGeneration`、每次登录生成的独立 `briefmind_session_id`、`SessionChangedError` 与按代际登记的 `AbortController` 管理器），精确区分「跨标签页登出 / 切换不同账号 / 同一账号退出后重登 / 仅用户资料刷新」。
 - **请求发送前与返回后双保险**：[api.ts](frontend/src/utils/api.ts) 请求拦截器在发出非公开鉴权请求前校验 `localStorage` 最新 `token/sessionId` 与本标签页绑定会话是否漂移——若另一标签页已切号或退出而本页未同步，立即阻断本次请求（杜绝旧页面借新账号 Token 执行写操作）并触发同步；响应拦截器在成功与失败两支均核验请求代际与令牌一致性，会话变化后立即中止所有前序在途请求并将晚到结果转为 `SessionChangedError`。

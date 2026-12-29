@@ -183,9 +183,8 @@ public class PortfolioWeeklyReviewService {
                 String reply = aiClientService.chat(
                         List.of(new AiMessage("system", sysPrompt), new AiMessage("user", fallbackMd)),
                         0.25, 1300, 30_000);
-                if (reply != null && reply.length() >= 100
-                        && !reply.startsWith("AI 服务暂未配置")
-                        && !reply.startsWith("AI 调用失败")
+                if (!AiClientService.isErrorReply(reply)
+                        && reply.trim().length() >= 100
                         && !NewsRadarRuleEngine.containsBannedAdviceWord(reply)) {
                     finalMd = reply.trim();
                     aiGenerated = true;

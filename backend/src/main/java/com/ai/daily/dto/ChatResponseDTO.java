@@ -14,6 +14,12 @@ public class ChatResponseDTO {
 
     private List<SourceItem> sources;
 
+    /** 是否发生 AI 降级/调用失败（前端应按错误态展示且不得拼入后续对话上下文）。 */
+    private Boolean degraded;
+
+    /** 降级/失败原因文案（脱敏后的安全提示）。 */
+    private String errorMessage;
+
     @Data
     public static class SourceItem {
         private Long id;

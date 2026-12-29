@@ -242,12 +242,13 @@ public class ContentGrowthServiceImpl implements ContentGrowthService {
                 + "\n账号近期作品：\n" + worksContext(works)
                 + "\n请用中文输出：1. 爆款原因；2. 可复用结构；3. 下一条内容建议；4. 风险提醒。";
         String content = aiClientService.chat(prompt);
-        saveAnalysis(userId, work.getAccountId(), "hot_analysis", prompt, content);
         boolean fallback = isFallback(content);
         if (fallback) {
-            log.warn("AI 分析降级 user={} type={} fallback={}", userId, "hot_analysis", fallback);
+            log.warn("AI 分析降级（已拦截入库） user={} type={} reason={}",
+                    userId, "hot_analysis", AiClientService.classifyErrorReason(content));
         } else {
-            log.info("AI 分析完成 user={} type={} fallback={}", userId, "hot_analysis", fallback);
+            saveAnalysis(userId, work.getAccountId(), "hot_analysis", prompt, content);
+            log.info("AI 分析完成 user={} type={} fallback=false", userId, "hot_analysis");
         }
         return aiResponse(content, fallback);
     }
@@ -269,12 +270,13 @@ public class ContentGrowthServiceImpl implements ContentGrowthService {
                 + "\n历史作品：\n" + worksContext(works)
                 + "\n请推荐 " + count + " 个选题。每个选题包含：标题、推荐理由、适合平台、内容角度、脚本方向。";
         String content = aiClientService.chat(prompt);
-        saveAnalysis(userId, account.getId(), "topic_recommendation", prompt, content);
         boolean fallback = isFallback(content);
         if (fallback) {
-            log.warn("AI 分析降级 user={} type={} fallback={}", userId, "topic_recommendation", fallback);
+            log.warn("AI 分析降级（已拦截入库） user={} type={} reason={}",
+                    userId, "topic_recommendation", AiClientService.classifyErrorReason(content));
         } else {
-            log.info("AI 分析完成 user={} type={} fallback={}", userId, "topic_recommendation", fallback);
+            saveAnalysis(userId, account.getId(), "topic_recommendation", prompt, content);
+            log.info("AI 分析完成 user={} type={} fallback=false", userId, "topic_recommendation");
         }
         return aiResponse(content, fallback);
     }
@@ -299,12 +301,13 @@ public class ContentGrowthServiceImpl implements ContentGrowthService {
                 + "\n脚本草稿：" + draftScript
                 + "\n请输出：1. 标题优化方案；2. 封面文案建议；3. 开头 3 秒钩子；4. 脚本结构；5. 评论区互动引导。";
         String content = aiClientService.chat(prompt);
-        saveAnalysis(userId, account == null ? null : account.getId(), "rewrite_advice", prompt, content);
         boolean fallback = isFallback(content);
         if (fallback) {
-            log.warn("AI 分析降级 user={} type={} fallback={}", userId, "rewrite_advice", fallback);
+            log.warn("AI 分析降级（已拦截入库） user={} type={} reason={}",
+                    userId, "rewrite_advice", AiClientService.classifyErrorReason(content));
         } else {
-            log.info("AI 分析完成 user={} type={} fallback={}", userId, "rewrite_advice", fallback);
+            saveAnalysis(userId, account == null ? null : account.getId(), "rewrite_advice", prompt, content);
+            log.info("AI 分析完成 user={} type={} fallback=false", userId, "rewrite_advice");
         }
         return aiResponse(content, fallback);
     }
@@ -659,7 +662,7 @@ public class ContentGrowthServiceImpl implements ContentGrowthService {
     }
 
     private boolean isFallback(String content) {
-        return content == null || content.startsWith("AI 服务暂未配置") || content.startsWith("AI 调用失败");
+        return AiClientService.isErrorReply(content);
     }
 
     private double interactionRate(ContentWork work) {

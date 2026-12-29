@@ -421,7 +421,11 @@ public class StrategyBacktestService {
                 60_000
         );
 
-        Matcher matcher = PYTHON_FENCE.matcher(rawReply == null ? "" : rawReply);
+        if (AiClientService.isErrorReply(rawReply)) {
+            throw new IllegalStateException(
+                    rawReply == null || rawReply.isBlank() ? "AI 暂未返回策略代码，请稍后重试。" : rawReply.trim());
+        }
+        Matcher matcher = PYTHON_FENCE.matcher(rawReply);
         if (!matcher.find()) {
             throw new IllegalStateException("AI 未能返回标准 Python 代码块：" + truncate(rawReply, 300));
         }

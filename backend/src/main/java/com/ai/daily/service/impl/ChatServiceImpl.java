@@ -102,12 +102,19 @@ public class ChatServiceImpl implements ChatService {
         messages.add(new AiClientService.AiMessage("user", ChatPromptBuilder.userMessage(asked, materials)));
 
         String answer = aiClientService.chat(messages, 0.3, 2048);
-        response.setAnswer(answer);
         response.setSources(toSources(passages));
-        if (answer == null || answer.startsWith("AI 服务暂未配置")
-                || answer.startsWith("AI 调用失败") || answer.startsWith("AI 暂未返回内容")) {
-            log.warn("AI 对话降级 user={} passages={}", userId, passages.size());
+        if (AiClientService.isErrorReply(answer)) {
+            String safeErr = (answer == null || answer.isBlank())
+                    ? "AI 暂未返回内容，请稍后重试。"
+                    : answer.trim();
+            response.setDegraded(true);
+            response.setErrorMessage(safeErr);
+            response.setAnswer(safeErr);
+            log.warn("AI 对话降级 user={} passages={} reason={}",
+                    userId, passages.size(), AiClientService.classifyErrorReason(answer));
         } else {
+            response.setDegraded(false);
+            response.setAnswer(answer);
             log.info("AI 对话完成 user={} passages={} answer_len={}", userId, passages.size(), answer.length());
         }
         return response;
@@ -292,9 +299,11 @@ public class ChatServiceImpl implements ChatService {
         for (ChatMessageDTO item : history) {
             if (item == null || item.getContent() == null || item.getContent().isBlank()) continue;
             if (!"user".equals(item.getRole()) && !"assistant".equals(item.getRole())) continue;
+            String content = item.getContent().strip();
+            // 防御性清洗：历史中的 AI 报错降级文本绝不带入模型上下文
+            if ("assistant".equals(item.getRole()) && AiClientService.isErrorReply(content)) continue;
             ChatMessageDTO copy = new ChatMessageDTO();
             copy.setRole(item.getRole());
-            String content = item.getContent().strip();
             copy.setContent(content.length() > 800 ? content.substring(0, 800) : content);
             clean.add(copy);
             if (clean.size() == HISTORY_LIMIT) break;

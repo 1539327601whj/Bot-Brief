@@ -96,7 +96,7 @@ public record AnalysisBrief(boolean available, String title, String text, String
      * @see AnalysisBrief 类注释里对这两条判据的说明
      */
     static boolean isFailureText(String raw) {
-        if (raw == null || raw.isBlank()) {
+        if (com.ai.daily.service.AiClientService.isErrorReply(raw)) {
             return true;
         }
         String head = raw.stripLeading();

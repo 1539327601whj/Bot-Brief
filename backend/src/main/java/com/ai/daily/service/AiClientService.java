@@ -39,7 +39,27 @@ public interface AiClientService {
                 || trimmed.startsWith("AI 返回里没有 choices")
                 || trimmed.startsWith("AI 输出被 max_tokens")
                 || trimmed.startsWith("AI 只返回了思考过程")
-                || trimmed.startsWith("AI 暂未返回内容");
+                || trimmed.startsWith("AI 暂未返回内容")
+                || trimmed.startsWith("AI 未返回内容");
+    }
+
+    /** 将错误提示文本归类为低基数安全原因码（便于日志与统计，不含敏感原文）。 */
+    static String classifyErrorReason(String reply) {
+        if (reply == null || reply.isBlank()) return "empty_reply";
+        String trimmed = reply.trim();
+        if (trimmed.startsWith("AI 服务暂未配置")) return "not_configured";
+        if (trimmed.startsWith("AI 返回里没有 choices")) return "missing_choices";
+        if (trimmed.startsWith("AI 输出被 max_tokens")) return "max_tokens_truncated";
+        if (trimmed.startsWith("AI 只返回了思考过程")) return "reasoning_only";
+        if (trimmed.startsWith("AI 暂未返回内容") || trimmed.startsWith("AI 未返回内容")) return "empty_reply";
+        if (trimmed.startsWith("AI 调用失败")) {
+            String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains("timeout") || lower.contains("timed out") || lower.contains("超时")) {
+                return "timeout";
+            }
+            return "call_failed";
+        }
+        return "none";
     }
 
     record AiMessage(String role, String content) {

@@ -1023,14 +1023,10 @@ public class PortfolioService {
     }
 
     private static boolean isUsableAiReply(String reply) {
-        if (reply == null || reply.isBlank()) return false;
+        if (AiClientService.isErrorReply(reply)) return false;
         String trimmed = reply.trim();
-        return !trimmed.startsWith("AI 服务暂未配置")
-                && !trimmed.startsWith("AI 调用失败")
-                && !trimmed.startsWith("AI 返回")
-                && !trimmed.startsWith("AI 输出被")
-                && !trimmed.startsWith("AI 只返回了")
-                && trimmed.length() >= 80;
+        return trimmed.length() >= 80
+                && !com.ai.daily.newsradar.NewsRadarRuleEngine.containsBannedAdviceWord(trimmed);
     }
 
     /** 工作日盘后自动为开启定时推送的用户发送持仓体检（按用户+渠道+日期幂等防重）。 */

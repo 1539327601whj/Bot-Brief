@@ -1289,14 +1289,9 @@ public class PreMarketEtfService {
     }
 
     private static boolean isUsableAiSummary(String reply) {
-        if (reply == null || reply.isBlank()) return false;
+        if (AiClientService.isErrorReply(reply)) return false;
         String trimmed = reply.trim();
-        if (trimmed.length() < 80 || PreMarketEtfEngine.containsBannedWord(trimmed)) return false;
-        return !trimmed.startsWith("AI 服务暂未配置")
-                && !trimmed.startsWith("AI 调用失败")
-                && !trimmed.startsWith("AI 返回")
-                && !trimmed.startsWith("AI 输出")
-                && !trimmed.startsWith("AI 只返回");
+        return trimmed.length() >= 80 && !PreMarketEtfEngine.containsBannedWord(trimmed);
     }
 
     private static String writeJson(Object obj) {

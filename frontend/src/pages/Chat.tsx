@@ -117,9 +117,16 @@ export default function Chat() {
           const res = await api.post('/chat', { question: q, history }, { timeout: 90000 })
           const result = res.data
           if (result.code === 200 && result.data) {
+            if (result.data.degraded) {
+              throw new Error(result.data.errorMessage || result.data.answer || 'AI 回答暂时不可用，请稍后重试')
+            }
+            const answer = typeof result.data.answer === 'string' ? result.data.answer.trim() : ''
+            if (!answer) {
+              throw new Error('AI 暂未返回有效回答，请稍后重试')
+            }
             return {
               role: 'assistant',
-              content: result.data.answer || '抱歉，未能获取有效回答',
+              content: answer,
               sources: result.data.sources || [],
             }
           }

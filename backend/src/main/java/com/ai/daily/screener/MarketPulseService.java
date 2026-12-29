@@ -971,13 +971,8 @@ public class MarketPulseService {
     }
 
     static AiEnhancement parseAiEnhancement(String rawReply) {
-        if (rawReply == null || rawReply.isBlank()) return null;
+        if (AiClientService.isErrorReply(rawReply)) return null;
         String trimmed = rawReply.trim();
-        if (trimmed.startsWith("AI 服务暂未配置") || trimmed.startsWith("AI 调用失败")
-                || trimmed.startsWith("AI 返回") || trimmed.startsWith("AI 输出")
-                || trimmed.startsWith("AI 只返回") || trimmed.startsWith("AI 暂未")) {
-            return null;
-        }
         String jsonCandidate = extractJsonObject(trimmed);
         if (jsonCandidate == null) return null;
         try {

@@ -149,6 +149,32 @@ class ChatServiceImplTest {
                 any(), nullable(LocalDateTime.class), nullable(String.class));
     }
 
+    @Test
+    void marksDegradedWhenAiReturnsErrorReplyAndStripsErrorTurnsFromHistory() {
+        when(topicSectionService.listRecent(any(LocalDate.class), anyList(), anyInt()))
+                .thenReturn(List.of(section("AI大模型", "DeepSeek 发布推理优化。")));
+        when(aiClientService.chat(anyList(), anyDouble(), anyInt()))
+                .thenReturn("AI 输出被 max_tokens 截断了，正文没留下（本次上限 2048），把这个上限调大后重试。");
+
+        ChatMessageDTO prevUser = new ChatMessageDTO();
+        prevUser.setRole("user");
+        prevUser.setContent("上一轮问题");
+        ChatMessageDTO prevBrokenAi = new ChatMessageDTO();
+        prevBrokenAi.setRole("assistant");
+        prevBrokenAi.setContent("AI 调用失败：Read timed out");
+
+        ChatResponseDTO response = service.chat("最近有哪些 AI 大模型更新？", List.of(prevUser, prevBrokenAi), 1L);
+
+        assertThat(response.getDegraded()).isTrue();
+        assertThat(response.getErrorMessage()).contains("max_tokens");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<AiClientService.AiMessage>> captor = ArgumentCaptor.forClass(List.class);
+        verify(aiClientService).chat(captor.capture(), eq(0.3), eq(2048));
+        assertThat(captor.getValue())
+                .noneMatch(m -> "assistant".equals(m.role()) && m.content().contains("AI 调用失败"));
+    }
+
     private static Page<Report> emptyPage() {
         return pageOf();
     }
