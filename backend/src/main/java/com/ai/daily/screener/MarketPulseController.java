@@ -3,8 +3,10 @@ package com.ai.daily.screener;
 import com.ai.daily.dto.Result;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.GlobalBenchmarkKlineView;
 import com.ai.daily.screener.GlobalBenchmarkKlineDTO.SyncSummaryResponse;
+import com.ai.daily.screener.MarketPulseDTO.ArchiveOutcome;
 import com.ai.daily.screener.MarketPulseDTO.PulseSnapshot;
 import com.ai.daily.screener.MarketPulseDTO.RefreshRequest;
+import com.ai.daily.screener.MarketPulseDTO.ReportPreviewView;
 import com.ai.daily.screener.MarketWatchPushSettingsDTO.PushSettingsView;
 import com.ai.daily.screener.MarketWatchPushSettingsDTO.UpdatePushSettingsRequest;
 import com.ai.daily.screener.SectorMoneyFlowDTO.ArchiveResult;
@@ -119,17 +121,30 @@ public class MarketPulseController {
         }
     }
 
+    @GetMapping("/preview-report")
+    public Result<ReportPreviewView> previewReport(
+            @RequestParam(value = "codes", required = false) List<String> codes) {
+        if (!SecurityUtils.isAdmin()) {
+            return Result.error(403, "仅管理员可预览参考日报");
+        }
+        try {
+            return Result.ok(marketPulseService.previewDailyReport(codes));
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            return Result.error(429, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("生成参考日报预览失败", e);
+            return Result.error(500, "生成参考日报预览失败：" + e.getMessage());
+        }
+    }
+
     @PostMapping("/archive")
     public Result<Map<String, Object>> archiveToday() {
         if (!SecurityUtils.isAdmin()) {
             return Result.error(403, "仅管理员可手动生成消息面日报归档");
         }
         try {
-            boolean saved = marketPulseService.archiveDailyReport("manual-admin");
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("saved", saved);
-            body.put("edition", MarketPulseService.EDITION_MARKET_PULSE);
-            return Result.ok(body);
+            ArchiveOutcome outcome = marketPulseService.archiveDailyReportWithOutcome("manual-admin");
+            return Result.ok(toArchiveBody(outcome, false));
         } catch (RuntimeException e) {
             log.error("手动归档消息面日报失败", e);
             return Result.error(500, "归档失败：" + e.getMessage());
@@ -145,24 +160,47 @@ public class MarketPulseController {
         }
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
         if (!ChinaTradingCalendar.isTradingDay(today)) {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("saved", false);
-            body.put("skipped", true);
-            body.put("reason", ChinaTradingCalendar.nonTradingReason(today));
-            body.put("edition", MarketPulseService.EDITION_MARKET_PULSE);
+            String reason = ChinaTradingCalendar.nonTradingReason(today);
+            ArchiveOutcome skippedOutcome = new ArchiveOutcome(
+                    false, MarketPulseDTO.ARCHIVE_NON_TRADING_DAY, MarketPulseService.EDITION_MARKET_PULSE,
+                    today.toString(), false, 0,
+                    "休市日跳过归档（" + reason + "）");
+            Map<String, Object> body = toArchiveBody(skippedOutcome, true);
+            body.put("reason", reason);
             return Result.ok(body);
         }
         try {
-            boolean saved = marketPulseService.archiveDailyReport(
-                    runId == null || runId.isBlank() ? "poller-daily" : runId);
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("saved", saved);
-            body.put("edition", MarketPulseService.EDITION_MARKET_PULSE);
-            return Result.ok(body);
+            String effectiveRun = (runId == null || runId.isBlank()) ? ("poller-" + today) : runId;
+            ArchiveOutcome outcome = marketPulseService.archiveDailyReportWithOutcome(effectiveRun);
+            return Result.ok(toArchiveBody(outcome, false));
         } catch (RuntimeException e) {
             log.error("定时归档消息面日报失败", e);
             return Result.error(500, "定时归档失败：" + e.getMessage());
         }
+    }
+
+    private static Map<String, Object> toArchiveBody(ArchiveOutcome outcome, boolean skipped) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (outcome == null) {
+            body.put("saved", false);
+            body.put("status", MarketPulseDTO.ARCHIVE_FAILED);
+            body.put("edition", MarketPulseService.EDITION_MARKET_PULSE);
+            body.put("journalRecorded", false);
+            body.put("journalCount", 0);
+            body.put("message", "归档未返回有效结果");
+            return body;
+        }
+        body.put("saved", outcome.saved());
+        body.put("status", outcome.status());
+        body.put("edition", outcome.edition());
+        body.put("reportDate", outcome.reportDate());
+        body.put("journalRecorded", outcome.journalRecorded());
+        body.put("journalCount", outcome.journalCount());
+        body.put("message", outcome.message());
+        if (skipped) {
+            body.put("skipped", true);
+        }
+        return body;
     }
 
     @GetMapping("/global/{symbol}/kline")

@@ -1,16 +1,28 @@
 # 项目状态
 
-> 最后更新：2026-12-28
+> 最后更新：2026-12-29
 
 ## 当前阶段
 
-2026-12-28 · 完成「股票与 ETF 投研全链路 12 项系统性治理与实盘闭环升级（ADR-044，P0-1 ~ P2-3）」：
-- **P0 止损与底座加固（5 项）**：修正代码查询 V2（`code-lookup-v2-p8`）买区/长线/海外 ETF 情景与字段错位；止损资金流前驱锚点、市场观察盘前/收盘与 Demo 隔离；加固 Python 回测沙箱 AST/`numpy` 只读代理/进程与内存限额并打通模拟盘真实信号与连续净值；禁用东财自动重试并拆分限流冷却桶，补全全站节假日门禁、推送失败封闭与普通用户开关；新增 `AiClientService.isErrorReply` 阻断报错落库，补全 `init.sql` 与 `backend/sql/README.md` 及行情页合规免责声明。
-- **P1 体验跃迁与性能重构（4 项）**：修复跨模块编译与估值冷却联动；加固持仓调仓日净值连续性、跨长假周报、同花顺解析千分位/XLSX 注音过滤与巨潮公告分流；有界化全部后端缓存与优化日期索引查询，治理前端 K 线/资金流竞态、rAF 节流与双轴零点对齐（0 硬编码色值）；重排盘后 `15:05–15:55` 调度 DAG 错峰，精简 `/portfolio` 三页签工作台与 `/news-radar` 可折叠高级筛选抽屉。
-- **P2 决策护城河闭环（3 项）**：新增 `TURNAROUND_WATCH` 底部拐点观察、成长主线筛选与 ETF Top 8 AI 横向排雷对比；K 线终端落地心理击球位虚线、可选静态 EPS PE 估值带与锚点一键设击球价+到价提醒；新增 V33 交易纪律与出入金/分红/已实现盈亏账本（联动补仓冷静期预警与周度复盘）。
-- **验证**：后端 Maven 全套单测 **1,361/1,361 PASS**（仅排除 2 个既有未改 SQL 的 Windows CRLF 换行符对比测试）；前端 `npm run test` **13/13 PASS**、`npm run build` & `check-chunk-cycles`（**49 chunks / 0 cycles**）通过；Python `unittest` **576/576 PASS**；CSS 硬编码色值扫描 **0 命中**、投研合规禁止词扫描 **0 违规**。
+2026-12-29 · 完成「市场观察、K 线终端、行业资金流、持仓自选与历史回测账本」一二阶段数据可信度治理与股票/ETF 联动升级：
+- **第一阶段 · 8 项数据正确性与可靠性修复（P0/P1）**：
+  1. **K 线防串标与规范身份绑定**：`MarketKlineTerminal.tsx` + `marketWatchHelpers.ts` 引入 `assetType + normalizedCode` 规范身份（彻底隔离 `SH000001` 上证指数与 `SZ000001/000001` 股票），切换失败/竞态时立即清空旧图与旧数据，仅在图表数据与当前标的完全匹配时开放击球价与提醒设置。
+  2. **大盘成交额防虚假放量**：`MarketPulseRuleEngine.buildTurnover` 与 `MarketPulseService.enrichTurnoverTemperature` 在沪深任一实时成交额缺失、`<=0` 或日期不一致/滞后时，禁止将昨日全天成交额代入盘中时间曲线推算放缩量、全天预估与量能温度，改为 `historicalFallback=true` + 独立标注历史参考值。
+  3. **资金流降级态透传与防混入**：`SectorMoneyFlowService` 与 `MarketPulseService` 透传交易日、采集时间与降级状态（`LIVE`/`FALLBACK_HISTORY`/`ALL_ZERO_INIT`/`UNAVAILABLE`），昨日归档与冷启动全零数据严禁冒充今日实时净流入（同步保护前端卡片与日报 Markdown）。
+  4. **正式回测账本定稿门禁与盘中参考预览**：确立正式收盘归档为默认池信号唯一写入入口（阻断 `15:00:20` 盘中哨兵、普通刷新、盘中手动归档、周末/节假日访问抢先写入或覆写已定稿信号），保留池外自选 ETF 盘后 `>=15:05` `INSERT IGNORE` 跟踪；解耦 `T+1/T+3/T+5` 历史结算并强制精确交易日基准对齐（严禁行情缺失顺延基准）；校验 `sh000001` 与各 ETF 真实收盘报价时间（不再仅信系统日期回退）；修复固定 `"manual-admin"` 跨日去重键冲突并由数据库校验已定稿状态；统一前后端与 `automation/scripts/market_pulse_sync.py` 处理 6 种真实归档状态（`SAVED`/`ALREADY_FINALIZED`/`NOT_CLOSED`/`NON_TRADING_DAY`/`DATA_NOT_READY`/`FAILED`，Python 端补退避防刷）；新增只读 `GET /api/market-pulse/preview-report` 盘中参考预览。
+  5. **午休/盘前自动恢复与全链路竞态保护**：`MarketWatch.tsx` 移除 `marketStatus !== 'TRADING'` 阻塞，按北京时间阶段切换与节流 `visibilitychange` 自动补刷大盘、顶栏盘中/盘前简报、行业资金流与个人持仓自选；将 `loadPulse`、后台任务回调及 `onSuccess` 缓存全部收敛到统一 `commitSnapshotIfFresh`（校验账号、自选签名、请求序号、任务批次与生成时间）。
+  6. **PE 估值低位与价格低位严格分离**：`MarketPulseRuleEngine.evaluateQuadrant` 向后兼容新增 `metricBasis`（`PE_PERCENTILE`/`PRICE_1Y`/`NONE`）与 `priceZone`（不改动既有 `35/75` 与 `30/80` 阈值），无 PE 价格回退不再混入 `UNDERVALUED` 或「长线低估区」，前后端筛选、计数、标签与因子文案全面分离。
+  7. **到价提醒真实状态与已停用不自动重启**：`WatchlistService` 保持数组返回契约并附加 `priceAlertStatus`/`priceAlertMessage`/`priceAlertId`/`externalPushReady`/`externalPushNote`，完整区分 `CREATED`/`ALREADY_ACTIVE`/`EXISTING_DISABLED`/`FAILED`，禁止吞异常假成功；`MarketKlineTerminal.tsx` 与 `PortfolioAnalyticsSection.tsx` 均不自动重启用户主动停用的提醒，改为明确提示并提供「重新启用提醒 / 保持关闭」按钮，同时如实提示总推送开关状态。
+  8. **动态默认池与三态云端持仓防静默截断**：前端移除默认池硬编码、改由后端返回元数据与 `normalizeCustomCodesWithMeta` 先剔除 16 只默认池再限量 15 只；区分云端「有持仓 / 已清仓 / 查询失败」三态（清仓绝不复活 `localStorage` 旧持仓）；实盘持仓优先入池、超限明示截断列表、达上限拦截添加。
+- **第二阶段 · 2 项股票与 ETF 联动增强**：
+  1. **行业资金流 → 代表股 → 关联 ETF 联动**：`SectorMoneyFlowPanel.tsx` 将新浪 `leaderSymbol` 规范化剥离前缀并保留市场与 `STOCK` 类型（拒绝指数代码），点击行业「代表股」或关联 ETF 均可打开 `MarketKlineTerminal` 并在侧栏同组切换代表股与关联 ETF。
+  2. **「我的股票与 ETF」实时观察区**：新增紧凑可折叠组件 `PersonalWatchStrip.tsx` 嵌入 `/market-watch`，按 `rawCode` 合并云端持仓与云端自选（兼容个股与 ETF，不将个股送入 ETF 专用研判规则），支持股票/ETF/近击球价筛选、异动/涨跌/浮盈/距击球价排序及直达 K 线、代码查询与提醒管理，并与手动/自动刷新及击球价保存联动。
+- **未改事项（有意保持不变）**：未修改任何筛选/估值阈值、限流冷却策略、SQL 迁移顺序（0 DDL 变更）与 React `manualChunks`；第三、四阶段仅输出设计方案与只读数据覆盖评估，未改动既有评分引擎与历史账本存量记录。
+- **验证**：后端定向 9 组单测 **60/60 PASS**、全套 Maven 单测 **1,377/1,377 PASS**（仅 2 个未改 SQL 的 Windows CRLF 既有对比测试）；前端 `npm run test` **23/23 PASS**、`npm run build` & `check-chunk-cycles`（**49 chunks / 0 cycles**）通过；Python `unittest` **578/578 PASS**；CSS 新增改动 **0 硬编码色值**、投研合规禁止词 **0 违规**。
 
 ## 已完成
+
+- 2026-12-29：完成「市场观察、K 线终端、行业资金流、持仓自选与历史回测账本」一二阶段数据可信度修复（8 项）与股票/ETF 联动增强（2 项），并输出三四阶段设计方案与只读数据覆盖评估（零 DDL 变更、零阈值/限流修改、全量 DTO 向后兼容）。
 
 - 2026-12-28：完成「股票与 ETF 投研全链路 12 项系统性治理与实盘闭环升级（ADR-044）」：
   - **P0（算法纠偏、防污染、沙箱加固、限流/控制面与合规）**：升级代码查询 V2 至 `code-lookup-v2-p8` 并更新 `code_lookup_analysis_rules.md`；修复 `MarketFlowRepository`/`PreMarketEtfService`/`MarketPulse*` 数据污染与 Demo 隔离；加固 `sandbox_ast.py`/`engine.py`/`sandbox_runner.py`/`PythonSandboxExecutor` 与 `BacktestDataService`/`PaperTradingService`；禁用 `MarketHttpClientConfig` 自动重试并细化 `MarketProviders` 冷却桶，全链路补齐 `ChinaTradingCalendar` 节假日门禁与 `FAIL_CLOSED` 推送闸门；拦截 AI 错误文案落库并同步 `init.sql` 与 `backend/sql/README.md`。

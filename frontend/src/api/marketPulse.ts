@@ -46,6 +46,10 @@ export interface TurnoverView {
   percentile1Y?: number | null
   temperatureCode?: string | null
   temperatureLabel?: string | null
+  historicalFallback?: boolean
+  referenceAmountYi?: number | null
+  referenceDate?: string | null
+  referenceNote?: string | null
 }
 
 export interface StyleCompareView {
@@ -72,12 +76,19 @@ export interface PulseNewsItem {
   impactNote: string
 }
 
+export type NetInflowStatus = 'LIVE' | 'FALLBACK_HISTORY' | 'ALL_ZERO_INIT' | 'UNAVAILABLE'
+
 export interface MarketOverview {
   indices: IndexCard[]
   globalBenchmarks: GlobalBenchmarkCard[]
   breadth: BreadthView
   turnover: TurnoverView
   netInflowYi: number | null
+  netInflowDate?: string | null
+  netInflowCapturedAt?: string | null
+  netInflowStatus?: NetInflowStatus | string | null
+  netInflowNote?: string | null
+  netInflowReferenceYi?: number | null
   styleCompare: StyleCompareView
   marketHeadline: string
   spotlightNews: PulseNewsItem[]
@@ -90,6 +101,8 @@ export interface SignalSummary {
   waitCount: number
 }
 
+export type QuadrantMetricBasis = 'PE_PERCENTILE' | 'PRICE_1Y' | 'NONE'
+
 export interface ValuationQuadrantView {
   quadrantCode: 'LOW_BULLISH' | 'LOW_ACCUMULATE' | 'HIGH_HARVEST' | 'HIGH_DEFEND' | 'MID_OBSERVE' | 'UNAVAILABLE'
   quadrantLabel: string
@@ -99,6 +112,8 @@ export interface ValuationQuadrantView {
   valuationSource: string | null
   pricePercentile1Y: number | null
   actionHint: string
+  metricBasis?: QuadrantMetricBasis
+  priceZone?: 'LOW' | 'MID' | 'HIGH' | 'UNKNOWN'
 }
 
 export interface PremiumRiskView {
@@ -187,6 +202,38 @@ export interface PulseSnapshot {
   sentinelStatus: SentinelStatusView | null
   degradations: string[]
   disclaimer: string
+  maxCustomCodes?: number
+  truncatedCustomCodes?: string[]
+}
+
+export type ArchiveStatus =
+  | 'SAVED'
+  | 'ALREADY_FINALIZED'
+  | 'NOT_CLOSED'
+  | 'NON_TRADING_DAY'
+  | 'DATA_NOT_READY'
+  | 'FAILED'
+
+export interface ArchiveDailyResult {
+  saved: boolean
+  status?: ArchiveStatus
+  edition: string
+  reportDate?: string
+  journalRecorded?: boolean
+  journalCount?: number
+  message?: string
+}
+
+export interface ReportPreviewView {
+  title: string
+  reportDate: string
+  marketStatus: string
+  marketStatusLabel: string
+  generatedAt: string
+  summary: string
+  markdown: string
+  canFinalizeArchive: boolean
+  archiveBlockReason: string | null
 }
 
 export interface EtfSearchCandidate {
@@ -211,8 +258,17 @@ export async function refreshMarketPulse(customCodes: string[] = []) {
 }
 
 export async function archiveDailyMarketPulse() {
-  const res = await api.post<{ code: number; message?: string; data?: { saved: boolean; edition: string } }>(
+  const res = await api.post<{ code: number; message?: string; data?: ArchiveDailyResult }>(
     '/market-pulse/archive',
+  )
+  return res.data
+}
+
+export async function previewDailyMarketPulse(customCodes: string[] = []) {
+  const params = customCodes.length > 0 ? { codes: customCodes.join(',') } : undefined
+  const res = await api.get<{ code: number; message?: string; data?: ReportPreviewView }>(
+    '/market-pulse/preview-report',
+    { params },
   )
   return res.data
 }

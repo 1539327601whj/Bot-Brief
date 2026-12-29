@@ -51,13 +51,36 @@ public final class MarketPulseDTO {
             List<PulseNewsItem> liveFeed,
             SentinelStatusView sentinelStatus,
             List<String> degradations,
-            String disclaimer
+            String disclaimer,
+            Integer maxCustomCodes,
+            List<String> truncatedCustomCodes
     ) {
+        /** 向后兼容既有 14 参构造器。 */
+        public PulseSnapshot(
+                String generatedAt,
+                String marketDate,
+                String weekdayLabel,
+                String marketStatus,
+                String marketStatusLabel,
+                String analysisMode,
+                boolean fromCache,
+                MarketOverview overview,
+                SignalSummary signalSummary,
+                List<EtfPulseCard> etfs,
+                List<PulseNewsItem> liveFeed,
+                SentinelStatusView sentinelStatus,
+                List<String> degradations,
+                String disclaimer) {
+            this(generatedAt, marketDate, weekdayLabel, marketStatus, marketStatusLabel,
+                    analysisMode, fromCache, overview, signalSummary, etfs, liveFeed,
+                    sentinelStatus, degradations, disclaimer, 15, List.of());
+        }
+
         public PulseSnapshot withFromCache(boolean cached) {
             return new PulseSnapshot(
                     generatedAt, marketDate, weekdayLabel, marketStatus, marketStatusLabel,
                     analysisMode, cached, overview, signalSummary, etfs, liveFeed,
-                    sentinelStatus, degradations, disclaimer);
+                    sentinelStatus, degradations, disclaimer, maxCustomCodes, truncatedCustomCodes);
         }
 
         public PulseSnapshot withSentinelAndTracks(
@@ -65,7 +88,7 @@ public final class MarketPulseDTO {
             return new PulseSnapshot(
                     generatedAt, marketDate, weekdayLabel, marketStatus, marketStatusLabel,
                     analysisMode, fromCache, overview, signalSummary, enrichedEtfs, liveFeed,
-                    sentinel, degradations, disclaimer);
+                    sentinel, degradations, disclaimer, maxCustomCodes, truncatedCustomCodes);
         }
 
         public PulseSnapshot withTurnover(TurnoverView turnover) {
@@ -73,7 +96,15 @@ public final class MarketPulseDTO {
             return new PulseSnapshot(
                     generatedAt, marketDate, weekdayLabel, marketStatus, marketStatusLabel,
                     analysisMode, fromCache, overview.withTurnover(turnover), signalSummary, etfs, liveFeed,
-                    sentinelStatus, degradations, disclaimer);
+                    sentinelStatus, degradations, disclaimer, maxCustomCodes, truncatedCustomCodes);
+        }
+
+        public PulseSnapshot withCustomCodeLimits(int maxCodes, List<String> truncated) {
+            return new PulseSnapshot(
+                    generatedAt, marketDate, weekdayLabel, marketStatus, marketStatusLabel,
+                    analysisMode, fromCache, overview, signalSummary, etfs, liveFeed,
+                    sentinelStatus, degradations, disclaimer,
+                    maxCodes, truncated == null ? List.of() : List.copyOf(truncated));
         }
     }
 
@@ -86,12 +117,33 @@ public final class MarketPulseDTO {
             BigDecimal netInflowYi,
             StyleCompareView styleCompare,
             String marketHeadline,
-            List<PulseNewsItem> spotlightNews
+            List<PulseNewsItem> spotlightNews,
+            String netInflowDate,
+            String netInflowCapturedAt,
+            String netInflowStatus,
+            String netInflowNote,
+            BigDecimal netInflowReferenceYi
     ) {
+        /** 向后兼容既有 8 参构造器。 */
+        public MarketOverview(
+                List<IndexCard> indices,
+                List<GlobalBenchmarkCard> globalBenchmarks,
+                BreadthView breadth,
+                TurnoverView turnover,
+                BigDecimal netInflowYi,
+                StyleCompareView styleCompare,
+                String marketHeadline,
+                List<PulseNewsItem> spotlightNews) {
+            this(indices, globalBenchmarks, breadth, turnover, netInflowYi, styleCompare,
+                    marketHeadline, spotlightNews, null, null,
+                    netInflowYi != null ? "LIVE" : "UNAVAILABLE", null, null);
+        }
+
         public MarketOverview withTurnover(TurnoverView nextTurnover) {
             return new MarketOverview(
                     indices, globalBenchmarks, breadth, nextTurnover,
-                    netInflowYi, styleCompare, marketHeadline, spotlightNews);
+                    netInflowYi, styleCompare, marketHeadline, spotlightNews,
+                    netInflowDate, netInflowCapturedAt, netInflowStatus, netInflowNote, netInflowReferenceYi);
         }
     }
 
@@ -146,8 +198,31 @@ public final class MarketPulseDTO {
             BigDecimal vsMa20Ratio,
             BigDecimal percentile1Y,
             String temperatureCode,
-            String temperatureLabel
+            String temperatureLabel,
+            boolean historicalFallback,
+            BigDecimal referenceAmountYi,
+            String referenceDate,
+            String referenceNote
     ) {
+        /** 兼容旧 12 参构造器。 */
+        public TurnoverView(
+                BigDecimal totalAmountYi,
+                BigDecimal bjAmountYi,
+                BigDecimal prevAmountYi,
+                BigDecimal changeVsPrevYi,
+                String changeDirection,
+                String changeLabel,
+                boolean intradayEstimated,
+                BigDecimal estimatedFullDayYi,
+                BigDecimal vsMa20Ratio,
+                BigDecimal percentile1Y,
+                String temperatureCode,
+                String temperatureLabel) {
+            this(totalAmountYi, bjAmountYi, prevAmountYi, changeVsPrevYi, changeDirection, changeLabel,
+                    intradayEstimated, estimatedFullDayYi, vsMa20Ratio, percentile1Y,
+                    temperatureCode, temperatureLabel, false, null, null, null);
+        }
+
         /** 兼容旧 6 参构造器。 */
         public TurnoverView(
                 BigDecimal totalAmountYi,
@@ -157,7 +232,7 @@ public final class MarketPulseDTO {
                 String changeLabel,
                 boolean intradayEstimated) {
             this(totalAmountYi, null, prevAmountYi, changeVsPrevYi, changeDirection, changeLabel,
-                    intradayEstimated, null, null, null, null, null);
+                    intradayEstimated, null, null, null, null, null, false, null, null, null);
         }
 
         public TurnoverView withTemperature(
@@ -168,7 +243,8 @@ public final class MarketPulseDTO {
             return new TurnoverView(
                     totalAmountYi, bjAmountYi, prevAmountYi, changeVsPrevYi,
                     changeDirection, changeLabel, intradayEstimated, estimatedFullDayYi,
-                    nextVsMa20Ratio, nextPercentile1Y, nextTempCode, nextTempLabel);
+                    nextVsMa20Ratio, nextPercentile1Y, nextTempCode, nextTempLabel,
+                    historicalFallback, referenceAmountYi, referenceDate, referenceNote);
         }
     }
 
@@ -229,7 +305,11 @@ public final class MarketPulseDTO {
         }
     }
 
-    /** 功能 1：「消息面 × 估值分位」四象限共振视图。 */
+    public static final String METRIC_BASIS_PE = "PE_PERCENTILE";
+    public static final String METRIC_BASIS_PRICE_1Y = "PRICE_1Y";
+    public static final String METRIC_BASIS_NONE = "NONE";
+
+    /** 功能 1：「消息面 × 估值/价格位置」四象限共振视图（明确区分 PE 估值分位与价格历史分位）。 */
     public record ValuationQuadrantView(
             String quadrantCode,
             String quadrantLabel,
@@ -238,8 +318,26 @@ public final class MarketPulseDTO {
             BigDecimal pePercentile,
             String valuationSource,
             BigDecimal pricePercentile1Y,
-            String actionHint
+            String actionHint,
+            String metricBasis,
+            String priceZone
     ) {
+        /** 兼容旧 8 参构造器。 */
+        public ValuationQuadrantView(
+                String quadrantCode,
+                String quadrantLabel,
+                String valuationZone,
+                BigDecimal peTtm,
+                BigDecimal pePercentile,
+                String valuationSource,
+                BigDecimal pricePercentile1Y,
+                String actionHint) {
+            this(quadrantCode, quadrantLabel, valuationZone, peTtm, pePercentile,
+                    valuationSource, pricePercentile1Y, actionHint,
+                    pePercentile != null ? METRIC_BASIS_PE
+                            : (pricePercentile1Y != null ? METRIC_BASIS_PRICE_1Y : METRIC_BASIS_NONE),
+                    pePercentile == null && pricePercentile1Y != null ? valuationZone : "UNKNOWN");
+        }
     }
 
     /** 功能 2：ETF 实时 IOPV 参考净值与场内折溢价三级风控灯。 */
@@ -315,6 +413,39 @@ public final class MarketPulseDTO {
     /** 手动刷新或带自选 ETF 请求体。 */
     public record RefreshRequest(
             List<String> codes
+    ) {
+    }
+
+    public static final String ARCHIVE_SAVED = "SAVED";
+    public static final String ARCHIVE_ALREADY_FINALIZED = "ALREADY_FINALIZED";
+    public static final String ARCHIVE_NOT_CLOSED = "NOT_CLOSED";
+    public static final String ARCHIVE_NON_TRADING_DAY = "NON_TRADING_DAY";
+    public static final String ARCHIVE_DATA_NOT_READY = "DATA_NOT_READY";
+    public static final String ARCHIVE_FAILED = "FAILED";
+
+    /** 正式日报与回测账本归档结果（保留 saved 字段兼容旧客户端，同时提供明确业务状态）。 */
+    public record ArchiveOutcome(
+            boolean saved,
+            String status,
+            String edition,
+            String reportDate,
+            boolean journalRecorded,
+            int journalCount,
+            String message
+    ) {
+    }
+
+    /** 盘中/任意时段只读参考日报预览（零落库、零写入回测账本）。 */
+    public record ReportPreviewView(
+            String title,
+            String reportDate,
+            String marketStatus,
+            String marketStatusLabel,
+            String generatedAt,
+            String summary,
+            String markdown,
+            boolean canFinalizeArchive,
+            String archiveBlockReason
     ) {
     }
 }

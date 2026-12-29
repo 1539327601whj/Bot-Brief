@@ -53,28 +53,36 @@ public class MarketPulseJournalService {
     }
 
     /**
-     * 幂等写入当日 ETF 信号账本（同一交易日同一 ETF 更新最新收盘信号与基准价）。
+     * 幂等写入交易日 ETF 信号账本（仅写一次，禁止后续刷新或重复触发覆盖已定稿信号）。
      */
     public void recordDailySignals(LocalDate marketDate, List<EtfPulseCard> cards) {
-        if (jdbcTemplate == null || marketDate == null || cards == null || cards.isEmpty()) return;
+        recordSignalsIfAbsent(marketDate, cards);
+    }
+
+    /**
+     * 写一次（INSERT IGNORE）记录交易日收盘 ETF 信号，严格校验交易日且绝不覆盖已存在记录。
+     *
+     * @return 本次实际新写入的信号条数
+     */
+    public int recordSignalsIfAbsent(LocalDate marketDate, List<EtfPulseCard> cards) {
+        if (jdbcTemplate == null || marketDate == null || cards == null || cards.isEmpty()) return 0;
+        if (!ChinaTradingCalendar.isTradingDay(marketDate)) {
+            log.debug("拦截非交易日 {} 写入 ETF 消息面回测账本", marketDate);
+            return 0;
+        }
+        int inserted = 0;
         try {
             for (EtfPulseCard card : cards) {
-                if (card.code() == null || card.code().isBlank()) continue;
+                if (card == null || card.code() == null || card.code().isBlank()) continue;
+                if (card.price() == null || card.price().signum() <= 0) continue;
                 PulseNewsItem lead = card.news() == null || card.news().isEmpty() ? null : card.news().get(0);
                 String leadTitle = lead == null ? null : MarketPulseRuleEngine.truncateText(lead.title(), 480);
                 String leadTier = lead == null ? null : lead.tier();
-                jdbcTemplate.update("""
-                                INSERT INTO market_pulse_signal_journal
+                int affected = jdbcTemplate.update("""
+                                INSERT IGNORE INTO market_pulse_signal_journal
                                     (signal_date, etf_code, etf_name, signal_type, sentiment_score,
                                      base_price, lead_news_title, lead_news_tier)
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                                ON DUPLICATE KEY UPDATE
-                                    etf_name = VALUES(etf_name),
-                                    signal_type = VALUES(signal_type),
-                                    sentiment_score = VALUES(sentiment_score),
-                                    base_price = COALESCE(VALUES(base_price), base_price),
-                                    lead_news_title = COALESCE(VALUES(lead_news_title), lead_news_title),
-                                    lead_news_tier = COALESCE(VALUES(lead_news_tier), lead_news_tier)
                                 """,
                         Date.valueOf(marketDate),
                         card.code(),
@@ -85,9 +93,26 @@ public class MarketPulseJournalService {
                         leadTitle,
                         leadTier
                 );
+                if (affected > 0) inserted++;
             }
         } catch (Exception e) {
             log.warn("写入 ETF 消息面历史回测账本失败（不影响主流程）：{}", e.getMessage());
+        }
+        return inserted;
+    }
+
+    /** 检查指定交易日是否已有已落库的官方信号记录。 */
+    public boolean hasJournalForDate(LocalDate marketDate) {
+        if (jdbcTemplate == null || marketDate == null) return false;
+        try {
+            Integer cnt = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM market_pulse_signal_journal WHERE signal_date = ?",
+                    Integer.class,
+                    Date.valueOf(marketDate));
+            return cnt != null && cnt > 0;
+        } catch (Exception e) {
+            log.debug("检查历史回测账本日期跳过 {}：{}", marketDate, e.getMessage());
+            return false;
         }
     }
 
@@ -173,28 +198,40 @@ public class MarketPulseJournalService {
 
     /**
      * 纯函数：根据同源前复权日线序列为单条历史信号计算 T+1 / T+3 / T+5 涨跌幅。
+     * 严格要求基准交易日精确命中，且 T+N 目标日与交易日历严格对齐，杜绝缺行导致的基准顺延或周期错位。
      */
     static JournalRow trySettleRow(JournalRow row, List<PricePositionCalculator.Bar> bars) {
-        if (row == null || bars == null || bars.size() < 2) return row;
+        if (row == null || row.signalDate() == null || bars == null || bars.size() < 2) return row;
         if (row.t1ReturnPct() != null && row.t3ReturnPct() != null && row.t5ReturnPct() != null) {
             return row;
         }
+        LocalDate expectedBaseDate = ChinaTradingCalendar.isTradingDay(row.signalDate())
+                ? row.signalDate()
+                : ChinaTradingCalendar.nextOrSameTradingDay(row.signalDate());
+
         int baseIdx = -1;
         for (int i = 0; i < bars.size(); i++) {
             LocalDate d = bars.get(i).date();
-            if (d != null && !d.isBefore(row.signalDate())) {
-                // 对齐信号当日（或非交易日顺延的首个交易日）
+            if (d == null) continue;
+            if (d.equals(expectedBaseDate)) {
                 baseIdx = i;
                 break;
+            }
+            if (d.isAfter(expectedBaseDate)) {
+                // 基准交易日缺失：严禁顺延到下一交易日导致 T+1 错位
+                return row;
             }
         }
         if (baseIdx < 0) return row;
         BigDecimal baseClose = bars.get(baseIdx).close();
         if (baseClose == null || baseClose.signum() <= 0) return row;
 
-        BigDecimal t1 = row.t1ReturnPct() != null ? row.t1ReturnPct() : forwardReturn(bars, baseIdx, 1, baseClose);
-        BigDecimal t3 = row.t3ReturnPct() != null ? row.t3ReturnPct() : forwardReturn(bars, baseIdx, 3, baseClose);
-        BigDecimal t5 = row.t5ReturnPct() != null ? row.t5ReturnPct() : forwardReturn(bars, baseIdx, 5, baseClose);
+        BigDecimal t1 = row.t1ReturnPct() != null ? row.t1ReturnPct()
+                : forwardReturn(bars, expectedBaseDate, baseIdx, 1, baseClose);
+        BigDecimal t3 = row.t3ReturnPct() != null ? row.t3ReturnPct()
+                : forwardReturn(bars, expectedBaseDate, baseIdx, 3, baseClose);
+        BigDecimal t5 = row.t5ReturnPct() != null ? row.t5ReturnPct()
+                : forwardReturn(bars, expectedBaseDate, baseIdx, 5, baseClose);
 
         if (t1 == row.t1ReturnPct() && t3 == row.t3ReturnPct() && t5 == row.t5ReturnPct()) {
             return row;
@@ -204,14 +241,41 @@ public class MarketPulseJournalService {
     }
 
     private static BigDecimal forwardReturn(
-            List<PricePositionCalculator.Bar> bars, int baseIdx, int offset, BigDecimal baseClose) {
-        int targetIdx = baseIdx + offset;
-        if (targetIdx >= bars.size()) return null;
-        BigDecimal targetClose = bars.get(targetIdx).close();
-        if (targetClose == null || targetClose.signum() <= 0) return null;
-        return targetClose.subtract(baseClose)
-                .multiply(HUNDRED)
-                .divide(baseClose, 2, RoundingMode.HALF_UP);
+            List<PricePositionCalculator.Bar> bars,
+            LocalDate baseDate,
+            int baseIdx,
+            int tradingDayOffset,
+            BigDecimal baseClose) {
+        LocalDate expectedTargetDate = addTradingDays(baseDate, tradingDayOffset);
+        for (int i = baseIdx + 1; i < bars.size(); i++) {
+            LocalDate d = bars.get(i).date();
+            if (d == null) continue;
+            if (d.equals(expectedTargetDate)) {
+                BigDecimal targetClose = bars.get(i).close();
+                if (targetClose == null || targetClose.signum() <= 0) return null;
+                return targetClose.subtract(baseClose)
+                        .multiply(HUNDRED)
+                        .divide(baseClose, 2, RoundingMode.HALF_UP);
+            }
+            if (d.isAfter(expectedTargetDate)) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    static LocalDate addTradingDays(LocalDate baseDate, int offset) {
+        LocalDate cur = baseDate;
+        int remaining = offset;
+        int guard = 0;
+        while (remaining > 0 && guard < 40) {
+            cur = cur.plusDays(1);
+            guard++;
+            if (ChinaTradingCalendar.isTradingDay(cur)) {
+                remaining--;
+            }
+        }
+        return cur;
     }
 
     /**

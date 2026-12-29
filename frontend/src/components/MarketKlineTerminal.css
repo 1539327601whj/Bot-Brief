@@ -588,6 +588,22 @@
   color: var(--kterm-up);
 }
 
+.mp-kterm-banner.is-warn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--kterm-amber-soft, rgba(var(--amber-rgb), 0.14));
+  color: var(--kterm-amber);
+}
+
+.mp-kterm-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* 第三行实时十字线 OHLC + MA 读数 HUD */
 .mp-kterm-hud {
   display: flex;

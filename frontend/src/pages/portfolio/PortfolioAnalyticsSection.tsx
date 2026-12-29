@@ -118,6 +118,14 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
   const [watchNote, setWatchNote] = useState('')
   const [watchAutoAlert, setWatchAutoAlert] = useState(true)
   const [savingWatch, setSavingWatch] = useState(false)
+  const [disabledAlertPrompt, setDisabledAlertPrompt] = useState<{
+    alertId: number | null
+    code: string
+    priceText: string
+    message: string
+    externalPushNote: string | null
+  } | null>(null)
+  const [enablingDisabledAlert, setEnablingDisabledAlert] = useState(false)
 
   // #8 巨潮官方公告防雷雷达
   const weeklyAiTask = useBackgroundTask<WeeklyReviewView>(PORTFOLIO_WEEKLY_AI_TASK)
@@ -286,30 +294,80 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
       return
     }
     setSavingWatch(true)
+    setDisabledAlertPrompt(null)
     onError('')
     try {
+      const wantAlert = Boolean(watchAutoAlert && targetNum)
       const list = await upsertPortfolioWatchlist({
         rawCode: cleanCode,
         name: watchName.trim() || undefined,
         note: watchNote.trim() || undefined,
         targetBuyPrice: targetNum,
-        createPriceAlert: Boolean(watchAutoAlert && targetNum),
+        createPriceAlert: wantAlert,
       })
       setWatchlist(list)
       setWatchCode('')
       setWatchName('')
       setWatchTargetPrice('')
       setWatchNote('')
-      onNotify(
-        watchAutoAlert && targetNum
-          ? `已将 ${cleanCode} 加入云端自选，并同步建立现价跌破 ¥${targetNum} 条件闹钟`
-          : `已将 ${cleanCode} 加入云端自选观察池`,
-      )
-      if (watchAutoAlert && targetNum) await loadAnalytics()
+
+      if (!wantAlert) {
+        onNotify(`已将 ${cleanCode} 加入云端自选观察池`)
+      } else {
+        const savedItem = list.find((w) => w.rawCode.toUpperCase() === cleanCode.toUpperCase())
+        const status = savedItem?.priceAlertStatus
+        const pushSuffix =
+          savedItem?.externalPushReady === false && savedItem.externalPushNote
+            ? `（${savedItem.externalPushNote}）`
+            : ''
+        if (status === 'CREATED') {
+          onNotify(`已将 ${cleanCode} 加入云端自选，并创建现价跌破 ¥${targetNum} 到价提醒${pushSuffix}`)
+          await loadAnalytics()
+        } else if (status === 'ALREADY_ACTIVE') {
+          onNotify(`已将 ${cleanCode} 保存至云端自选（¥${targetNum} 已有生效中的到价提醒，无需重复创建）${pushSuffix}`)
+          await loadAnalytics()
+        } else if (status === 'EXISTING_DISABLED') {
+          setDisabledAlertPrompt({
+            alertId: savedItem?.priceAlertId ?? null,
+            code: cleanCode,
+            priceText: `¥${targetNum}`,
+            message:
+              savedItem?.priceAlertMessage ||
+              `击球价 ¥${targetNum} 已保存，但该价位已存在一条已停用的提醒，目前不会触发通知。`,
+            externalPushNote:
+              savedItem?.externalPushReady === false ? (savedItem.externalPushNote ?? null) : null,
+          })
+          await loadAnalytics()
+        } else {
+          onError(
+            savedItem?.priceAlertMessage ||
+              `${cleanCode} 已加入云端自选，但到价提醒创建失败，请前往「预警闹钟」手动核对`,
+          )
+        }
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : '保存自选标的失败')
     } finally {
       setSavingWatch(false)
+    }
+  }
+
+  async function handleEnableDisabledWatchAlert() {
+    if (!disabledAlertPrompt?.alertId || enablingDisabledAlert) return
+    setEnablingDisabledAlert(true)
+    onError('')
+    try {
+      await togglePortfolioAlert(disabledAlertPrompt.alertId, true)
+      const pushSuffix = disabledAlertPrompt.externalPushNote
+        ? `（${disabledAlertPrompt.externalPushNote}）`
+        : ''
+      onNotify(`已重新启用 ${disabledAlertPrompt.code} 在 ${disabledAlertPrompt.priceText} 的到价提醒${pushSuffix}`)
+      setDisabledAlertPrompt(null)
+      await loadAnalytics()
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '重新启用提醒失败，请稍后重试')
+    } finally {
+      setEnablingDisabledAlert(false)
     }
   }
 
@@ -1441,6 +1499,45 @@ export default function PortfolioAnalyticsSection({ holdings, readOnly, refreshT
                 {savingWatch ? '保存中…' : '+ 加入云端自选'}
               </button>
             </form>
+          )}
+
+          {disabledAlertPrompt && (
+            <div
+              className="pf-banner pf-banner-warn"
+              role="status"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              <span>
+                ⚠️ {disabledAlertPrompt.message}
+                {disabledAlertPrompt.externalPushNote ? `（${disabledAlertPrompt.externalPushNote}）` : ''}
+              </span>
+              <span style={{ display: 'inline-flex', gap: 8 }}>
+                {disabledAlertPrompt.alertId != null && (
+                  <button
+                    type="button"
+                    className="pf-btn pf-btn-sm pf-btn-primary"
+                    disabled={enablingDisabledAlert}
+                    onClick={() => void handleEnableDisabledWatchAlert()}
+                  >
+                    {enablingDisabledAlert ? '启用中…' : '重新启用提醒'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="pf-btn pf-btn-sm"
+                  onClick={() => setDisabledAlertPrompt(null)}
+                >
+                  保持关闭
+                </button>
+              </span>
+            </div>
           )}
 
           {watchlistLoading && watchlist.length === 0 ? (

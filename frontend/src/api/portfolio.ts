@@ -799,6 +799,12 @@ export interface LookthroughResponse {
   summaryNote: string
 }
 
+export type WatchlistPriceAlertStatus =
+  | 'CREATED'
+  | 'ALREADY_ACTIVE'
+  | 'EXISTING_DISABLED'
+  | 'FAILED'
+
 export interface WatchlistItemView {
   id: number
   rawCode: string
@@ -812,6 +818,11 @@ export interface WatchlistItemView {
   distanceToTargetPct: number | null
   reachedTarget: boolean
   updatedAt: string | null
+  priceAlertStatus?: WatchlistPriceAlertStatus | null
+  priceAlertMessage?: string | null
+  priceAlertId?: number | null
+  externalPushReady?: boolean | null
+  externalPushNote?: string | null
 }
 
 export interface UpsertWatchlistRequest {

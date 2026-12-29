@@ -207,6 +207,12 @@
   color: var(--danger);
 }
 
+.mp-banner-warn {
+  border: 1px solid rgba(var(--warning-rgb), 0.38);
+  background: rgba(var(--warning-rgb), 0.1);
+  color: var(--warning);
+}
+
 .mp-inline-retry {
   padding: 4px 12px;
   border: 1px solid rgba(var(--danger-rgb), 0.4);
@@ -319,6 +325,16 @@
 .mp-netflow-label {
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.mp-netflow-box.is-degraded .mp-netflow-degraded-title {
+  color: var(--warning);
+  font-size: 13px;
+  font-weight: 680;
+}
+
+.mp-turnover-sub.is-warn {
+  color: var(--warning);
 }
 
 /* 6 张大盘指数卡片（红涨绿跌清透渐变底，参考同花顺视觉） */
@@ -1219,6 +1235,12 @@
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text-muted);
+}
+
+.mp-quad-pill.quad-price-only {
+  border: 1px solid rgba(var(--warning-rgb), 0.42);
+  background: rgba(var(--warning-rgb), 0.11);
+  color: var(--warning);
 }
 
 .mp-prem-pill.prem-danger {
@@ -2334,6 +2356,306 @@
   border-color: rgba(var(--accent-rgb), 0.45);
 }
 
+/* ================= 我的股票与 ETF 紧凑实时观察区（持仓 + 自选合并） ================= */
+.mp-mywatch-card {
+  margin-bottom: 18px;
+  padding: 14px 18px;
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
+  border-radius: 16px;
+  background: linear-gradient(90deg, var(--accent-soft), rgba(var(--panel-rgb), 0.88));
+}
+
+.mp-mywatch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.mp-mywatch-head-left,
+.mp-mywatch-head-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.mp-mywatch-head-left .is-warn {
+  color: var(--warning);
+}
+
+.mp-mywatch-toggle {
+  padding: 5px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface-1);
+  color: var(--text-body-2);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mp-mywatch-toggle:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.mp-mywatch-body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.mp-mywatch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.mp-mywatch-filters,
+.mp-mywatch-sorts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mp-mywatch-sort-lbl {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mp-mywatch-chip,
+.mp-mywatch-sort-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mp-mywatch-chip.is-active,
+.mp-mywatch-sort-btn.is-active {
+  border-color: rgba(var(--accent-rgb), 0.55);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.mp-mywatch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mp-mywatch-item {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-1);
+}
+
+.mp-mywatch-item.is-reached {
+  border-color: rgba(var(--danger-rgb), 0.48);
+  background: rgba(var(--danger-rgb), 0.06);
+}
+
+.mp-mywatch-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mp-mywatch-id {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mp-mywatch-asset {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.mp-mywatch-asset.is-stock {
+  background: rgba(var(--amber-rgb), 0.16);
+  color: var(--amber);
+}
+
+.mp-mywatch-asset.is-etf {
+  background: rgba(var(--teal-rgb), 0.14);
+  color: var(--teal);
+}
+
+.mp-mywatch-name {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.mp-mywatch-code {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.mp-mywatch-role {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.mp-mywatch-role.is-held,
+.mp-mywatch-role.is-both {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.mp-mywatch-role.is-watch {
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.mp-mywatch-alert-tag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.mp-mywatch-alert-tag.is-hit {
+  background: rgba(var(--danger-rgb), 0.16);
+  color: var(--up-red);
+}
+
+.mp-mywatch-alert-tag.is-prem {
+  background: rgba(var(--warning-rgb), 0.16);
+  color: var(--warning);
+}
+
+.mp-mywatch-quote {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mp-mywatch-quote strong {
+  font-size: 14.5px;
+  font-weight: 740;
+}
+
+.mp-mywatch-quote span {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.mp-mywatch-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mp-mywatch-metrics strong {
+  color: var(--text-body-2);
+}
+
+.mp-mywatch-metrics em {
+  font-style: normal;
+  font-weight: 650;
+}
+
+.mp-mywatch-diag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.mp-mywatch-diag.is-warn {
+  background: rgba(var(--warning-rgb), 0.14);
+  color: var(--warning);
+}
+
+.mp-mywatch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mp-mywatch-act-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-body-2);
+  font-size: 11.5px;
+  font-weight: 620;
+  font-family: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.mp-mywatch-act-btn.is-primary {
+  border-color: rgba(var(--accent-rgb), 0.42);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.mp-mywatch-act-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.mp-mywatch-more-row {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.mp-mywatch-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.mp-preview-modal-card {
+  max-width: 860px;
+}
+
+.mp-preview-md-body {
+  max-height: 58vh;
+  overflow-y: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-1);
+}
+
 /* ================= 响应式适配（桌面 / 平板 / 390px 手机端零溢出） ================= */
 @media (max-width: 1200px) {
   .mp-index-grid {
@@ -2346,6 +2668,9 @@
 }
 
 @media (max-width: 960px) {
+  .mp-mywatch-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .mp-view-tabs {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;

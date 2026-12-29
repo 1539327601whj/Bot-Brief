@@ -14,6 +14,7 @@ import {
   type SectorHistoryView,
   type SectorQuadrantCode,
 } from '../api/sectorMoneyFlow'
+import { normalizeSectorLeaderSymbol } from '../utils/marketWatchHelpers'
 import './SectorMoneyFlowPanel.css'
 
 type FilterKey = 'ALL' | 'GROWTH_MAINLINE' | 'HOLDINGS' | 'STREAK_TURN' | 'DIVERGE'
@@ -35,12 +36,29 @@ const GROWTH_MAINLINE_SECTORS = new Set<string>([
   'new_cbzz',
 ])
 
+export interface SectorLeaderTarget {
+  code: string
+  name: string
+  pctChange: number | null
+  market: 'SH' | 'SZ' | 'BJ' | null
+}
+
 interface Props {
   isAdmin: boolean
   holdingCodes: string[]
   /** 父组件点击实时抓取刷新或自动刷新时递增，联动刷新板块资金流 */
   refreshSignal: number
-  onOpenKline: (etf: RelatedFlagshipEtf, siblings: RelatedFlagshipEtf[], sectorName: string) => void
+  onOpenKline: (
+    etf: RelatedFlagshipEtf,
+    siblings: RelatedFlagshipEtf[],
+    sectorName: string,
+    leader?: SectorLeaderTarget | null,
+  ) => void
+  onOpenLeaderKline?: (
+    leader: SectorLeaderTarget,
+    relatedEtfs: RelatedFlagshipEtf[],
+    sectorName: string,
+  ) => void
   onNotify?: (msg: string) => void
 }
 
@@ -96,6 +114,7 @@ export default function SectorMoneyFlowPanel({
   holdingCodes,
   refreshSignal,
   onOpenKline,
+  onOpenLeaderKline,
   onNotify,
 }: Props) {
   const { theme } = useTheme()
@@ -384,12 +403,25 @@ export default function SectorMoneyFlowPanel({
     setSelectedSector(prev => (prev?.sectorCode === item.sectorCode ? null : item))
   }
 
+  const buildLeaderTarget = useCallback((item: SectorFlowItem): SectorLeaderTarget | null => {
+    if (!item.leaderName) return null
+    const norm = normalizeSectorLeaderSymbol(item.leaderSymbol)
+    if (!norm) return null
+    return {
+      code: norm.bareCode,
+      name: item.leaderName,
+      pctChange: item.leaderPctChange,
+      market: norm.market,
+    }
+  }, [])
+
   const renderSectorRow = (item: SectorFlowItem, rank: number) => {
     const net = item.netYi ?? 0
     const widthPct = Math.min(100, Math.max(4, (Math.abs(net) / maxAbsNetYi) * 100))
     const held = isHoldingSector(item)
     const isSelected = selectedSector?.sectorCode === item.sectorCode
     const showQuadrant = item.quadrantCode !== 'NEUTRAL'
+    const leaderTarget = buildLeaderTarget(item)
 
     return (
       <div
@@ -464,7 +496,7 @@ export default function SectorMoneyFlowPanel({
                   className={`smf-etf-pill ${etfHeld ? 'is-held-etf' : ''}`}
                   onClick={e => {
                     e.stopPropagation()
-                    onOpenKline(etf, item.relatedEtfs, item.sectorName)
+                    onOpenKline(etf, item.relatedEtfs, item.sectorName, leaderTarget)
                   }}
                   title={`点击打开 ${etf.name}（${etf.code}）全历史 K 线与 1/3/5/10 年 PE 分位`}
                 >
@@ -477,12 +509,26 @@ export default function SectorMoneyFlowPanel({
           </div>
 
           <div className="smf-row-meta-right">
-            {item.leaderName && (
+            {leaderTarget && onOpenLeaderKline ? (
+              <button
+                type="button"
+                className="smf-leader-btn"
+                onClick={e => {
+                  e.stopPropagation()
+                  onOpenLeaderKline(leaderTarget, item.relatedEtfs, item.sectorName)
+                }}
+                title={`点击打开当日领涨代表股 ${leaderTarget.name}（${leaderTarget.code}）K 线，并与本行业旗舰 ETF 同组切换`}
+              >
+                <span className="smf-leader-tag">代表股</span>
+                <span>{leaderTarget.name}</span>
+                <em className={trendCls(leaderTarget.pctChange)}>{fmtSignedPct(leaderTarget.pctChange)}</em>
+              </button>
+            ) : item.leaderName ? (
               <span className="smf-leader" title="当日行业领涨/代表个股">
                 代表：{item.leaderName}{' '}
                 <em className={trendCls(item.leaderPctChange)}>{fmtSignedPct(item.leaderPctChange)}</em>
               </span>
-            )}
+            ) : null}
             <span className={`smf-trend-hint ${isSelected ? 'is-active' : ''}`}>
               {isSelected ? '收起趋势 ▴' : '历史趋势 ▾'}
             </span>
@@ -843,24 +889,44 @@ export default function SectorMoneyFlowPanel({
                 </div>
               </div>
 
-              {selectedSector.relatedEtfs.length > 0 && (
-                <div className="smf-history-etf-strip">
-                  <span className="smf-history-etf-label">直达旗舰 ETF 看盘（K线 + 1/3/5/10年 PE分位）：</span>
-                  <div className="smf-etf-pills">
-                    {selectedSector.relatedEtfs.map(etf => (
-                      <button
-                        key={etf.code}
-                        type="button"
-                        className={`smf-etf-pill ${holdingSet.has(etf.code) ? 'is-held-etf' : ''}`}
-                        onClick={() => onOpenKline(etf, selectedSector.relatedEtfs, selectedSector.sectorName)}
-                      >
-                        <span className="smf-etf-code">{etf.code}</span>
-                        <span className="smf-etf-name">{etf.name}</span>
-                      </button>
-                    ))}
+              {(() => {
+                const selectedLeader = buildLeaderTarget(selectedSector)
+                if (selectedSector.relatedEtfs.length === 0 && !selectedLeader) return null
+                return (
+                  <div className="smf-history-etf-strip">
+                    <span className="smf-history-etf-label">直达代表股与旗舰 ETF 看盘（支持同组切换）：</span>
+                    <div className="smf-etf-pills">
+                      {selectedLeader && onOpenLeaderKline && (
+                        <button
+                          type="button"
+                          className="smf-etf-pill is-leader-stock"
+                          onClick={() =>
+                            onOpenLeaderKline(selectedLeader, selectedSector.relatedEtfs, selectedSector.sectorName)
+                          }
+                          title={`打开当日领涨代表股 ${selectedLeader.name}（${selectedLeader.code}）专业 K 线`}
+                        >
+                          <span className="smf-etf-held-dot">股</span>
+                          <span className="smf-etf-code">{selectedLeader.code}</span>
+                          <span className="smf-etf-name">{selectedLeader.name}</span>
+                        </button>
+                      )}
+                      {selectedSector.relatedEtfs.map(etf => (
+                        <button
+                          key={etf.code}
+                          type="button"
+                          className={`smf-etf-pill ${holdingSet.has(etf.code) ? 'is-held-etf' : ''}`}
+                          onClick={() =>
+                            onOpenKline(etf, selectedSector.relatedEtfs, selectedSector.sectorName, selectedLeader)
+                          }
+                        >
+                          <span className="smf-etf-code">{etf.code}</span>
+                          <span className="smf-etf-name">{etf.name}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
+                )
+              })()}
 
               {historyLoading ? (
                 <div className="smf-history-loading">正在加载 {selectedSector.sectorName} 历史资金流向…</div>

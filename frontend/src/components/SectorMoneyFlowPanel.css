@@ -787,6 +787,17 @@
   color: var(--accent-strong);
 }
 
+.smf-etf-pill.is-leader-stock {
+  border-color: rgba(var(--amber-rgb), 0.48);
+  background: rgba(var(--amber-rgb), 0.12);
+  color: var(--amber);
+}
+
+.smf-etf-pill.is-leader-stock:hover {
+  border-color: var(--amber);
+  background: rgba(var(--amber-rgb), 0.2);
+}
+
 .smf-etf-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-weight: 650;
@@ -824,6 +835,42 @@
 .smf-leader em {
   font-style: normal;
   font-weight: 620;
+}
+
+.smf-leader-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid rgba(var(--amber-rgb), 0.35);
+  border-radius: 7px;
+  background: rgba(var(--amber-rgb), 0.08);
+  color: var(--text-body-2);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.smf-leader-btn:hover {
+  border-color: var(--amber);
+  background: rgba(var(--amber-rgb), 0.16);
+  transform: translateY(-1px);
+}
+
+.smf-leader-btn em {
+  font-style: normal;
+  font-weight: 650;
+}
+
+.smf-leader-tag {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(var(--amber-rgb), 0.2);
+  color: var(--amber);
+  font-size: 10px;
+  font-weight: 700;
 }
 
 .smf-trend-hint {

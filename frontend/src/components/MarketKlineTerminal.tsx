@@ -25,7 +25,15 @@ import {
   type QuoteAssetType,
   type QuoteSearchHit,
 } from '../api/marketQuotes'
-import { upsertPortfolioWatchlist, type WatchlistItemView } from '../api/portfolio'
+import {
+  togglePortfolioAlert,
+  upsertPortfolioWatchlist,
+  type WatchlistItemView,
+} from '../api/portfolio'
+import {
+  canonicalKlineIdentity,
+  type CanonicalKlineIdentity,
+} from '../utils/marketWatchHelpers'
 import {
   buildTerminalBars,
   alignDualFlowAxisBounds,
@@ -238,9 +246,8 @@ function assetTypeLabel(type?: QuoteAssetType): string {
 }
 
 function isFocusableEquityCode(code: string | null | undefined, assetType?: QuoteAssetType): boolean {
-  if (!code) return false
-  if (assetType === 'INDEX' || assetType === 'GLOBAL') return false
-  return /^[01345689]\d{5}$/.test(code.trim())
+  const id = canonicalKlineIdentity(code, assetType)
+  return Boolean(id && id.bareEquityCode && (id.assetType === 'STOCK' || id.assetType === 'ETF'))
 }
 
 function readTerminalPalette(el: HTMLElement): TerminalPalette {
@@ -339,12 +346,23 @@ export default function MarketKlineTerminal({
   const [showPeBand, setShowPeBand] = useState(false)
   const [localStrikeByCode, setLocalStrikeByCode] = useState<Record<string, number>>({})
   const [savingStrike, setSavingStrike] = useState(false)
+  const [disabledAlertPrompt, setDisabledAlertPrompt] = useState<{
+    alertId: number | null
+    code: string
+    priceText: string
+    message: string
+    externalPushNote: string | null
+  } | null>(null)
+  const [enablingDisabledAlert, setEnablingDisabledAlert] = useState(false)
 
   const [loading, setLoading] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [syncNotice, setSyncNotice] = useState('')
   const [error, setError] = useState('')
-  const [data, setData] = useState<GlobalBenchmarkKlineView | null>(null)
+  const [loadedRecord, setLoadedRecord] = useState<{
+    key: string
+    view: GlobalBenchmarkKlineView
+  } | null>(null)
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
   const [hoverPrice, setHoverPrice] = useState<number | null>(null)
   const [pinnedAnchor, setPinnedAnchor] = useState<{
@@ -355,6 +373,7 @@ export default function MarketKlineTerminal({
 
   const cacheRef = useRef<Map<string, { data: GlobalBenchmarkKlineView; fetchedAt: number }>>(new Map())
   const loadReqSeqRef = useRef<number>(0)
+  const activeKeyRef = useRef<string | null>(null)
   const hoverMoveRafRef = useRef<number | null>(null)
   const pendingHoverPriceRef = useRef<number | null>(null)
   const flowRetrySetRef = useRef<Set<string>>(new Set())
@@ -427,55 +446,104 @@ export default function MarketKlineTerminal({
     }
   }, [isVisible, enableRemoteSearch, searchQuery, filteredItems])
 
-  const loadCode = useCallback(async (code: string, bypassCache = false, silent = false) => {
-    const reqSeq = ++loadReqSeqRef.current
-    const ttlMs = isChinaIntradayNow() ? 20_000 : 5 * 60_000
-    if (!bypassCache) {
-      const hit = cacheRef.current.get(code)
-      if (hit && Date.now() - hit.fetchedAt < ttlMs) {
-        setData(hit.data)
-        setError('')
-        if (!silent) setHoverIndex(null)
-        return
-      }
-    }
-    if (!silent) {
-      setLoading(true)
-      setError('')
-    }
-    try {
-      const res = await fetchUniversalKline(code, 'all')
-      if (reqSeq !== loadReqSeqRef.current) return
-      if (res.code === 200 && res.data) {
-        cacheRef.current.set(code, { data: res.data, fetchedAt: Date.now() })
-        setData(res.data)
-        if (!silent) setHoverIndex(null)
-      } else if (!silent) {
-        setError(res.message || '加载标的 K 线失败')
-      }
-    } catch (e) {
-      if (reqSeq !== loadReqSeqRef.current) return
-      if (!silent) setError(e instanceof Error ? e.message : '加载标的 K 线失败')
-    } finally {
-      if (!silent && reqSeq === loadReqSeqRef.current) setLoading(false)
-    }
-  }, [])
+  const activeItem = useMemo(() => {
+    if (!activeCode) return null
+    const targetUpper = activeCode.trim().toUpperCase()
+    const exactMatch = items.find(b => b.code.trim().toUpperCase() === targetUpper)
+    if (exactMatch) return exactMatch
+    const targetId = canonicalKlineIdentity(activeCode)
+    if (!targetId) return null
+    return (
+      items.find(b => canonicalKlineIdentity(b.code, b.assetType)?.key === targetId.key) ?? null
+    )
+  }, [items, activeCode])
+
+  const activeIdentity = useMemo(
+    () => canonicalKlineIdentity(activeCode, activeItem?.assetType),
+    [activeCode, activeItem?.assetType],
+  )
+  const activeKey = activeIdentity?.key ?? null
 
   useEffect(() => {
-    if (!isVisible || !activeCode) return
-    void loadCode(activeCode, false, false)
-  }, [isVisible, activeCode, loadCode])
+    activeKeyRef.current = activeKey
+  }, [activeKey])
+
+  const dataMatchesActive = Boolean(activeKey && loadedRecord && loadedRecord.key === activeKey)
+  const data: GlobalBenchmarkKlineView | null = dataMatchesActive ? loadedRecord!.view : null
+
+  const loadCode = useCallback(
+    async (identity: CanonicalKlineIdentity, bypassCache = false, silent = false) => {
+      const reqSeq = ++loadReqSeqRef.current
+      const ttlMs = isChinaIntradayNow() ? 20_000 : 5 * 60_000
+      if (!silent) {
+        setDisabledAlertPrompt(null)
+      }
+      if (!bypassCache) {
+        const hit = cacheRef.current.get(identity.key)
+        if (hit && Date.now() - hit.fetchedAt < ttlMs) {
+          setLoadedRecord({ key: identity.key, view: hit.data })
+          setError('')
+          setLoading(false)
+          if (!silent) {
+            setHoverIndex(null)
+            setHoverPrice(null)
+            setPinnedAnchor(null)
+          }
+          return
+        }
+      }
+      if (!silent) {
+        // 切换标的且未命中缓存时立即隔离旧标的画布、读数与锚点，杜绝串标展示或错写击球价
+        setLoadedRecord(prev => (prev?.key === identity.key ? prev : null))
+        setHoverIndex(null)
+        setHoverPrice(null)
+        setPinnedAnchor(null)
+        setLoading(true)
+        setError('')
+      }
+      try {
+        const res = await fetchUniversalKline(identity.queryCode, 'all')
+        if (reqSeq !== loadReqSeqRef.current || activeKeyRef.current !== identity.key) return
+        if (res.code === 200 && res.data) {
+          cacheRef.current.set(identity.key, { data: res.data, fetchedAt: Date.now() })
+          setLoadedRecord({ key: identity.key, view: res.data })
+          setError('')
+          if (!silent) setHoverIndex(null)
+        } else if (!silent) {
+          setLoadedRecord(null)
+          setPinnedAnchor(null)
+          setError(res.message || '加载标的 K 线失败')
+        }
+      } catch (e) {
+        if (reqSeq !== loadReqSeqRef.current || activeKeyRef.current !== identity.key) return
+        if (!silent) {
+          setLoadedRecord(null)
+          setPinnedAnchor(null)
+          setError(e instanceof Error ? e.message : '加载标的 K 线失败')
+        }
+      } finally {
+        if (!silent && reqSeq === loadReqSeqRef.current) setLoading(false)
+      }
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (!isVisible || !activeIdentity) return
+    activeKeyRef.current = activeIdentity.key
+    void loadCode(activeIdentity, false, false)
+  }, [isVisible, activeIdentity, loadCode])
 
   // 交易日盘中（09:20–11:35 / 13:00–15:06）每 30 秒静默刷新当前 K 线当日实时柱（不打断缩放与十字星）
   useEffect(() => {
-    if (!isVisible || !activeCode) return
+    if (!isVisible || !activeIdentity) return
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       if (!isChinaIntradayNow()) return
-      void loadCode(activeCode, true, true)
+      void loadCode(activeIdentity, true, true)
     }, 30_000)
     return () => window.clearInterval(timer)
-  }, [isVisible, activeCode, loadCode])
+  }, [isVisible, activeIdentity, loadCode])
 
   const { bars, hasVolume, hasCapitalFlow } = useMemo(
     () => buildTerminalBars(data?.bars ?? [], timeframe),
@@ -493,7 +561,7 @@ export default function MarketKlineTerminal({
 
   // 当后端对该标的支持资金流且本地空白或滞后（后端已触发后台温和回补）时，自动静默刷新一次
   useEffect(() => {
-    if (!isVisible || !activeCode) return
+    if (!isVisible || !activeIdentity || !dataMatchesActive) return
     if (!capitalFlow?.supported) return
     const prevTradingDate = bars.length >= 2 ? bars[bars.length - 2].tradeDate : null
     const isStale =
@@ -501,13 +569,22 @@ export default function MarketKlineTerminal({
       (prevTradingDate !== null &&
         (!capitalFlow.latestDate || capitalFlow.latestDate < prevTradingDate))
     if (!isStale) return
-    if (flowRetrySetRef.current.has(activeCode)) return
-    flowRetrySetRef.current.add(activeCode)
+    if (flowRetrySetRef.current.has(activeIdentity.key)) return
+    flowRetrySetRef.current.add(activeIdentity.key)
     const timer = window.setTimeout(() => {
-      void loadCode(activeCode, true, true)
+      void loadCode(activeIdentity, true, true)
     }, capitalFlow.hasData ? 8_000 : 5_000)
     return () => window.clearTimeout(timer)
-  }, [isVisible, activeCode, capitalFlow?.supported, capitalFlow?.hasData, capitalFlow?.latestDate, bars, loadCode])
+  }, [
+    isVisible,
+    activeIdentity,
+    dataMatchesActive,
+    capitalFlow?.supported,
+    capitalFlow?.hasData,
+    capitalFlow?.latestDate,
+    bars,
+    loadCode,
+  ])
 
   useEffect(() => {
     barsRef.current = bars
@@ -519,15 +596,11 @@ export default function MarketKlineTerminal({
     setHoverIndex(null)
     setHoverPrice(null)
     setPinnedAnchor(null)
-  }, [bars.length, activeCode, timeframe])
+  }, [bars.length, activeKey, timeframe])
 
-  const activeItem = useMemo(
-    () => items.find(b => b.code.toUpperCase() === (activeCode ?? '').toUpperCase()) ?? null,
-    [items, activeCode],
-  )
   const scale = guessPriceScale(activeItem, data)
   const costPrice = activeItem?.costPrice != null && activeItem.costPrice > 0 ? activeItem.costPrice : null
-  const activeCodeUpper = (activeCode ?? '').trim().toUpperCase()
+  const activeCodeUpper = (activeIdentity?.bareEquityCode ?? activeCode ?? '').trim().toUpperCase()
   const strikePrice = useMemo(() => {
     const localVal = activeCodeUpper ? localStrikeByCode[activeCodeUpper] : undefined
     if (localVal != null && localVal > 0) return localVal
@@ -588,26 +661,26 @@ export default function MarketKlineTerminal({
     pinnedIndex !== null ? bars[pinnedIndex] : null
 
   const handleSetPinnedAsStrike = useCallback(async () => {
-    if (!activeCode || !pinnedAnchor || savingStrike) return
-    const clean = activeCode.trim()
-    if (!isFocusableEquityCode(clean, activeItem?.assetType)) return
+    // 严格校验图表数据与当前选中标的完全匹配，禁止串标写入击球价与提醒
+    if (!dataMatchesActive || !data || !activeIdentity || !activeIdentity.bareEquityCode || !pinnedAnchor || savingStrike) {
+      return
+    }
+    if (activeIdentity.assetType !== 'ETF' && activeIdentity.assetType !== 'STOCK') {
+      return
+    }
+    const clean = activeIdentity.bareEquityCode
     const target = Number(pinnedAnchor.price.toFixed(scale >= 3 ? 4 : 2))
     if (!Number.isFinite(target) || target <= 0) return
     setSavingStrike(true)
+    setDisabledAlertPrompt(null)
+    setSyncNotice('')
     setError('')
     try {
-      const assetType =
-        activeItem?.assetType === 'ETF' ||
-        clean.startsWith('51') ||
-        clean.startsWith('56') ||
-        clean.startsWith('58') ||
-        clean.startsWith('159')
-          ? 'ETF'
-          : 'STOCK'
+      const assetType: 'ETF' | 'STOCK' = activeIdentity.assetType === 'ETF' ? 'ETF' : 'STOCK'
       const updated = await upsertPortfolioWatchlist({
         rawCode: clean,
         assetType,
-        name: data?.name || activeItem?.name || clean,
+        name: data.name || activeItem?.name || clean,
         targetBuyPrice: target,
         createPriceAlert: true,
         note: `K线锚定击球位（${pinnedBar?.tradeDate ?? ''}）`,
@@ -615,13 +688,73 @@ export default function MarketKlineTerminal({
       setLocalStrikeByCode(prev => ({ ...prev, [clean.toUpperCase()]: target }))
       setShowStrikeLine(true)
       onStrikeSaved?.(updated)
-      setSyncNotice(`已将 ${formatPrice(target, scale)} 设为「心理击球位」并同步建立跌破到价预警闹钟 ✓`)
+
+      const savedItem = updated.find(w => w.rawCode.toUpperCase() === clean.toUpperCase())
+      const alertStatus = savedItem?.priceAlertStatus
+      const pushSuffix =
+        savedItem?.externalPushReady === false && savedItem.externalPushNote
+          ? `（${savedItem.externalPushNote}）`
+          : ''
+
+      if (alertStatus === 'CREATED') {
+        setSyncNotice(`已将 ${formatPrice(target, scale)} 设为「心理击球位」并建立现价跌破提醒 ✓${pushSuffix}`)
+      } else if (alertStatus === 'ALREADY_ACTIVE') {
+        setSyncNotice(
+          `已将 ${formatPrice(target, scale)} 设为「心理击球位」（该价位已存在生效中的提醒，无需重复创建）${pushSuffix}`,
+        )
+      } else if (alertStatus === 'EXISTING_DISABLED') {
+        setDisabledAlertPrompt({
+          alertId: savedItem?.priceAlertId ?? null,
+          code: clean,
+          priceText: formatPrice(target, scale),
+          message:
+            savedItem?.priceAlertMessage ||
+            `击球价 ${formatPrice(target, scale)} 已保存，但该价位已有一条已停用的提醒，目前不会触发通知`,
+          externalPushNote:
+            savedItem?.externalPushReady === false ? (savedItem.externalPushNote ?? null) : null,
+        })
+      } else {
+        setError(
+          savedItem?.priceAlertMessage ||
+            `击球价 ${formatPrice(target, scale)} 已保存，但到价提醒创建失败，请前往「我的持仓」手动核对`,
+        )
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '设置击球位失败（请确认已登录正式账号）')
     } finally {
       setSavingStrike(false)
     }
-  }, [activeCode, activeItem?.assetType, activeItem?.name, data?.name, pinnedAnchor, pinnedBar?.tradeDate, scale, savingStrike, onStrikeSaved])
+  }, [
+    dataMatchesActive,
+    data,
+    activeIdentity,
+    activeItem?.name,
+    pinnedAnchor,
+    pinnedBar?.tradeDate,
+    scale,
+    savingStrike,
+    onStrikeSaved,
+  ])
+
+  const handleEnableDisabledStrikeAlert = useCallback(async () => {
+    if (!disabledAlertPrompt?.alertId || enablingDisabledAlert) return
+    setEnablingDisabledAlert(true)
+    setError('')
+    try {
+      await togglePortfolioAlert(disabledAlertPrompt.alertId, true)
+      const pushSuffix = disabledAlertPrompt.externalPushNote
+        ? `（${disabledAlertPrompt.externalPushNote}）`
+        : ''
+      setSyncNotice(
+        `已重新启用 ${disabledAlertPrompt.code} 在 ${disabledAlertPrompt.priceText} 的到价提醒 ✓${pushSuffix}`,
+      )
+      setDisabledAlertPrompt(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '重新启用提醒失败，请前往「我的持仓」手动启用')
+    } finally {
+      setEnablingDisabledAlert(false)
+    }
+  }, [disabledAlertPrompt, enablingDisabledAlert])
   // 与主图最右侧现价虚线标签 100% 统一使用最新一根 K 线收盘/实时价，杜绝测距分母与图上现价错位
   const latestChartPrice: number | null =
     latestBar && Number.isFinite(latestBar.close) && latestBar.close > 0
@@ -749,7 +882,7 @@ export default function MarketKlineTerminal({
         setSyncNotice(
           `全量日 K 同步完成：成功 ${res.data.syncedSymbols}/${res.data.totalSymbols} 项，写入 ${res.data.totalUpsertedBars.toLocaleString('zh-CN')} 根。`,
         )
-        if (activeCode) await loadCode(activeCode, true)
+        if (activeIdentity) await loadCode(activeIdentity, true)
       } else {
         setError(res.message || '同步失败')
       }
@@ -870,7 +1003,10 @@ export default function MarketKlineTerminal({
       }
       if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && filteredItems.length > 1) {
         e.preventDefault()
-        const idx = filteredItems.findIndex(b => b.code.toUpperCase() === activeCode.toUpperCase())
+        const idx = filteredItems.findIndex(b => {
+          const bid = canonicalKlineIdentity(b.code, b.assetType)
+          return activeKey ? bid?.key === activeKey : b.code.toUpperCase() === activeCode.toUpperCase()
+        })
         const base = idx >= 0 ? idx : 0
         const nextIdx =
           e.key === 'ArrowUp'
@@ -899,6 +1035,7 @@ export default function MarketKlineTerminal({
   }, [
     isVisible,
     activeCode,
+    activeKey,
     mode,
     isFullscreen,
     isMaximized,
@@ -1665,11 +1802,11 @@ export default function MarketKlineTerminal({
   const titleName = data?.name || activeItem?.name || activeCode || '未选择标的'
   const titleRegion = data?.regionTag || activeItem?.subtitle || '市场行情'
   const isExpanded = isFullscreen || isMaximized
-  const activeAssetType: QuoteAssetType | undefined = activeItem?.assetType
+  const activeAssetType: QuoteAssetType | undefined = activeIdentity?.assetType ?? activeItem?.assetType
   const canToggleActiveFocus = Boolean(
-    onToggleFocus && activeCode && isFocusableEquityCode(activeCode, activeAssetType),
+    onToggleFocus && activeIdentity?.bareEquityCode && isFocusableEquityCode(activeIdentity.bareEquityCode, activeAssetType),
   )
-  const normalizedActiveCode = (activeCode ?? '').trim().toUpperCase()
+  const normalizedActiveCode = (activeIdentity?.bareEquityCode ?? activeCode ?? '').trim().toUpperCase()
   const isActiveFocused = Boolean(normalizedActiveCode && focusedCodes?.has(normalizedActiveCode))
   const isActiveFocusPending = Boolean(
     normalizedActiveCode && focusPendingCode?.toUpperCase() === normalizedActiveCode,
@@ -1744,16 +1881,20 @@ export default function MarketKlineTerminal({
           </div>
           <div className="mp-kterm-sb-list" role="listbox" aria-label="标的切换列表">
             {filteredItems.map(b => {
-              const normCode = b.code.trim().toUpperCase()
-              const isSelected = normCode === normalizedActiveCode
+              const rowId = canonicalKlineIdentity(b.code, b.assetType)
+              const normCode = (rowId?.bareEquityCode ?? b.code).trim().toUpperCase()
+              const isSelected = Boolean(
+                (activeKey && rowId && rowId.key === activeKey) ||
+                  (!activeKey && b.code.trim().toUpperCase() === (activeCode ?? '').trim().toUpperCase()),
+              )
               const bScale = b.priceScale ?? (b.code === 'fx_susdcnh' ? 4 : b.assetType === 'ETF' ? 3 : 2)
               const tone = pctTone(b.pctChange)
-              const rowFocusable = Boolean(onToggleFocus && isFocusableEquityCode(b.code, b.assetType))
+              const rowFocusable = Boolean(onToggleFocus && rowId?.bareEquityCode && isFocusableEquityCode(rowId.bareEquityCode, b.assetType))
               const rowFocused = Boolean(focusedCodes?.has(normCode))
               const rowFocusPending = focusPendingCode?.toUpperCase() === normCode
               return (
                 <div
-                  key={b.code}
+                  key={rowId?.key ?? b.code}
                   role="option"
                   tabIndex={0}
                   aria-selected={isSelected}
@@ -1917,7 +2058,9 @@ export default function MarketKlineTerminal({
                       : ''
                   }）`
                 : activeCode
-                  ? '正在读取全历史 K 线...'
+                  ? error
+                    ? '当前标的 K 线加载失败，已隔离旧图表数据'
+                    : '正在读取全历史 K 线...'
                   : '请在左侧选择或输入股票/ETF代码'}
             </div>
           </div>
@@ -1934,14 +2077,14 @@ export default function MarketKlineTerminal({
             </div>
 
             <div className="mp-kterm-actions">
-              {canToggleActiveFocus && activeCode && (
+              {canToggleActiveFocus && activeIdentity?.bareEquityCode && (
                 <button
                   type="button"
                   className={`mp-kterm-btn ${isActiveFocused ? 'is-amber' : ''}`}
                   disabled={isActiveFocusPending}
                   onClick={() =>
                     onToggleFocus?.({
-                      code: activeCode,
+                      code: activeIdentity.bareEquityCode!,
                       name: titleName,
                       assetType: activeAssetType,
                     })
@@ -2154,6 +2297,33 @@ export default function MarketKlineTerminal({
         </div>
 
         {syncNotice && <div className="mp-kterm-banner is-ok">{syncNotice}</div>}
+        {disabledAlertPrompt && (
+          <div className="mp-kterm-banner is-warn" role="status">
+            <span>
+              ⚠️ {disabledAlertPrompt.message}
+              {disabledAlertPrompt.externalPushNote ? `（${disabledAlertPrompt.externalPushNote}）` : ''}
+            </span>
+            <span className="mp-kterm-banner-actions">
+              {disabledAlertPrompt.alertId != null && (
+                <button
+                  type="button"
+                  className="mp-kterm-btn is-amber"
+                  disabled={enablingDisabledAlert}
+                  onClick={() => void handleEnableDisabledStrikeAlert()}
+                >
+                  {enablingDisabledAlert ? '启用中...' : '重新启用提醒'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="mp-kterm-btn"
+                onClick={() => setDisabledAlertPrompt(null)}
+              >
+                保持关闭
+              </button>
+            </span>
+          </div>
+        )}
         {error && <div className="mp-kterm-banner is-err">{error}</div>}
 
         {/* 第三行：实时十字线 OHLCV + MA(5,10,20,40,60) 读数条 */}
@@ -2286,17 +2456,17 @@ export default function MarketKlineTerminal({
                     </span>
                   </span>
                 )}
-                {pinnedBar && pinnedAnchor && (
+                {pinnedBar && pinnedAnchor && dataMatchesActive && (
                   <span className="mp-kterm-hud-pin">
                     锚定 {pinnedBar.tradeDate.slice(5)} {pinnedAnchor.sourceLabel} {formatPrice(pinnedAnchor.price, scale)}
-                    {activeCode && isFocusableEquityCode(activeCode, activeItem?.assetType) && (
+                    {activeIdentity?.bareEquityCode && isFocusableEquityCode(activeIdentity.bareEquityCode, activeAssetType) && (
                       <button
                         type="button"
                         className="mp-kterm-hud-ohlc-btn"
                         style={{ marginLeft: 6 }}
                         disabled={savingStrike}
                         onClick={() => void handleSetPinnedAsStrike()}
-                        title="将该锚定价位写入云端自选心理击球位，并自动建立跌破到价预警闹钟"
+                        title="将该锚定价位写入云端自选心理击球位，并同步检查/建立跌破到价提醒"
                       >
                         {savingStrike ? '保存中…' : '🎯 设为击球价并建提醒'}
                       </button>

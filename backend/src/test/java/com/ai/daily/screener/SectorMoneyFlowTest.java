@@ -273,6 +273,39 @@ class SectorMoneyFlowTest {
                 .isEqualTo(LocalDate.of(2026, 12, 23));
         assertThat(SectorMoneyFlowService.resolveEffectiveTradeDate(LocalDateTime.of(2026, 12, 27, 15, 0)))
                 .isEqualTo(LocalDate.of(2026, 12, 25));
+
+        // 7. 昨日回退与全零初始化节点：getLiveTotalNetSummarySafe 透出降级态且 getLiveTotalNetYuanSafe 返回 null
+        SectorMoneyFlowClient zeroClient = mock(SectorMoneyFlowClient.class);
+        when(zeroClient.fetchLiveSectors()).thenReturn(List.of(
+                rawZero("new_jrhy", "金融行业"), rawZero("new_dzqj", "电子器件")));
+        SectorMoneyFlowRepository emptyRepo = mock(SectorMoneyFlowRepository.class);
+        when(emptyRepo.findRecentArchivedDates(anyInt())).thenReturn(List.of());
+        SectorMoneyFlowService zeroSvc =
+                new SectorMoneyFlowService(zeroClient, emptyRepo, 60, true, tradingClock);
+        SectorMoneyFlowService.LiveTotalNetSummary zeroSummary = zeroSvc.getLiveTotalNetSummarySafe();
+        assertThat(zeroSummary.status()).isEqualTo(SectorMoneyFlowService.LIVE_NET_STATUS_ALL_ZERO_INIT);
+        assertThat(zeroSummary.totalNetYuan()).isNull();
+        assertThat(zeroSummary.staleFallback()).isTrue();
+        assertThat(zeroSvc.getLiveTotalNetYuanSafe()).isNull();
+
+        SectorMoneyFlowClient stalePrevClient = mock(SectorMoneyFlowClient.class);
+        LocalDate prevDay = LocalDate.of(2026, 12, 22);
+        List<DailySectorRow> prevRows = List.of(
+                row(prevDay, "new_jrhy", "金融行业", 18.0, 0.8),
+                row(prevDay, "new_dzqj", "电子器件", -6.0, -0.5));
+        when(stalePrevClient.fetchLiveSectors()).thenReturn(List.of(
+                raw("new_jrhy", "金融行业", 18.0, 0.8),
+                raw("new_dzqj", "电子器件", -6.0, -0.5)));
+        SectorMoneyFlowRepository prevRepo = mock(SectorMoneyFlowRepository.class);
+        when(prevRepo.findRecentArchivedDates(anyInt())).thenReturn(List.of(prevDay));
+        when(prevRepo.findByTradeDate(prevDay)).thenReturn(prevRows);
+        SectorMoneyFlowService staleSvc =
+                new SectorMoneyFlowService(stalePrevClient, prevRepo, 60, true, tradingClock);
+        SectorMoneyFlowService.LiveTotalNetSummary staleSummary = staleSvc.getLiveTotalNetSummarySafe();
+        assertThat(staleSummary.status()).isEqualTo(SectorMoneyFlowService.LIVE_NET_STATUS_FALLBACK_HISTORY);
+        assertThat(staleSummary.tradeDate()).isEqualTo(prevDay);
+        assertThat(staleSummary.staleFallback()).isTrue();
+        assertThat(staleSvc.getLiveTotalNetYuanSafe()).isNull();
     }
 
     @Test

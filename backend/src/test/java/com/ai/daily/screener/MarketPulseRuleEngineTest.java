@@ -363,6 +363,63 @@ class MarketPulseRuleEngineTest {
         assertThat(earlySnap.overview().turnover().estimatedFullDayYi()).isNull();
     }
 
+    @Test
+    void missingZeroOrDateMismatchedMarketTurnoverNeverProducesFakeIntradaySurge() {
+        // 复现 10:00（累计占比 23%）沪市有数、深市成交额缺失，昨日全天成交额 1 万亿 -> 绝不能算出 4.35 万亿虚假放量
+        LocalDateTime tenAm = LocalDateTime.of(2026, 12, 8, 10, 0, 0);
+        RawTurnoverHistory hist = new RawTurnoverHistory(
+                LocalDate.of(2026, 12, 7), new BigDecimal("1000000000000"),
+                LocalDate.of(2026, 12, 4), new BigDecimal("980000000000")
+        );
+
+        // 1) 单市场成交额缺失（sz399001 缺）
+        Map<String, RawQuote> missingSz = Map.of(
+                "sh000001", new RawQuote("sh000001", "000001", "上证指数",
+                        new BigDecimal("3610.00"), new BigDecimal("3600.00"),
+                        new BigDecimal("10.00"), new BigDecimal("0.28"),
+                        new BigDecimal("110000000000"), null, tenAm, "tencent")
+        );
+        PulseSnapshot snapMissing = MarketPulseRuleEngine.evaluate(
+                tenAm, missingSz, null, hist, List.of(), Map.of(),
+                List.of(MarketPulseRuleEngine.DEFAULT_ETFS.get(0)), List.of(), null);
+        assertThat(snapMissing.overview().turnover().historicalFallback()).isTrue();
+        assertThat(snapMissing.overview().turnover().totalAmountYi()).isNull();
+        assertThat(snapMissing.overview().turnover().referenceAmountYi()).isEqualByComparingTo("10000");
+        assertThat(snapMissing.overview().turnover().referenceDate()).isEqualTo("2026-12-07");
+        assertThat(snapMissing.overview().turnover().estimatedFullDayYi()).isNull();
+        assertThat(snapMissing.overview().turnover().intradayEstimated()).isFalse();
+        assertThat(snapMissing.overview().turnover().changeDirection()).isEqualTo("UNKNOWN");
+
+        // 2) 单市场成交额为 0
+        Map<String, RawQuote> zeroSz = Map.of(
+                "sh000001", missingSz.get("sh000001"),
+                "sz399001", new RawQuote("sz399001", "399001", "深证成指",
+                        new BigDecimal("10600.00"), new BigDecimal("10600.00"),
+                        BigDecimal.ZERO, BigDecimal.ZERO,
+                        BigDecimal.ZERO, null, tenAm, "tencent")
+        );
+        PulseSnapshot snapZero = MarketPulseRuleEngine.evaluate(
+                tenAm, zeroSz, null, hist, List.of(), Map.of(),
+                List.of(MarketPulseRuleEngine.DEFAULT_ETFS.get(0)), List.of(), null);
+        assertThat(snapZero.overview().turnover().historicalFallback()).isTrue();
+        assertThat(snapZero.overview().turnover().estimatedFullDayYi()).isNull();
+
+        // 3) 沪深行情日期不一致（上证今日、深证昨日全天）
+        Map<String, RawQuote> mismatchedDate = Map.of(
+                "sh000001", missingSz.get("sh000001"),
+                "sz399001", new RawQuote("sz399001", "399001", "深证成指",
+                        new BigDecimal("10600.00"), new BigDecimal("10600.00"),
+                        BigDecimal.ZERO, BigDecimal.ZERO,
+                        new BigDecimal("550000000000"), null, LocalDateTime.of(2026, 12, 7, 15, 0), "tencent")
+        );
+        PulseSnapshot snapMismatch = MarketPulseRuleEngine.evaluate(
+                tenAm, mismatchedDate, null, hist, List.of(), Map.of(),
+                List.of(MarketPulseRuleEngine.DEFAULT_ETFS.get(0)), List.of(), null);
+        assertThat(snapMismatch.overview().turnover().historicalFallback()).isTrue();
+        assertThat(snapMismatch.overview().turnover().totalAmountYi()).isNull();
+        assertThat(snapMismatch.overview().turnover().estimatedFullDayYi()).isNull();
+    }
+
     private static EtfPulseCard findCard(PulseSnapshot snap, String code) {
         return snap.etfs().stream()
                 .filter(c -> code.equals(c.code()))

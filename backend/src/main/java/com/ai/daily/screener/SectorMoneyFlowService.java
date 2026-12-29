@@ -114,14 +114,43 @@ public class SectorMoneyFlowService {
         this.podRetrySleepMs = Math.max(0L, podRetrySleepMs);
     }
 
+    public static final String LIVE_NET_STATUS_LIVE = "LIVE";
+    public static final String LIVE_NET_STATUS_FALLBACK_HISTORY = "FALLBACK_HISTORY";
+    public static final String LIVE_NET_STATUS_ALL_ZERO_INIT = "ALL_ZERO_INIT";
+    public static final String LIVE_NET_STATUS_UNAVAILABLE = "UNAVAILABLE";
+
     /**
-     * 复用内存短时缓存的新浪 48 行业资金流（零东财依赖），返回全市场 48 行业净流入合计（单位：元）。
-     * 供「市场观察」顶部大盘资金流在避开东财风控时透明展示；失败静默返回 {@code null}，不阻断主看板。
+     * 全市场 48 行业资金净流入汇总（完整保留交易日、采集时间与降级状态，杜绝昨日/全零冒充今日实时）。
      */
-    public BigDecimal getLiveTotalNetYuanSafe() {
+    public record LiveTotalNetSummary(
+            BigDecimal totalNetYuan,
+            LocalDate tradeDate,
+            LocalDateTime capturedAt,
+            String status,
+            boolean staleFallback,
+            String note
+    ) {
+        public boolean isLiveValid() {
+            return LIVE_NET_STATUS_LIVE.equals(status) && !staleFallback && totalNetYuan != null;
+        }
+    }
+
+    /**
+     * 复用内存短时缓存的新浪 48 行业资金流（零东财依赖），返回带日期、采集时间与降级状态的汇总。
+     */
+    public LiveTotalNetSummary getLiveTotalNetSummarySafe() {
         try {
             CachedLive live = getOrFetchLive(false);
-            if (live == null || live.rows() == null || live.rows().isEmpty()) return null;
+            if (live == null || live.rows() == null || live.rows().isEmpty()) {
+                return new LiveTotalNetSummary(null, null, null, LIVE_NET_STATUS_UNAVAILABLE, true, "板块资金流暂不可用");
+            }
+            if (isAllZeroDailyRows(live.rows())) {
+                String note = live.degradationNote() != null && !live.degradationNote().isBlank()
+                        ? live.degradationNote()
+                        : "新浪板块资金流今日盘中数据初始化中（全零）";
+                return new LiveTotalNetSummary(null, live.tradeDate(), live.capturedAt(),
+                        LIVE_NET_STATUS_ALL_ZERO_INIT, true, note);
+            }
             BigDecimal sum = BigDecimal.ZERO;
             boolean hasAny = false;
             for (DailySectorRow r : live.rows()) {
@@ -130,11 +159,45 @@ public class SectorMoneyFlowService {
                     hasAny = true;
                 }
             }
-            return hasAny ? sum : null;
+            if (!hasAny) {
+                return new LiveTotalNetSummary(null, live.tradeDate(), live.capturedAt(),
+                        LIVE_NET_STATUS_UNAVAILABLE, true, "板块资金流净流入字段缺失");
+            }
+            LocalDate effectiveToday = resolveEffectiveTradeDate(LocalDateTime.now(clock));
+            boolean isStaleDate = live.tradeDate() == null || !live.tradeDate().equals(effectiveToday);
+            if (live.staleFallback() || isStaleDate) {
+                String note = live.degradationNote() != null && !live.degradationNote().isBlank()
+                        ? live.degradationNote()
+                        : ("当前展示 " + live.tradeDate() + " 历史收盘参考资金流，非今日实时");
+                return new LiveTotalNetSummary(sum, live.tradeDate(), live.capturedAt(),
+                        LIVE_NET_STATUS_FALLBACK_HISTORY, true, note);
+            }
+            return new LiveTotalNetSummary(sum, live.tradeDate(), live.capturedAt(),
+                    LIVE_NET_STATUS_LIVE, false, live.degradationNote());
         } catch (RuntimeException e) {
-            log.debug("读取新浪 48 行业净流入合计跳过：{}", e.getMessage());
-            return null;
+            log.debug("读取新浪 48 行业净流入汇总跳过：{}", e.getMessage());
+            return new LiveTotalNetSummary(null, null, null, LIVE_NET_STATUS_UNAVAILABLE, true,
+                    "读取板块资金流暂不可用：" + e.getMessage());
         }
+    }
+
+    /**
+     * 向后兼容方法：仅在当日实时资金流有效（非昨日回退、非全零初始化）时返回净流入合计（元），否则返回 {@code null}。
+     */
+    public BigDecimal getLiveTotalNetYuanSafe() {
+        LiveTotalNetSummary summary = getLiveTotalNetSummarySafe();
+        return summary != null && summary.isLiveValid() ? summary.totalNetYuan() : null;
+    }
+
+    private static boolean isAllZeroDailyRows(List<DailySectorRow> rows) {
+        if (rows == null || rows.isEmpty()) return true;
+        for (DailySectorRow r : rows) {
+            if (r == null) continue;
+            if (r.netAmount() != null && r.netAmount().signum() != 0) return false;
+            if (r.inflowAmount() != null && r.inflowAmount().signum() != 0) return false;
+            if (r.outflowAmount() != null && r.outflowAmount().signum() != 0) return false;
+        }
+        return true;
     }
 
     /**
@@ -191,11 +254,16 @@ public class SectorMoneyFlowService {
             CachedLive stale = liveCache;
             if (stale != null && !stale.rows().isEmpty()) {
                 List<DailySectorRow> hist = repository.findRowsUpToDate(stale.tradeDate(), ROLLING_WINDOW_DAYS);
-                boolean archivedToday = historyDates.contains(stale.tradeDate());
+                LocalDate effectiveToday = resolveEffectiveTradeDate(LocalDateTime.now(clock));
+                boolean isStaleFallback = stale.staleFallback()
+                        || stale.tradeDate() == null
+                        || !stale.tradeDate().equals(effectiveToday);
+                boolean archivedToday = historyDates.contains(effectiveToday);
                 String note = "实时拉取受限，当前展示 " + stale.capturedAt().format(DT_FMT)
-                        + " 缓存快照（" + e.getMessage() + "）";
+                        + (isStaleFallback ? (" 历史缓存快照（" + stale.tradeDate() + "）") : " 缓存快照")
+                        + "（" + e.getMessage() + "）";
                 return SectorMoneyFlowRules.buildSnapshot(
-                        SectorMoneyFlowDTO.MODE_LIVE,
+                        isStaleFallback ? SectorMoneyFlowDTO.MODE_FALLBACK_HISTORY : SectorMoneyFlowDTO.MODE_LIVE,
                         stale.tradeDate(),
                         stale.capturedAt(),
                         stale.rows(),

@@ -8,6 +8,7 @@ import com.ai.daily.marketflow.MarketFlowRules;
 import com.ai.daily.newsradar.NewsRadarDTO;
 import com.ai.daily.newsradar.NewsRadarRepository;
 import com.ai.daily.newsradar.NewsRadarRuleEngine;
+import com.ai.daily.screener.MarketPulseDTO.ArchiveOutcome;
 import com.ai.daily.screener.MarketPulseDTO.EtfPulseCard;
 import com.ai.daily.screener.MarketPulseDTO.GlobalBenchmarkCard;
 import com.ai.daily.screener.MarketPulseDTO.IndexCard;
@@ -15,6 +16,7 @@ import com.ai.daily.screener.MarketPulseDTO.MarketOverview;
 import com.ai.daily.screener.MarketPulseDTO.PremiumRiskView;
 import com.ai.daily.screener.MarketPulseDTO.PulseNewsItem;
 import com.ai.daily.screener.MarketPulseDTO.PulseSnapshot;
+import com.ai.daily.screener.MarketPulseDTO.ReportPreviewView;
 import com.ai.daily.screener.MarketPulseDTO.SentinelStatusView;
 import com.ai.daily.screener.MarketPulseDTO.SignalTrackRecordView;
 import com.ai.daily.screener.MarketPulseDTO.ValuationQuadrantView;
@@ -45,6 +47,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -78,9 +81,13 @@ public class MarketPulseService {
     public static final String EDITION_MARKET_PULSE = "market_watch_pulse";
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter PULSE_DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private static final DateTimeFormatter FULL_DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final int MAX_CUSTOM_CODES = 15;
     private static final int MAX_SUPPLEMENT_NEWS_ETFS = 3;
     private static final int MAX_CACHE_KEYS = 16;
+    private static final LocalTime MARKET_CLOSE_TIME = LocalTime.of(15, 0);
+    private static final LocalTime CLOSED_QUOTE_FLOOR = LocalTime.of(14, 59);
+    private static final LocalTime CUSTOM_JOURNAL_FLOOR = LocalTime.of(15, 5);
 
     private final MarketPulseClient pulseClient;
     private final IndexFundPool indexFundPool;
@@ -109,6 +116,12 @@ public class MarketPulseService {
     private volatile TurnoverBaselineCache turnoverBaselineCache;
 
     private record CacheEntry(PulseSnapshot snapshot, LocalDateTime cachedAt) {
+    }
+
+    private record ComputedSnapshot(PulseSnapshot snapshot, Map<String, RawQuote> rawQuotes) {
+    }
+
+    record NormalizedCustomCodes(List<String> accepted, List<String> truncated) {
     }
 
     private record TurnoverBaselineCache(LocalDate cachedDay, LocalDateTime fetchedAt, List<MarketFlowRow> rows) {
@@ -265,14 +278,18 @@ public class MarketPulseService {
 
     public PulseSnapshot snapshot(
             List<String> customCodes, boolean forceRefresh, boolean allowAi, boolean demoReadOnly) {
-        List<String> normalizedCustom = demoReadOnly ? List.of() : normalizeCustomCodes(customCodes);
+        NormalizedCustomCodes normalized = demoReadOnly
+                ? new NormalizedCustomCodes(List.of(), List.of())
+                : normalizeCustomCodesWithMeta(customCodes);
+        List<String> normalizedCustom = normalized.accepted();
         String cacheKey = (allowAi ? "ai:" : "rule:") + String.join(",", normalizedCustom);
         LocalDateTime now = LocalDateTime.now(clock);
 
         if (!forceRefresh) {
             CacheEntry hit = cache.get(cacheKey);
             if (hit != null && isFresh(hit.cachedAt(), now)) {
-                return hit.snapshot().withFromCache(true);
+                return hit.snapshot().withFromCache(true)
+                        .withCustomCodeLimits(MAX_CUSTOM_CODES, normalized.truncated());
             }
         }
 
@@ -281,10 +298,14 @@ public class MarketPulseService {
             if (!forceRefresh) {
                 CacheEntry hit = cache.get(cacheKey);
                 if (hit != null && isFresh(hit.cachedAt(), now)) {
-                    return hit.snapshot().withFromCache(true);
+                    return hit.snapshot().withFromCache(true)
+                            .withCustomCodeLimits(MAX_CUSTOM_CODES, normalized.truncated());
                 }
             }
-            PulseSnapshot fresh = computeFreshSnapshot(now, normalizedCustom, forceRefresh, allowAi, demoReadOnly);
+            PulseSnapshot fresh = computeFreshSnapshotInternal(
+                    now, normalizedCustom, forceRefresh, allowAi, demoReadOnly)
+                    .snapshot()
+                    .withCustomCodeLimits(MAX_CUSTOM_CODES, normalized.truncated());
             if (cache.size() >= MAX_CACHE_KEYS && !cache.containsKey(cacheKey)) {
                 cache.clear();
             }
@@ -293,7 +314,7 @@ public class MarketPulseService {
         }
     }
 
-    private PulseSnapshot computeFreshSnapshot(
+    private ComputedSnapshot computeFreshSnapshotInternal(
             LocalDateTime now, List<String> customCodes, boolean forceRefresh, boolean allowAi, boolean demoReadOnly) {
         List<String> degradations = new ArrayList<>();
 
@@ -317,16 +338,7 @@ public class MarketPulseService {
         RawTurnoverHistory turnoverHistory = pulseClient.fetchTurnoverHistory(now.toLocalDate(), degradations);
         RawBreadthFlow breadthFlow = pulseClient.fetchMarketBreadthAndFlow(degradations);
         if (breadthFlow != null && breadthFlow.netInflowYuan() == null && sectorMoneyFlowService != null) {
-            BigDecimal sinaTotalNet = sectorMoneyFlowService.getLiveTotalNetYuanSafe();
-            if (sinaTotalNet != null) {
-                breadthFlow = new RawBreadthFlow(
-                        breadthFlow.upCount(),
-                        breadthFlow.downCount(),
-                        breadthFlow.flatCount(),
-                        sinaTotalNet,
-                        breadthFlow.note(),
-                        breadthFlow.source());
-            }
+            breadthFlow = enrichNetInflowFromSinaSafe(breadthFlow, now);
         }
 
         // 1.5 优先复用五源持久化降噪资讯库（含跨源印证 + AI 精标 + 精准逐 ETF 方向映射），仅库不足时回退新浪瞬时流
@@ -336,7 +348,7 @@ public class MarketPulseService {
             rawFeed.addAll(pulseClient.fetchSina7x24Feed(degradations));
         }
 
-        // 2. 组装全量 ETF 评估规格（默认 15 只 + 自选）
+        // 2. 组装全量 ETF 评估规格（默认 16 只 + 自选）
         List<EtfSpec> allSpecs = new ArrayList<>(MarketPulseRuleEngine.DEFAULT_ETFS);
         for (String customCode : customCodes) {
             String sym = MarketPulseRuleEngine.etfSymbolOf(customCode);
@@ -353,7 +365,7 @@ public class MarketPulseService {
         Map<String, List<PulseNewsItem>> preMappedByEtf = mapRadarImpactsToSpecs(allSpecs, radarBundle.byCanonicalCode());
 
         // 3. 零外呼读取本地同源前复权日线序列：纯已收盘序列供历史回测账本结算（绝不混入盘中随机价），叠加今日实时点供当日估值/价格分位计算
-        Map<String, List<PricePositionCalculator.Bar>> closedSeries = loadClosedLocalEtfSeries(allEtfCodes, now.toLocalDate());
+        Map<String, List<PricePositionCalculator.Bar>> closedSeries = loadClosedLocalEtfSeries(allEtfCodes, now);
         Map<String, List<PricePositionCalculator.Bar>> liveSeries = appendLiveQuotePoints(closedSeries, allEtfCodes, quotes);
         Map<String, EtfValuationContext> valuationContexts = buildValuationContexts(allSpecs, liveSeries);
 
@@ -380,20 +392,93 @@ public class MarketPulseService {
         // 6.5 零外呼挂接本地历史量能基线（20日均量比、近1年分位与温度计标签）
         evaluated = enrichTurnoverTemperature(evaluated, now);
 
-        // 7. 盘后且非 Demo 只读态才允许写库记账与落库结算 T+1 / T+3 / T+5，杜绝盘中随机价或 Demo 访问永久冻结历史账本
-        LocalDate marketDate = parseDateOrToday(evaluated.marketDate());
-        boolean allowPersistJournal = !demoReadOnly && "CLOSED".equals(evaluated.marketStatus());
-        if (allowPersistJournal && journalService != null) {
-            journalService.recordDailySignals(marketDate, evaluated.etfs());
+        // 7. 正式默认池信号仅由正式收盘归档入口定稿，普通浏览/手动刷新/15:00:20盘中哨兵绝不抢跑写入默认池；
+        //    同时单独保留非默认池自选 ETF 的盘后（>=15:05 且当日收盘行情就绪）只写一次的历史跟踪能力；
+        //    历史 T+1/T+3/T+5 结算完全独立，基于纯已收盘日线安全回填。
+        LocalDate today = now.toLocalDate();
+        if (!demoReadOnly
+                && allowAi
+                && journalService != null
+                && !customCodes.isEmpty()
+                && ChinaTradingCalendar.isTradingDay(today)
+                && !now.toLocalTime().isBefore(CUSTOM_JOURNAL_FLOOR)
+                && "CLOSED".equals(evaluated.marketStatus())) {
+            List<EtfPulseCard> eligibleCustomCards = filterClosedQuoteReadyCards(
+                    evaluated.etfs().stream().filter(EtfPulseCard::custom).toList(), quotes, today);
+            if (!eligibleCustomCards.isEmpty()) {
+                journalService.recordSignalsIfAbsent(today, eligibleCustomCards);
+            }
         }
-        List<EtfPulseCard> enrichedCards = attachTrackRecords(evaluated.etfs(), allEtfCodes, closedSeries, allowPersistJournal);
+        boolean allowPersistSettlement = !demoReadOnly;
+        List<EtfPulseCard> enrichedCards = attachTrackRecords(
+                evaluated.etfs(), allEtfCodes, closedSeries, allowPersistSettlement);
 
         // 8. 盘中重磅突发哨兵检查与状态挂载（Demo 只读请求不触发哨兵推送）
         SentinelStatusView sentinelView = (alertSentinel == null || demoReadOnly)
                 ? new SentinelStatusView(false, 0, 3, null, null)
                 : alertSentinel.inspectAndDispatch(evaluated, now);
 
-        return evaluated.withSentinelAndTracks(sentinelView, enrichedCards);
+        return new ComputedSnapshot(evaluated.withSentinelAndTracks(sentinelView, enrichedCards), quotes);
+    }
+
+    private RawBreadthFlow enrichNetInflowFromSinaSafe(RawBreadthFlow breadthFlow, LocalDateTime now) {
+        SectorMoneyFlowService.LiveTotalNetSummary summary = sectorMoneyFlowService.getLiveTotalNetSummarySafe();
+        if (summary == null) {
+            return breadthFlow;
+        }
+        LocalDate expectedDate = SectorMoneyFlowService.resolveEffectiveTradeDate(now);
+        String dateStr = summary.tradeDate() == null ? null : summary.tradeDate().toString();
+        String capturedStr = summary.capturedAt() == null ? null : summary.capturedAt().format(FULL_DT_FMT);
+
+        boolean dateMatches = summary.tradeDate() != null && summary.tradeDate().equals(expectedDate);
+        if (summary.isLiveValid() && dateMatches) {
+            return new RawBreadthFlow(
+                    breadthFlow.upCount(),
+                    breadthFlow.downCount(),
+                    breadthFlow.flatCount(),
+                    summary.totalNetYuan(),
+                    breadthFlow.note(),
+                    breadthFlow.source(),
+                    dateStr,
+                    capturedStr,
+                    SectorMoneyFlowService.LIVE_NET_STATUS_LIVE,
+                    summary.note(),
+                    null);
+        }
+
+        // 昨日历史归档兜底：绝不写入 netInflowYuan 冒充今日实时，单独放入 reference 字段与状态元数据
+        if (SectorMoneyFlowService.LIVE_NET_STATUS_FALLBACK_HISTORY.equals(summary.status())
+                || (summary.totalNetYuan() != null && !dateMatches)) {
+            String note = summary.note() != null && !summary.note().isBlank()
+                    ? summary.note()
+                    : ("当前资金流为 " + (dateStr != null ? dateStr : "上一交易日") + " 历史收盘参考，非今日实时");
+            return new RawBreadthFlow(
+                    breadthFlow.upCount(),
+                    breadthFlow.downCount(),
+                    breadthFlow.flatCount(),
+                    null,
+                    breadthFlow.note(),
+                    breadthFlow.source(),
+                    dateStr,
+                    capturedStr,
+                    SectorMoneyFlowService.LIVE_NET_STATUS_FALLBACK_HISTORY,
+                    note,
+                    summary.totalNetYuan());
+        }
+
+        // 全零初始化或不可用：明确降级，绝不返回 0 误导看板
+        return new RawBreadthFlow(
+                breadthFlow.upCount(),
+                breadthFlow.downCount(),
+                breadthFlow.flatCount(),
+                null,
+                breadthFlow.note(),
+                breadthFlow.source(),
+                dateStr,
+                capturedStr,
+                summary.status() != null ? summary.status() : SectorMoneyFlowService.LIVE_NET_STATUS_UNAVAILABLE,
+                summary.note(),
+                null);
     }
 
     /** 零外呼基于 market_flow_daily 近 250 日基线为「今日成交额」挂载 20 日均比、1 年分位与温度标签。 */
@@ -402,6 +487,9 @@ public class MarketPulseService {
             return snap;
         }
         MarketPulseDTO.TurnoverView tv = snap.overview().turnover();
+        if (tv.historicalFallback()) {
+            return snap;
+        }
         BigDecimal refYi = tv.intradayEstimated() ? tv.estimatedFullDayYi() : tv.totalAmountYi();
         if (refYi == null || refYi.signum() <= 0) {
             return snap;
@@ -450,7 +538,10 @@ public class MarketPulseService {
     }
 
     private Map<String, List<PricePositionCalculator.Bar>> loadClosedLocalEtfSeries(
-            List<String> etfCodes, LocalDate today) {
+            List<String> etfCodes, LocalDateTime now) {
+        LocalDate today = now.toLocalDate();
+        boolean excludeTodayBar = ChinaTradingCalendar.isTradingDay(today)
+                && now.toLocalTime().isBefore(MARKET_CLOSE_TIME);
         Map<String, List<PricePositionCalculator.Bar>> out = new HashMap<>();
         if (etfCodes == null || etfCodes.isEmpty()) return out;
         LocalDate from = today.minusDays(420);
@@ -490,6 +581,10 @@ public class MarketPulseService {
             }
         }
 
+        if (excludeTodayBar) {
+            out.replaceAll((code, bars) -> bars == null ? List.of()
+                    : bars.stream().filter(b -> b.date() != null && b.date().isBefore(today)).toList());
+        }
         return out;
     }
 
@@ -885,43 +980,221 @@ public class MarketPulseService {
             return;
         }
         try {
-            boolean saved = archiveDailyReport("scheduled-" + today);
-            log.info("每日大盘与 ETF 消息面归档任务完成 saved={}", saved);
+            ArchiveOutcome outcome = archiveDailyReportWithOutcome("scheduled-" + today);
+            log.info("每日大盘与 ETF 消息面归档任务完成 status={} saved={} journalCount={}",
+                    outcome.status(), outcome.saved(), outcome.journalCount());
         } catch (Exception e) {
             log.warn("每日大盘与 ETF 消息面定时归档失败：{}", e.getMessage(), e);
         }
     }
 
     private final Object archiveLock = new Object();
-    private volatile LocalDate lastAutoArchivedDate;
+    private volatile LocalDate lastFinalizedArchiveDate;
 
+    /** 向后兼容布尔入口：仅正式归档落库成功时返回 true。 */
     public boolean archiveDailyReport(String runId) {
-        boolean isManual = runId != null && runId.startsWith("manual");
-        LocalDate today = LocalDate.now(clock);
+        return archiveDailyReportWithOutcome(runId).saved();
+    }
+
+    /**
+     * 正式收盘日报与历史信号账本唯一官方定稿入口：
+     * <ul>
+     *   <li>严格校验交易日历、15:00 后收盘态、原始报价真实收盘时间戳与 ETF 行情完整性；</li>
+     *   <li>基于业务日期与 DB 持久化记录双重幂等（重启后仍可防重、跨日手动归档永不误撞 key）；</li>
+     *   <li>日报正文与 {@code market_pulse_signal_journal} 使用同一份最终研判快照，保存失败则绝不写账本。</li>
+     * </ul>
+     */
+    public ArchiveOutcome archiveDailyReportWithOutcome(String runId) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDate today = now.toLocalDate();
+
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            String reason = ChinaTradingCalendar.nonTradingReason(today);
+            return new ArchiveOutcome(
+                    false, MarketPulseDTO.ARCHIVE_NON_TRADING_DAY, EDITION_MARKET_PULSE,
+                    today.toString(), false, 0,
+                    "今日为休市日（" + reason + "），不执行正式收盘归档，避免覆盖上一交易日正式日报与账本");
+        }
+
+        if (now.toLocalTime().isBefore(MARKET_CLOSE_TIME)) {
+            return new ArchiveOutcome(
+                    false, MarketPulseDTO.ARCHIVE_NOT_CLOSED, EDITION_MARKET_PULSE,
+                    today.toString(), false, 0,
+                    "当前尚未收盘（需交易日 15:00 后收盘行情就绪），盘中仅支持预览参考日报，不可写入正式日报与回测账本");
+        }
+
         synchronized (archiveLock) {
-            // 防止 15:35 Java 定时任务与 Python poller 同分钟双触发，重复拉行情并双花 DeepSeek AI 费用
-            if (!isManual && today.equals(lastAutoArchivedDate)) {
-                log.info("今日 {} 消息面日报已由另一自动通道归档，跳过重复触发 runId={}", today, runId);
-                return false;
+            boolean alreadyFinalized = today.equals(lastFinalizedArchiveDate)
+                    || (reportService != null && reportService.publicReportExists(EDITION_MARKET_PULSE, today));
+            if (alreadyFinalized) {
+                lastFinalizedArchiveDate = today;
+                log.info("今日 {} 正式消息面日报已定稿，跳过重复归档 runId={}", today, runId);
+                return new ArchiveOutcome(
+                        false, MarketPulseDTO.ARCHIVE_ALREADY_FINALIZED, EDITION_MARKET_PULSE,
+                        today.toString(), false, 0,
+                        "今日（" + today + "）正式收盘日报与历史信号已定稿归档，无需重复归档");
             }
-            PulseSnapshot snap = snapshot(List.of(), true, true);
-            LocalDate reportDate = parseDateOrToday(snap.marketDate());
-            if (journalService != null) {
-                journalService.recordDailySignals(reportDate, snap.etfs());
+
+            ComputedSnapshot computed = computeFreshSnapshotInternal(now, List.of(), true, true, false);
+            PulseSnapshot snap = computed.snapshot();
+            Map<String, RawQuote> rawQuotes = computed.rawQuotes();
+
+            String notReadyReason = validateClosedQuotesForOfficialArchive(today, rawQuotes, snap);
+            if (notReadyReason != null) {
+                log.warn("正式消息面归档被行情完整性门禁拦截 date={} reason={}", today, notReadyReason);
+                return new ArchiveOutcome(
+                        false, MarketPulseDTO.ARCHIVE_DATA_NOT_READY, EDITION_MARKET_PULSE,
+                        today.toString(), false, 0,
+                        "收盘行情尚未就绪：" + notReadyReason + "，本次未写入正式日报与回测账本，请稍后重试");
             }
-            String title = "大盘与 ETF 消息面研判日报 · " + reportDate;
+
+            List<EtfPulseCard> eligibleJournalCards = filterClosedQuoteReadyCards(snap.etfs(), rawQuotes, today);
+            if (eligibleJournalCards.isEmpty()) {
+                return new ArchiveOutcome(
+                        false, MarketPulseDTO.ARCHIVE_DATA_NOT_READY, EDITION_MARKET_PULSE,
+                        today.toString(), false, 0,
+                        "收盘行情尚未就绪：未获取到当日（" + today + "）15:00 有效收盘 ETF 报价，本次未写入正式日报与账本");
+            }
+
+            String title = "大盘与 ETF 消息面研判日报 · " + today;
             String summary = buildReportSummary(snap);
             String markdown = renderDailyMarkdown(snap);
-            String effectiveRunId = (runId == null || runId.isBlank())
-                    ? ("pulse-" + snap.generatedAt().replace(" ", "T"))
-                    : runId.trim();
-            boolean saved = reportService.saveReport(
-                    reportDate, EDITION_MARKET_PULSE, title, markdown, summary, effectiveRunId);
-            if (!isManual && saved) {
-                lastAutoArchivedDate = today;
+            String effectiveRunId = buildStableArchiveRunId(runId, today);
+
+            boolean saved;
+            try {
+                saved = reportService.saveReport(
+                        today, EDITION_MARKET_PULSE, title, markdown, summary, effectiveRunId);
+            } catch (RuntimeException e) {
+                log.error("正式消息面日报保存异常 date={} runId={}", today, effectiveRunId, e);
+                return new ArchiveOutcome(
+                        false, MarketPulseDTO.ARCHIVE_FAILED, EDITION_MARKET_PULSE,
+                        today.toString(), false, 0,
+                        "正式日报落库失败：" + e.getMessage());
             }
-            return saved;
+
+            if (!saved) {
+                boolean existsNow = reportService != null && reportService.publicReportExists(EDITION_MARKET_PULSE, today);
+                if (existsNow) {
+                    lastFinalizedArchiveDate = today;
+                    return new ArchiveOutcome(
+                            false, MarketPulseDTO.ARCHIVE_ALREADY_FINALIZED, EDITION_MARKET_PULSE,
+                            today.toString(), false, 0,
+                            "今日（" + today + "）正式收盘日报已由其他通道完成定稿");
+                }
+                return new ArchiveOutcome(
+                        false, MarketPulseDTO.ARCHIVE_FAILED, EDITION_MARKET_PULSE,
+                        today.toString(), false, 0,
+                        "正式日报保存未生效，未写入回测账本，请稍后重试");
+            }
+
+            int journalCount = 0;
+            if (journalService != null) {
+                journalCount = journalService.recordSignalsIfAbsent(today, eligibleJournalCards);
+            }
+            lastFinalizedArchiveDate = today;
+
+            // 将已定稿的默认快照回填短时缓存，确保页面立即读取与归档一致
+            if (cache.size() >= MAX_CACHE_KEYS && !cache.containsKey("ai:")) {
+                cache.clear();
+            }
+            cache.put("ai:", new CacheEntry(snap, now));
+
+            return new ArchiveOutcome(
+                    true, MarketPulseDTO.ARCHIVE_SAVED, EDITION_MARKET_PULSE,
+                    today.toString(), journalCount > 0, journalCount,
+                    "今日（" + today + "）大盘与 ETF 消息面正式日报已归档，并定稿 "
+                            + journalCount + " 只 ETF 收盘信号入回测账本");
         }
+    }
+
+    /** 只读参考日报预览：盘中/任意时段均可查看完整渲染版日报，绝不落库且绝不写入历史回测账本。 */
+    public ReportPreviewView previewDailyReport(List<String> customCodes) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDate today = now.toLocalDate();
+        PulseSnapshot snap = snapshot(customCodes, false, true, false);
+
+        boolean canFinalize = true;
+        String blockReason = null;
+        if (!ChinaTradingCalendar.isTradingDay(today)) {
+            canFinalize = false;
+            blockReason = "今日为休市日（" + ChinaTradingCalendar.nonTradingReason(today) + "），仅支持只读预览参考日报";
+        } else if (now.toLocalTime().isBefore(MARKET_CLOSE_TIME)) {
+            canFinalize = false;
+            blockReason = "当前为盘中/盘前时段（尚未收盘），仅支持只读预览参考日报，15:00 收盘后开放正式归档";
+        } else if (today.equals(lastFinalizedArchiveDate)
+                || (reportService != null && reportService.publicReportExists(EDITION_MARKET_PULSE, today))) {
+            canFinalize = false;
+            blockReason = "今日（" + today + "）正式收盘日报已定稿归档";
+        }
+
+        String titlePrefix = ("CLOSED".equals(snap.marketStatus()) && today.toString().equals(snap.marketDate()))
+                ? "大盘与 ETF 消息面研判日报 · "
+                : "大盘与 ETF 消息面参考预览 · ";
+        return new ReportPreviewView(
+                titlePrefix + snap.marketDate(),
+                snap.marketDate(),
+                snap.marketStatus(),
+                snap.marketStatusLabel(),
+                snap.generatedAt(),
+                buildReportSummary(snap),
+                renderDailyMarkdown(snap),
+                canFinalize,
+                blockReason
+        );
+    }
+
+    static String buildStableArchiveRunId(String runId, LocalDate today) {
+        if (runId == null || runId.isBlank()) {
+            return "official-" + today;
+        }
+        String trimmed = runId.trim();
+        if ("manual-admin".equals(trimmed) || "manual-cli".equals(trimmed)) {
+            return trimmed + "-" + today;
+        }
+        return trimmed;
+    }
+
+    static String validateClosedQuotesForOfficialArchive(
+            LocalDate today, Map<String, RawQuote> rawQuotes, PulseSnapshot snap) {
+        if (snap == null || !"CLOSED".equals(snap.marketStatus())) {
+            return "市场状态尚未切换为已收盘";
+        }
+        if (rawQuotes == null || rawQuotes.isEmpty()) {
+            return "未获取到实时行情数据";
+        }
+        RawQuote sh = rawQuotes.get("sh000001");
+        if (!isClosedQuoteReadyForDate(sh, today)) {
+            return "上证指数尚未返回今日（" + today + "）15:00 收盘行情";
+        }
+        RawQuote sz = rawQuotes.get("sz399001");
+        if (sz != null && sz.quoteTime() != null && !isClosedQuoteReadyForDate(sz, today)) {
+            return "深证成指行情时间尚未达到今日（" + today + "）收盘";
+        }
+        return null;
+    }
+
+    static boolean isClosedQuoteReadyForDate(RawQuote q, LocalDate today) {
+        if (q == null || today == null) return false;
+        if (q.price() == null || q.price().signum() <= 0) return false;
+        if (q.quoteTime() == null) return false;
+        return today.equals(q.quoteTime().toLocalDate())
+                && !q.quoteTime().toLocalTime().isBefore(CLOSED_QUOTE_FLOOR);
+    }
+
+    private static List<EtfPulseCard> filterClosedQuoteReadyCards(
+            List<EtfPulseCard> cards, Map<String, RawQuote> rawQuotes, LocalDate today) {
+        if (cards == null || cards.isEmpty() || rawQuotes == null || rawQuotes.isEmpty()) return List.of();
+        List<EtfPulseCard> out = new ArrayList<>();
+        for (EtfPulseCard card : cards) {
+            if (card == null || card.symbol() == null) continue;
+            if (card.price() == null || card.price().signum() <= 0) continue;
+            RawQuote q = rawQuotes.get(card.symbol());
+            if (isClosedQuoteReadyForDate(q, today)) {
+                out.add(card);
+            }
+        }
+        return List.copyOf(out);
     }
 
     static String buildReportSummary(PulseSnapshot snap) {
@@ -962,26 +1235,49 @@ public class MarketPulseService {
             md.append(String.join(" ｜ ", gParts)).append("\n\n");
         }
 
-        if (ov.turnover() != null && ov.turnover().totalAmountYi() != null) {
-            md.append("- **沪深两市成交额**：").append(ov.turnover().totalAmountYi()).append(" 亿");
-            if (ov.turnover().bjAmountYi() != null) {
-                md.append("（含北证50 共 ").append(ov.turnover().totalAmountYi().add(ov.turnover().bjAmountYi())).append(" 亿）");
+        if (ov.turnover() != null) {
+            if (ov.turnover().historicalFallback()) {
+                md.append("- **沪深两市成交额**：实时数据缺失");
+                if (ov.turnover().referenceAmountYi() != null) {
+                    md.append("（历史收盘参考");
+                    if (ov.turnover().referenceDate() != null) {
+                        md.append(" ").append(ov.turnover().referenceDate());
+                    }
+                    md.append(" ").append(ov.turnover().referenceAmountYi()).append(" 亿，暂不计算放缩量与量能温度）");
+                }
+                md.append("\n");
+            } else if (ov.turnover().totalAmountYi() != null) {
+                md.append("- **沪深两市成交额**：").append(ov.turnover().totalAmountYi()).append(" 亿");
+                if (ov.turnover().bjAmountYi() != null) {
+                    md.append("（含北证50 共 ").append(ov.turnover().totalAmountYi().add(ov.turnover().bjAmountYi())).append(" 亿）");
+                }
+                if (ov.turnover().changeLabel() != null && !ov.turnover().changeLabel().isBlank()) {
+                    md.append(" · ").append(ov.turnover().changeLabel());
+                }
+                if (ov.turnover().temperatureLabel() != null && !ov.turnover().temperatureLabel().isBlank()) {
+                    md.append(" · ").append(ov.turnover().temperatureLabel());
+                }
+                md.append("\n");
             }
-            if (ov.turnover().changeLabel() != null && !ov.turnover().changeLabel().isBlank()) {
-                md.append(" · ").append(ov.turnover().changeLabel());
-            }
-            if (ov.turnover().temperatureLabel() != null && !ov.turnover().temperatureLabel().isBlank()) {
-                md.append(" · ").append(ov.turnover().temperatureLabel());
-            }
-            md.append("\n");
         }
         if (ov.breadth() != null && ov.breadth().available()) {
             md.append("- **全市场涨跌家数**：涨 ").append(ov.breadth().upCount())
                     .append(" / 平 ").append(ov.breadth().flatCount())
                     .append(" / 跌 ").append(ov.breadth().downCount()).append("\n");
         }
-        if (ov.netInflowYi() != null) {
-            md.append("- **大盘主力资金净流向**：").append(fmtSigned(ov.netInflowYi(), " 亿")).append("\n");
+        if (ov.netInflowYi() != null && (ov.netInflowStatus() == null || "LIVE".equals(ov.netInflowStatus()))) {
+            md.append("- **大盘主力资金净流向**：").append(fmtSigned(ov.netInflowYi(), " 亿"));
+            if (ov.netInflowDate() != null && !ov.netInflowDate().isBlank()) {
+                md.append("（").append(ov.netInflowDate()).append("）");
+            }
+            md.append("\n");
+        } else if ("FALLBACK_HISTORY".equals(ov.netInflowStatus()) || "ALL_ZERO_INIT".equals(ov.netInflowStatus())) {
+            md.append("- **大盘主力资金净流向**：当日实时资金流暂缺");
+            if (ov.netInflowReferenceYi() != null && ov.netInflowDate() != null) {
+                md.append("（仅保留 ").append(ov.netInflowDate()).append(" 历史参考 ")
+                        .append(fmtSigned(ov.netInflowReferenceYi(), " 亿")).append("，未计入今日实时）");
+            }
+            md.append("\n");
         }
         if (ov.styleCompare() != null && ov.styleCompare().largePctChange() != null) {
             md.append("- **大小盘对比**：").append(ov.styleCompare().largeLabel()).append(" ")
@@ -1059,26 +1355,34 @@ public class MarketPulseService {
     }
 
     static List<String> normalizeCustomCodes(List<String> rawCodes) {
-        if (rawCodes == null || rawCodes.isEmpty()) return List.of();
+        return normalizeCustomCodesWithMeta(rawCodes).accepted();
+    }
+
+    static NormalizedCustomCodes normalizeCustomCodesWithMeta(List<String> rawCodes) {
+        if (rawCodes == null || rawCodes.isEmpty()) {
+            return new NormalizedCustomCodes(List.of(), List.of());
+        }
         Set<String> defaultSet = new LinkedHashSet<>();
         for (EtfSpec d : MarketPulseRuleEngine.DEFAULT_ETFS) {
             defaultSet.add(d.code());
         }
-        Set<String> out = new LinkedHashSet<>();
+        Set<String> accepted = new LinkedHashSet<>();
+        Set<String> truncated = new LinkedHashSet<>();
         for (String raw : rawCodes) {
             if (raw == null) continue;
             for (String token : raw.split("[,，\\s]+")) {
                 String c = token.trim();
                 if (c.isEmpty() || defaultSet.contains(c)) continue;
                 if (MarketPulseRuleEngine.etfSymbolOf(c) != null) {
-                    out.add(c);
-                    if (out.size() >= MAX_CUSTOM_CODES) {
-                        return List.copyOf(out);
+                    if (accepted.size() < MAX_CUSTOM_CODES) {
+                        accepted.add(c);
+                    } else if (!accepted.contains(c)) {
+                        truncated.add(c);
                     }
                 }
             }
         }
-        return List.copyOf(out);
+        return new NormalizedCustomCodes(List.copyOf(accepted), List.copyOf(truncated));
     }
 
     private boolean isFresh(LocalDateTime cachedAt, LocalDateTime now) {

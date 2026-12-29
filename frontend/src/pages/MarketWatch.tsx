@@ -3,7 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
 import PreMarketBriefingPanel from '../components/PreMarketBriefingPanel'
 import IntradayBriefingPanel from '../components/IntradayBriefingPanel'
-import SectorMoneyFlowPanel from '../components/SectorMoneyFlowPanel'
+import SectorMoneyFlowPanel, { type SectorLeaderTarget } from '../components/SectorMoneyFlowPanel'
+import PersonalWatchStrip from '../components/PersonalWatchStrip'
 import MarketWatchPushSettingsModal, {
   countEnabledPushSwitches,
 } from '../components/MarketWatchPushSettingsModal'
@@ -20,6 +21,7 @@ import {
   fetchPortfolioOverview,
   fetchPortfolioWatchlist,
   type HoldingView as CloudHoldingView,
+  type WatchlistItemView,
 } from '../api/portfolio'
 import {
   getPageStateCache,
@@ -30,15 +32,28 @@ import {
 import {
   archiveDailyMarketPulse,
   fetchMarketPulse,
+  previewDailyMarketPulse,
   refreshMarketPulse,
   searchEtfCandidates,
+  type ArchiveDailyResult,
   type EtfPulseCard,
   type EtfSearchCandidate,
   type PulseNewsItem,
   type PulseSignal,
   type PulseSnapshot,
+  type ReportPreviewView,
   type SignalBucketStats,
 } from '../api/marketPulse'
+import {
+  buildPrioritizedRequestCodes,
+  evaluateAutoRefreshTick,
+  getBeijingTradingPhase,
+  mergePersonalStocksAndEtfs,
+  shouldCommitPulseSnapshot,
+  type BeijingTradingPhase,
+  type CloudHoldingsLoadState,
+  type SnapshotCommitState,
+} from '../utils/marketWatchHelpers'
 import {
   GROUPS,
   groupAmounts,
@@ -105,8 +120,35 @@ const CATEGORY_TABS = [
 ] as const
 
 type CategoryFilter = (typeof CATEGORY_TABS)[number]['key']
-type SignalFilter = 'ALL' | PulseSignal | 'LOW_RESONANCE'
+type SignalFilter = 'ALL' | PulseSignal | 'LOW_VALUATION' | 'LOW_PRICE_ONLY'
 type MarketWatchView = 'overview' | 'premarket' | 'intraday'
+
+function isPeValuationLowCard(card: EtfPulseCard): boolean {
+  const q = card.quadrant
+  if (!q) return false
+  const isPeBasis =
+    q.metricBasis === 'PE_PERCENTILE' ||
+    (q.metricBasis == null && q.pePercentile !== null)
+  return isPeBasis && (q.quadrantCode === 'LOW_BULLISH' || q.quadrantCode === 'LOW_ACCUMULATE')
+}
+
+function isPriceOnlyLowCard(card: EtfPulseCard): boolean {
+  const q = card.quadrant
+  if (!q) return false
+  const isPriceBasis =
+    q.metricBasis === 'PRICE_1Y' ||
+    (q.metricBasis == null && q.pePercentile === null && q.pricePercentile1Y !== null)
+  return isPriceBasis && (q.quadrantCode === 'LOW_BULLISH' || q.quadrantCode === 'LOW_ACCUMULATE')
+}
+
+function isPriceBasisQuadrant(card: EtfPulseCard): boolean {
+  const q = card.quadrant
+  if (!q) return false
+  return (
+    q.metricBasis === 'PRICE_1Y' ||
+    (q.metricBasis == null && q.pePercentile === null && q.pricePercentile1Y !== null)
+  )
+}
 
 function isTradingHoursBeijing(): boolean {
   const now = new Date()
@@ -382,39 +424,54 @@ export default function MarketWatch() {
   const isDemo = user?.accountType === 'DEMO'
   const canSeePublicDigest = isDemo || isAdmin
   const refreshTask = useBackgroundTask<PulseSnapshot>(MARKET_WATCH_REFRESH_TASK)
-  const archiveTask = useBackgroundTask<boolean>(MARKET_WATCH_ARCHIVE_TASK)
+  const archiveTask = useBackgroundTask<ArchiveDailyResult>(MARKET_WATCH_ARCHIVE_TASK)
+  const currentUserKey = String(user?.id ?? 'guest')
 
   const storageKey = `briefmind_pulse_custom_etfs_${user?.id ?? 'guest'}`
   const portfolioStorageKey = `briefmind_etf_portfolio_v1_${user?.id ?? 0}`
 
   const [portfolio, setPortfolio] = useState<Portfolio>(() => readPortfolio(portfolioStorageKey))
+  const [cloudState, setCloudState] = useState<CloudHoldingsLoadState>(() =>
+    user && !isDemo ? 'loading' : 'idle',
+  )
   const [cloudHoldings, setCloudHoldings] = useState<CloudHoldingView[]>([])
-  const [cloudWatchCodes, setCloudWatchCodes] = useState<string[]>([])
+  const [cloudWatchlist, setCloudWatchlist] = useState<WatchlistItemView[]>([])
   const [customCodes, setCustomCodes] = useState<string[]>(() => {
     const saved = safeGetJson<unknown>(storageKey)
     if (!Array.isArray(saved)) return []
-    return saved.filter((c): c is string => typeof c === 'string' && /^(5|1)\d{5}$/.test(c)).slice(0, 15)
+    return saved.filter((c): c is string => typeof c === 'string' && /^(5|1)\d{5}$/.test(c)).slice(0, 30)
   })
 
-  // 同步云端实盘持仓与云端自选池（ADR-024/034），消除与浏览器旧 localStorage 组合脱节
-  useEffect(() => {
-    if (!user || isDemo) return
-    let cancelled = false
-    Promise.allSettled([fetchPortfolioOverview(), fetchPortfolioWatchlist()]).then(([pfRes, wlRes]) => {
-      if (cancelled) return
-      if (pfRes.status === 'fulfilled' && pfRes.value?.holdings) {
-        setCloudHoldings(pfRes.value.holdings.filter(h => h.shares > 0))
-      }
-      if (wlRes.status === 'fulfilled' && Array.isArray(wlRes.value)) {
-        setCloudWatchCodes(
-          wlRes.value.map(w => w.rawCode).filter(c => /^(5|1)\d{5}$/.test(c)),
-        )
-      }
-    })
-    return () => {
-      cancelled = true
+  // 同步云端实盘持仓与云端自选池（完整保留个股 + ETF，明确区分加载中/成功有仓/成功清仓/请求失败三态）
+  const personalFetchSeqRef = useRef(0)
+  const refreshPersonalData = useCallback(async () => {
+    if (!user || isDemo) {
+      setCloudState('idle')
+      setCloudHoldings([])
+      setCloudWatchlist([])
+      return
+    }
+    const seq = ++personalFetchSeqRef.current
+    setCloudState(prev => (prev === 'loaded' ? 'loaded' : 'loading'))
+    const [pfRes, wlRes] = await Promise.allSettled([
+      fetchPortfolioOverview(),
+      fetchPortfolioWatchlist(),
+    ])
+    if (seq !== personalFetchSeqRef.current) return
+    if (pfRes.status === 'fulfilled' && pfRes.value) {
+      setCloudHoldings((pfRes.value.holdings ?? []).filter(h => h.shares > 0))
+      setCloudState('loaded')
+    } else {
+      setCloudState(prev => (prev === 'loaded' ? 'loaded' : 'error'))
+    }
+    if (wlRes.status === 'fulfilled' && Array.isArray(wlRes.value)) {
+      setCloudWatchlist(wlRes.value)
     }
   }, [user, isDemo])
+
+  useEffect(() => {
+    void refreshPersonalData()
+  }, [refreshPersonalData])
 
   // 监听跨标签页及站内跨模块的组合仓位与自选变更，实时同步
   const [, setCompareSyncTick] = useState(0)
@@ -432,6 +489,7 @@ export default function MarketWatch() {
     const onSync = () => {
       setPortfolio(readPortfolio(portfolioStorageKey))
       setCustomCodes(readWatchlistEtfs(user?.id))
+      void refreshPersonalData()
       setCompareSyncTick(v => v + 1)
     }
     window.addEventListener('storage', onStorage)
@@ -440,30 +498,81 @@ export default function MarketWatch() {
       window.removeEventListener('storage', onStorage)
       window.removeEventListener(INVESTMENT_SYNC_EVENT, onSync)
     }
-  }, [portfolioStorageKey, storageKey, user?.id])
-
-  // 将用户在云端持仓、云端自选及本地组合里录入的非默认池 ETF 代码一并带入请求，确保每只持仓 ETF 都有消息面研判
-  const effectiveRequestCodes = useMemo(() => {
-    const merged = new Set<string>(customCodes)
-    for (const ch of cloudHoldings) {
-      if (/^(5|1)\d{5}$/.test(ch.rawCode)) merged.add(ch.rawCode)
-    }
-    for (const wc of cloudWatchCodes) {
-      if (/^(5|1)\d{5}$/.test(wc)) merged.add(wc)
-    }
-    for (const h of portfolio.holdings) {
-      if (/^(5|1)\d{5}$/.test(h.code)) merged.add(h.code)
-    }
-    for (const g of GROUPS) {
-      const bm = portfolio.allocations[g.key]?.benchmark
-      if (bm && /^(5|1)\d{5}$/.test(bm)) merged.add(bm)
-    }
-    return Array.from(merged).slice(0, 15)
-  }, [customCodes, cloudHoldings, cloudWatchCodes, portfolio])
+  }, [portfolioStorageKey, storageKey, user?.id, refreshPersonalData])
 
   const [snapshot, setSnapshot] = useState<PulseSnapshot | null>(
     () => getPageStateCache<PulseSnapshot>(MARKET_WATCH_SNAPSHOT_CACHE) ?? null,
   )
+  const snapshotRef = useRef<PulseSnapshot | null>(snapshot)
+  useEffect(() => {
+    snapshotRef.current = snapshot
+  }, [snapshot])
+
+  // 从后端最新快照动态推导默认 ETF 池（禁止在前端硬编码复制一份默认池）
+  const knownDefaultPoolCodes = useMemo(() => {
+    const set = new Set<string>()
+    for (const etf of snapshot?.etfs ?? []) {
+      if (!etf.custom) set.add(etf.code)
+    }
+    return set
+  }, [snapshot?.etfs])
+
+  const cloudWatchEtfCodes = useMemo(
+    () => cloudWatchlist.map(w => w.rawCode).filter(c => /^(5|1)\d{5}$/.test(c)),
+    [cloudWatchlist],
+  )
+  const cloudHoldingEtfCodes = useMemo(
+    () => cloudHoldings.map(h => h.rawCode).filter(c => /^(5|1)\d{5}$/.test(c)),
+    [cloudHoldings],
+  )
+  const legacyLocalHoldingCodes = useMemo(
+    () => portfolio.holdings.map(h => h.code).filter(c => /^(5|1)\d{5}$/.test(c)),
+    [portfolio.holdings],
+  )
+  const legacyBenchmarkCodes = useMemo(
+    () =>
+      GROUPS.map(g => portfolio.allocations[g.key]?.benchmark ?? '').filter(c =>
+        /^(5|1)\d{5}$/.test(c),
+      ),
+    [portfolio.allocations],
+  )
+
+  const maxCustomLimit = snapshot?.maxCustomCodes ?? 15
+
+  // 严格按「真实云端持仓 > 云端自选 > 本地自选」优先级构造 ETF 研判列表；
+  // 云端明确加载成功（即使 0 持仓/已清仓）时绝不复活过期 localStorage 旧持仓，且不提前硬编码截断默认池
+  const requestPlan = useMemo(
+    () =>
+      buildPrioritizedRequestCodes({
+        cloudState,
+        cloudHoldingCodes: cloudHoldingEtfCodes,
+        cloudWatchCodes: cloudWatchEtfCodes,
+        localCustomCodes: customCodes,
+        legacyLocalHoldings: legacyLocalHoldingCodes,
+        legacyBenchmarks: legacyBenchmarkCodes,
+        knownDefaultPoolCodes,
+        maxCustomLimit,
+      }),
+    [
+      cloudState,
+      cloudHoldingEtfCodes,
+      cloudWatchEtfCodes,
+      customCodes,
+      legacyLocalHoldingCodes,
+      legacyBenchmarkCodes,
+      knownDefaultPoolCodes,
+      maxCustomLimit,
+    ],
+  )
+  const effectiveRequestCodes = requestPlan.requestCodes
+  const effectiveCodesSignature = effectiveRequestCodes.join(',')
+
+  const overflowCustomCodes = useMemo(() => {
+    const backendTruncated = snapshot?.truncatedCustomCodes ?? []
+    if (backendTruncated.length > 0) return backendTruncated
+    return requestPlan.estimatedOverflowCodes
+  }, [snapshot?.truncatedCustomCodes, requestPlan.estimatedOverflowCodes])
+
   const [loading, setLoading] = useState(() => !getPageStateCache<PulseSnapshot>(MARKET_WATCH_SNAPSHOT_CACHE))
   const [archiveTick, setArchiveTick] = useState(0)
   const [autoRefresh, setAutoRefresh] = useState<boolean>(() => {
@@ -474,8 +583,13 @@ export default function MarketWatch() {
       return true
     }
   })
+  const [rateLimitPaused, setRateLimitPaused] = useState(false)
+  const [previewModal, setPreviewModal] = useState<ReportPreviewView | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+
   const handleToggleAutoRefresh = useCallback((checked: boolean) => {
     setAutoRefresh(checked)
+    if (checked) setRateLimitPaused(false)
     try {
       localStorage.setItem('brief.marketWatch.autoRefresh', String(checked))
     } catch {
@@ -486,28 +600,113 @@ export default function MarketWatch() {
   const [toastMsg, setToastMsg] = useState('')
   const refreshing = refreshTask?.status === 'running'
   const archiving = archiveTask?.status === 'running'
-  const lastRefreshRunId = useRef<number>(refreshTask?.status === 'success' ? refreshTask.runId : 0)
-  const lastArchiveRunId = useRef<number>(archiveTask?.status === 'success' ? archiveTask.runId : 0)
 
-  // 后台实时抓取或归档任务完成时，自动同步最新快照与日报归档
+  // 统一快照提交门禁状态：收敛手动刷新、自动刷新、后台任务监听与缓存回写全部路径
+  const commitStateRef = useRef<SnapshotCommitState>({
+    currentUserId: currentUserKey,
+    currentCodesSignature: effectiveCodesSignature,
+    codesChangedAt: Date.now(),
+    committedReqSeq: 0,
+    committedTaskRunId: refreshTask?.status === 'success' ? refreshTask.runId : 0,
+    committedGeneratedAt: snapshot?.generatedAt ?? '',
+    committedCodesSignature: effectiveCodesSignature,
+  })
+  const refreshTaskMetaRef = useRef<{
+    userId: string
+    codesSignature: string
+    startedAt: number
+    reqSeq: number
+  } | null>(null)
+  const lastArchiveRunId = useRef<number>(archiveTask?.status === 'success' ? archiveTask.runId : 0)
+  const lastFetchAtRef = useRef<number>(Date.now())
+  const inFlightRef = useRef<boolean>(false)
+  const prevTradingPhaseRef = useRef<BeijingTradingPhase | null>(getBeijingTradingPhase(new Date()))
+  const reqSeqRef = useRef(0)
+
+  // 用户或自选集合变更时更新提交门禁基准，防止旧自选或旧账号的在途请求/后台任务覆写
   useEffect(() => {
-    if (refreshTask?.status === 'success' && refreshTask.data && refreshTask.runId !== lastRefreshRunId.current) {
-      lastRefreshRunId.current = refreshTask.runId
-      setSnapshot(refreshTask.data)
+    const prev = commitStateRef.current
+    if (prev.currentUserId !== currentUserKey || prev.currentCodesSignature !== effectiveCodesSignature) {
+      commitStateRef.current = {
+        ...prev,
+        currentUserId: currentUserKey,
+        currentCodesSignature: effectiveCodesSignature,
+        codesChangedAt: Date.now(),
+        committedGeneratedAt: prev.currentUserId !== currentUserKey ? '' : prev.committedGeneratedAt,
+      }
+    }
+  }, [currentUserKey, effectiveCodesSignature])
+
+  const commitSnapshotIfFresh = useCallback(
+    (
+      nextSnap: PulseSnapshot,
+      meta: {
+        userId: string
+        codesSignature: string
+        reqSeq?: number
+        taskRunId?: number
+        taskStartedAt?: number
+      },
+    ): boolean => {
+      const ok = shouldCommitPulseSnapshot(
+        {
+          userId: meta.userId,
+          codesSignature: meta.codesSignature,
+          generatedAt: nextSnap.generatedAt,
+          reqSeq: meta.reqSeq,
+          taskRunId: meta.taskRunId,
+          taskStartedAt: meta.taskStartedAt,
+        },
+        commitStateRef.current,
+      )
+      if (!ok) return false
+      commitStateRef.current = {
+        ...commitStateRef.current,
+        committedReqSeq: Math.max(commitStateRef.current.committedReqSeq, meta.reqSeq ?? 0),
+        committedTaskRunId: Math.max(commitStateRef.current.committedTaskRunId, meta.taskRunId ?? 0),
+        committedGeneratedAt: nextSnap.generatedAt,
+        committedCodesSignature: meta.codesSignature,
+      }
+      setPageStateCache(MARKET_WATCH_SNAPSHOT_CACHE, nextSnap)
+      setSnapshot(nextSnap)
       setSpotlightIndex(0)
       setLoading(false)
-    } else if (refreshTask?.status === 'success' && refreshTask.data && !snapshot) {
-      setSnapshot(refreshTask.data)
-      setLoading(false)
+      lastFetchAtRef.current = Date.now()
+      return true
+    },
+    [],
+  )
+
+  // 后台实时抓取任务完成时，经统一提交门禁校验（用户、自选集合、批次时间戳与生成时间）后再回写
+  useEffect(() => {
+    if (refreshTask?.status === 'success' && refreshTask.data) {
+      const taskMeta = refreshTaskMetaRef.current
+      commitSnapshotIfFresh(refreshTask.data, {
+        userId: taskMeta?.userId ?? currentUserKey,
+        codesSignature: taskMeta?.codesSignature ?? effectiveCodesSignature,
+        reqSeq: taskMeta?.reqSeq,
+        taskRunId: refreshTask.runId,
+        taskStartedAt: taskMeta?.startedAt ?? refreshTask.startedAt,
+      })
     }
-  }, [refreshTask?.status, refreshTask?.runId, refreshTask?.data, snapshot])
+  }, [
+    refreshTask?.status,
+    refreshTask?.runId,
+    refreshTask?.data,
+    refreshTask?.startedAt,
+    currentUserKey,
+    effectiveCodesSignature,
+    commitSnapshotIfFresh,
+  ])
 
   useEffect(() => {
     if (archiveTask?.status === 'success' && archiveTask.runId !== lastArchiveRunId.current) {
       lastArchiveRunId.current = archiveTask.runId
-      setArchiveTick(v => v + 1)
+      if (archiveTask.data?.saved || archiveTask.data?.status === 'ALREADY_FINALIZED') {
+        setArchiveTick(v => v + 1)
+      }
     }
-  }, [archiveTask?.status, archiveTask?.runId])
+  }, [archiveTask?.status, archiveTask?.runId, archiveTask?.data])
 
   const [searchParams, setSearchParams] = useSearchParams()
   const activeView = parseWatchView(searchParams.get('view'))
@@ -532,35 +731,35 @@ export default function MarketWatch() {
   const [quickPreMarket, setQuickPreMarket] = useState<PreMarketBriefingView | null>(
     () => getPageStateCache<PreMarketBriefingView>('pre-market:latest') ?? null,
   )
-  const tradingNow = isTradingHoursBeijing()
+  const [tradingNow, setTradingNow] = useState<boolean>(() => isTradingHoursBeijing())
+
+  const refreshQuickBriefing = useCallback(async () => {
+    if (!canSeePublicDigest || activeView !== 'overview') return
+    const inTradingWindow = isTradingHoursBeijing()
+    setTradingNow(inTradingWindow)
+    try {
+      if (inTradingWindow) {
+        const res = await fetchIntradayBriefing()
+        if (res.code === 200 && res.data) {
+          setQuickIntraday(res.data)
+          setPageStateCache('intraday-briefing:latest', res.data)
+        }
+      } else {
+        const res = await fetchPreMarketBriefing()
+        if (res.code === 200 && res.data) {
+          setQuickPreMarket(res.data)
+          setPageStateCache('pre-market:latest', res.data)
+        }
+      }
+    } catch {
+      // 静默容错，不阻断大盘主视图
+    }
+  }, [canSeePublicDigest, activeView])
 
   // 大盘默认视图顶部 40px 速览条：静默预取当前时段简报摘要，不阻断首屏渲染
   useEffect(() => {
-    if (!canSeePublicDigest || activeView !== 'overview') return
-    let cancelled = false
-    if (tradingNow) {
-      void fetchIntradayBriefing()
-        .then(res => {
-          if (!cancelled && res.code === 200 && res.data) {
-            setQuickIntraday(res.data)
-            setPageStateCache('intraday-briefing:latest', res.data)
-          }
-        })
-        .catch(() => {})
-    } else {
-      void fetchPreMarketBriefing()
-        .then(res => {
-          if (!cancelled && res.code === 200 && res.data) {
-            setQuickPreMarket(res.data)
-            setPageStateCache('pre-market:latest', res.data)
-          }
-        })
-        .catch(() => {})
-    }
-    return () => {
-      cancelled = true
-    }
-  }, [canSeePublicDigest, activeView, tradingNow])
+    void refreshQuickBriefing()
+  }, [refreshQuickBriefing])
   const [terminalSession, setTerminalSession] = useState<{
     code: string
     title: string
@@ -582,11 +781,9 @@ export default function MarketWatch() {
   const [searchingEtf, setSearchingEtf] = useState(false)
   const [dropdownOpen, setDropdownOpen] = useState(false)
 
-  const reqSeqRef = useRef(0)
-
   const persistCustomCodes = useCallback(
     (next: string[]) => {
-      const unique = Array.from(new Set(next.filter(c => /^(5|1)\d{5}$/.test(c)))).slice(0, 15)
+      const unique = Array.from(new Set(next.filter(c => /^(5|1)\d{5}$/.test(c))))
       setCustomCodes(unique)
       safeSetItem(storageKey, JSON.stringify(unique))
       return unique
@@ -597,7 +794,20 @@ export default function MarketWatch() {
   const loadPulse = useCallback(
     async (codes: string[], force: boolean) => {
       setErrorMsg('')
+      const seq = ++reqSeqRef.current
+      const codesSig = codes.join(',')
+      const reqUserKey = currentUserKey
+      const startedAt = Date.now()
+      inFlightRef.current = true
+
       if (force) {
+        setRateLimitPaused(false)
+        refreshTaskMetaRef.current = {
+          userId: reqUserKey,
+          codesSignature: codesSig,
+          startedAt,
+          reqSeq: seq,
+        }
         try {
           const data = await runBackgroundTask<PulseSnapshot>({
             key: MARKET_WATCH_REFRESH_TASK,
@@ -616,36 +826,61 @@ export default function MarketWatch() {
             },
             summarize: snap => `已更新 ${snap.etfs.length} 只 ETF 消息面与大盘研判`,
             onSuccess: snap => {
-              setPageStateCache(MARKET_WATCH_SNAPSHOT_CACHE, snap)
+              // 仅在仍匹配当前用户与自选集合、且无更新结果时才写入页面缓存
+              if (
+                shouldCommitPulseSnapshot(
+                  {
+                    userId: reqUserKey,
+                    codesSignature: codesSig,
+                    generatedAt: snap.generatedAt,
+                    reqSeq: seq,
+                    taskStartedAt: startedAt,
+                  },
+                  commitStateRef.current,
+                )
+              ) {
+                setPageStateCache(MARKET_WATCH_SNAPSHOT_CACHE, snap)
+              }
             },
           })
-          setSnapshot(data)
-          setSpotlightIndex(0)
-          setToastMsg('已实时抓取最新大盘行情、全球风向与 7×24 消息面并完成研判')
+          const committed = commitSnapshotIfFresh(data, {
+            userId: reqUserKey,
+            codesSignature: codesSig,
+            reqSeq: seq,
+            taskStartedAt: startedAt,
+          })
+          if (committed) {
+            setToastMsg('已实时抓取最新大盘行情、全球风向与 7×24 消息面并完成研判')
+          }
         } catch (err: unknown) {
           const e = err as { code?: string; response?: { status?: number; data?: { message?: string } }; message?: string }
           if (e?.code === 'rate_limited' || e?.response?.status === 429) {
             setAutoRefresh(false)
+            setRateLimitPaused(true)
           }
           setErrorMsg(`拉取消息面数据失败：${e?.response?.data?.message || e?.message || '网络请求异常'}`)
         } finally {
+          inFlightRef.current = false
           setLoading(false)
         }
         return
       }
 
-      const seq = ++reqSeqRef.current
-      if (!snapshot) setLoading(true)
+      if (!snapshotRef.current) setLoading(true)
       try {
         const res = await fetchMarketPulse(codes)
         if (seq !== reqSeqRef.current) return
         if (res.code === 200 && res.data) {
-          setPageStateCache(MARKET_WATCH_SNAPSHOT_CACHE, res.data)
-          setSnapshot(res.data)
-          setSpotlightIndex(0)
+          commitSnapshotIfFresh(res.data, {
+            userId: reqUserKey,
+            codesSignature: codesSig,
+            reqSeq: seq,
+            taskStartedAt: startedAt,
+          })
         } else {
           if (res.code === 429) {
             setAutoRefresh(false)
+            setRateLimitPaused(true)
           }
           setErrorMsg(res.message || '获取市场消息面失败')
         }
@@ -655,22 +890,23 @@ export default function MarketWatch() {
         const msg = err?.response?.data?.message || err?.message || '网络请求异常'
         if (status === 429) {
           setAutoRefresh(false)
+          setRateLimitPaused(true)
         }
         setErrorMsg(`拉取消息面数据失败：${msg}`)
       } finally {
+        inFlightRef.current = false
         if (seq === reqSeqRef.current) {
           setLoading(false)
         }
       }
     },
-    [isAdmin, snapshot],
+    [isAdmin, currentUserKey, commitSnapshotIfFresh],
   )
 
   useEffect(() => {
     if (!canSeePublicDigest) return
-    loadPulse(effectiveRequestCodes, false)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canSeePublicDigest, effectiveRequestCodes])
+    void loadPulse(effectiveRequestCodes, false)
+  }, [canSeePublicDigest, effectiveCodesSignature, loadPulse, effectiveRequestCodes])
 
   useEffect(() => {
     if (!canSeePublicDigest) return
@@ -691,25 +927,55 @@ export default function MarketWatch() {
     }
   }, [canSeePublicDigest])
 
+  // 按北京时间统一驱动自动刷新：不依赖旧 snapshot.marketStatus，确保盘前开盘、午休跨 13:00 及切回可见时自动恢复并同步刷新顶部简报与行业资金流
   useEffect(() => {
     if (!canSeePublicDigest || !autoRefresh) return
-    if (snapshot && snapshot.marketStatus !== 'TRADING') return
-    const isContinuousTradingBeijing = () => {
+
+    const runCheck = (trigger: 'timer' | 'visibility') => {
       const now = new Date()
-      const bj = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60_000)
-      const dow = bj.getDay()
-      if (dow === 0 || dow === 6) return false
-      const mins = bj.getHours() * 60 + bj.getMinutes()
-      return (mins >= 9 * 60 + 25 && mins <= 11 * 60 + 32) || (mins >= 12 * 60 + 58 && mins <= 15 * 60 + 5)
+      setTradingNow(isTradingHoursBeijing())
+      const decision = evaluateAutoRefreshTick({
+        now,
+        prevPhase: prevTradingPhaseRef.current,
+        lastFetchAtMs: lastFetchAtRef.current,
+        intervalMs: 300_000,
+        minVisibilityGapMs: 60_000,
+        trigger,
+        isVisible: typeof document === 'undefined' || document.visibilityState === 'visible',
+        autoRefresh,
+        inFlight: inFlightRef.current || refreshing,
+        rateLimited: rateLimitPaused,
+      })
+      prevTradingPhaseRef.current = decision.nextPhase
+      if (decision.shouldRefresh) {
+        void loadPulse(effectiveRequestCodes, false)
+        setSectorRefreshTick(v => v + 1)
+        void refreshQuickBriefing()
+        void refreshPersonalData()
+      }
     }
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-      if (!isContinuousTradingBeijing()) return
-      loadPulse(effectiveRequestCodes, false)
-      setSectorRefreshTick(v => v + 1)
-    }, 300_000)
-    return () => window.clearInterval(timer)
-  }, [canSeePublicDigest, autoRefresh, snapshot?.marketStatus, effectiveRequestCodes, loadPulse])
+
+    const timer = window.setInterval(() => runCheck('timer'), 30_000)
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        runCheck('visibility')
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [
+    canSeePublicDigest,
+    autoRefresh,
+    refreshing,
+    rateLimitPaused,
+    effectiveRequestCodes,
+    loadPulse,
+    refreshQuickBriefing,
+    refreshPersonalData,
+  ])
 
   useEffect(() => {
     if (!toastMsg) return
@@ -760,19 +1026,41 @@ export default function MarketWatch() {
   }, [selectedNews])
 
   const handleAddCustomEtf = (rawCode: string, label?: string | null) => {
+    setErrorMsg('')
     const code = rawCode.trim()
     if (!/^(5|1)\d{5}$/.test(code)) {
       setErrorMsg('请输入合法的 6 位沪深 ETF 代码（沪市 5 开头、深市 1 开头）')
       return
     }
-    const existsInSnapshot = snapshot?.etfs.some(item => item.code === code)
-    if (existsInSnapshot || customCodes.includes(code)) {
+    if (knownDefaultPoolCodes.has(code) || snapshot?.etfs.some(item => item.code === code)) {
       setToastMsg(`${label || code} 已在当前看板中`)
       setSearchInput('')
       setDropdownOpen(false)
       return
     }
-    persistCustomCodes([...customCodes, code])
+    if (customCodes.includes(code)) {
+      setToastMsg(`${label || code} 已在自选列表中`)
+      setSearchInput('')
+      setDropdownOpen(false)
+      return
+    }
+    // 排除默认池后检查是否超过后端 15 只非默认名额上限，超限时禁止静默截断或假成功提示
+    const currentNonDefaultCount =
+      knownDefaultPoolCodes.size > 0
+        ? requestPlan.nonDefaultCandidates.length
+        : (snapshot?.etfs.filter(e => e.custom).length ?? customCodes.length)
+    if (currentNonDefaultCount >= maxCustomLimit) {
+      setErrorMsg(
+        `非默认池自选/扩展 ETF 已达上限（${maxCustomLimit} 只），未能添加 ${label || code}；请先移除部分自选后再试`,
+      )
+      setDropdownOpen(false)
+      return
+    }
+    const next = persistCustomCodes([...customCodes, code])
+    if (!next.includes(code)) {
+      setErrorMsg(`添加自选 ${label || code} 失败，请检查代码格式`)
+      return
+    }
     setSearchInput('')
     setSearchHits([])
     setDropdownOpen(false)
@@ -785,25 +1073,67 @@ export default function MarketWatch() {
     setToastMsg(`已移除自选 ${name} (${code})`)
   }
 
+  const handlePreviewReport = async () => {
+    if (!isAdmin || previewLoading) return
+    setErrorMsg('')
+    setPreviewLoading(true)
+    try {
+      const res = await previewDailyMarketPulse(effectiveRequestCodes)
+      if (res.code === 200 && res.data) {
+        setPreviewModal(res.data)
+      } else {
+        setErrorMsg(res.message || '生成参考日报预览失败')
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.message || err?.message || '参考日报预览请求失败')
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
+
   const handleArchiveReport = async () => {
     if (!isAdmin || archiving) return
     setErrorMsg('')
     try {
-      await runBackgroundTask<boolean>({
+      const outcome = await runBackgroundTask<ArchiveDailyResult>({
         key: MARKET_WATCH_ARCHIVE_TASK,
-        title: '市场观察 · 归档今日日报',
+        title: '市场观察 · 正式收盘归档',
         route: '/market-watch',
-        detail: '正在固化大盘与 ETF 消息面日报并写入历史回测账本',
+        detail: '校验收盘行情完整性并定稿今日正式日报与回测账本',
         executor: async () => {
           const res = await archiveDailyMarketPulse()
-          if (res.code === 200) return true
+          if (res.code === 200 && res.data) {
+            return res.data
+          }
           throw new Error(res.message || '归档失败')
         },
-        summarize: () => '今日大盘与 ETF 消息面日报已归档',
+        summarize: data => {
+          if (data.status === 'SAVED' || data.saved) {
+            return data.message || '今日正式收盘日报已定稿归档'
+          }
+          if (data.status === 'ALREADY_FINALIZED') {
+            return data.message || '今日正式收盘日报已定稿，无需重复覆盖'
+          }
+          return data.message || '当前未写入正式日报与回测账本'
+        },
       })
-      setToastMsg('今日大盘与 ETF 消息面日报已生成并归档，同时已写入历史回测账本')
-      setArchiveTick(v => v + 1)
-      setActiveBottomTab('DAILY_REPORTS')
+
+      if (outcome.status === 'SAVED' || outcome.saved) {
+        setToastMsg(
+          outcome.message || '今日大盘与 ETF 消息面正式日报已定稿，并已同步写入历史回测账本',
+        )
+        setArchiveTick(v => v + 1)
+        setActiveBottomTab('DAILY_REPORTS')
+      } else if (outcome.status === 'ALREADY_FINALIZED') {
+        setToastMsg(outcome.message || '今日正式收盘日报已定稿，无需重复归档')
+        setArchiveTick(v => v + 1)
+        setActiveBottomTab('DAILY_REPORTS')
+      } else {
+        setErrorMsg(
+          outcome.message ||
+            '当前尚未满足收盘正式归档条件，未写入正式日报与历史账本（可点击「预览参考日报」查看实时渲染版）',
+        )
+      }
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.message || err?.message || '归档请求失败')
     }
@@ -817,24 +1147,34 @@ export default function MarketWatch() {
     return map
   }, [cloudHoldings])
 
+  const personalWatchRows = useMemo(
+    () => mergePersonalStocksAndEtfs(cloudHoldings, cloudWatchlist),
+    [cloudHoldings, cloudWatchlist],
+  )
+
+  const cloudWatchlistCodesSet = useMemo(
+    () => new Set(cloudWatchlist.map(w => w.rawCode.trim().toUpperCase())),
+    [cloudWatchlist],
+  )
+
   const userHoldingCodes = useMemo(() => {
     const set = new Set<string>()
     for (const ch of cloudHoldings) {
       if (ch.rawCode && ch.shares > 0) set.add(ch.rawCode)
     }
-    // 一旦用户云端已有实盘持仓，严格以云端为单一事实源，不再混入过期的本地旧持仓以免清仓标的误标
-    if (cloudHoldings.length === 0) {
+    // 一旦云端持仓已成功拉取（哪怕已清仓为 0），严格以云端为单一事实源，绝不复活过期本地旧持仓
+    if (cloudState === 'idle' || cloudState === 'error') {
       for (const h of portfolio.holdings) {
         if (h.code) set.add(h.code)
       }
     }
     return Array.from(set)
-  }, [cloudHoldings, portfolio.holdings])
+  }, [cloudState, cloudHoldings, portfolio.holdings])
 
   const portfolioHintsByCode = useMemo(() => {
     const map: Record<string, PortfolioCardHint> = {}
     if (!snapshot) return map
-    const hasCloud = cloudHoldings.length > 0
+    const useCloudAsTruth = cloudState === 'loaded' || cloudHoldings.length > 0
     for (const c of snapshot.etfs) {
       const ch = cloudHoldingsByCode[c.code]
       if (ch && ch.shares > 0) {
@@ -853,31 +1193,35 @@ export default function MarketWatch() {
           pnlPct: ch.pnlPct,
           positionNote: `云端实盘持有 ${ch.shares.toLocaleString('zh-CN')} 份（占比 ${ch.weightPct.toFixed(1)}%）`,
         }
-      } else if (!hasCloud) {
+      } else if (!useCloudAsTruth) {
         map[c.code] = computePortfolioHint(c, portfolio)
       }
     }
     return map
-  }, [snapshot, portfolio, cloudHoldings, cloudHoldingsByCode])
+  }, [snapshot, portfolio, cloudState, cloudHoldings, cloudHoldingsByCode])
 
   const portfolioMatchedCount = useMemo(() => {
     if (!snapshot) return 0
     return snapshot.etfs.filter(c => portfolioHintsByCode[c.code]?.inPortfolio).length
   }, [snapshot, portfolioHintsByCode])
 
-  const lowResonanceCount = useMemo(() => {
+  const peLowCount = useMemo(() => {
     if (!snapshot) return 0
-    return snapshot.etfs.filter(
-      c => c.quadrant?.quadrantCode === 'LOW_BULLISH' || c.quadrant?.quadrantCode === 'LOW_ACCUMULATE',
-    ).length
+    return snapshot.etfs.filter(isPeValuationLowCard).length
+  }, [snapshot])
+
+  const priceOnlyLowCount = useMemo(() => {
+    if (!snapshot) return 0
+    return snapshot.etfs.filter(isPriceOnlyLowCard).length
   }, [snapshot])
 
   const filteredEtfs = useMemo(() => {
     if (!snapshot) return []
     return snapshot.etfs.filter(card => {
-      if (signalFilter === 'LOW_RESONANCE') {
-        const qc = card.quadrant?.quadrantCode
-        if (qc !== 'LOW_BULLISH' && qc !== 'LOW_ACCUMULATE') return false
+      if (signalFilter === 'LOW_VALUATION') {
+        if (!isPeValuationLowCard(card)) return false
+      } else if (signalFilter === 'LOW_PRICE_ONLY') {
+        if (!isPriceOnlyLowCard(card)) return false
       } else if (signalFilter !== 'ALL' && card.signal !== signalFilter) {
         return false
       }
@@ -985,8 +1329,10 @@ export default function MarketWatch() {
             className="mp-btn mp-btn-primary"
             disabled={refreshing || loading}
             onClick={() => {
-              loadPulse(effectiveRequestCodes, true)
+              void loadPulse(effectiveRequestCodes, true)
               setSectorRefreshTick(v => v + 1)
+              void refreshQuickBriefing()
+              void refreshPersonalData()
             }}
             title={isAdmin ? '穿透缓存实时重新抓取最新行情与快讯并重新研判' : '刷新最新消息面看板'}
           >
@@ -994,15 +1340,26 @@ export default function MarketWatch() {
           </button>
 
           {isAdmin && (
-            <button
-              type="button"
-              className="mp-btn mp-btn-secondary"
-              disabled={archiving || loading}
-              onClick={handleArchiveReport}
-              title="立即将当前大盘与主流 ETF 消息面固化归档并记入历史回测账本"
-            >
-              {archiving ? '归档中…' : '📥 归档今日日报'}
-            </button>
+            <>
+              <button
+                type="button"
+                className="mp-btn mp-btn-secondary"
+                disabled={previewLoading || loading}
+                onClick={() => void handlePreviewReport()}
+                title="只读预览当前渲染版参考日报（盘中与休市日均可查看，不写入正式日报与回测账本）"
+              >
+                {previewLoading ? '生成预览…' : '👁 预览参考日报'}
+              </button>
+              <button
+                type="button"
+                className="mp-btn mp-btn-secondary"
+                disabled={archiving || loading}
+                onClick={handleArchiveReport}
+                title="仅交易日 15:00 收盘行情就绪后允许正式归档并写入历史回测账本；盘中请使用预览参考日报"
+              >
+                {archiving ? '归档中…' : '📥 归档收盘日报'}
+              </button>
+            </>
           )}
         </div>
       </header>
@@ -1236,15 +1593,44 @@ export default function MarketWatch() {
               </div>
 
               <div className="mp-status-right">
-                {ov.netInflowYi !== null ? (
+                {ov.netInflowYi !== null &&
+                (!ov.netInflowStatus || ov.netInflowStatus === 'LIVE') ? (
                   <div
                     className="mp-netflow-box"
-                    title="全市场资金净流入（优先复用新浪 48 行业实时资金净流合计，避开东财云机房风控）"
+                    title={
+                      ov.netInflowNote ||
+                      '全市场资金净流入（优先复用新浪 48 行业实时资金净流合计，避开东财云机房风控）'
+                    }
                   >
                     <span className={`mp-netflow-val ${trendClass(ov.netInflowYi)}`}>
                       {signedNum(ov.netInflowYi, 2, '亿')}
                     </span>
-                    <span className="mp-netflow-label">全市场资金净流入</span>
+                    <span className="mp-netflow-label">
+                      全市场资金净流入
+                      {ov.netInflowDate
+                        ? ` · ${ov.netInflowDate.slice(5)}${ov.netInflowCapturedAt ? ` ${ov.netInflowCapturedAt.slice(11, 16)}` : ''}`
+                        : ''}
+                    </span>
+                  </div>
+                ) : ov.netInflowStatus === 'FALLBACK_HISTORY' ? (
+                  <div
+                    className="mp-netflow-box is-degraded"
+                    title={ov.netInflowNote || '新浪实时资金流节点暂未切换至今日，昨日数据绝不冒充今日实时'}
+                  >
+                    <span className="mp-netflow-degraded-title">今日实时资金流暂缺</span>
+                    <span className="mp-netflow-label">
+                      {ov.netInflowReferenceYi != null
+                        ? `参考 ${ov.netInflowDate ? ov.netInflowDate.slice(5) : '上日'} 收盘 ${signedNum(ov.netInflowReferenceYi, 2, '亿')}`
+                        : '等待今日实时数据更新'}
+                    </span>
+                  </div>
+                ) : ov.netInflowStatus === 'ALL_ZERO_INIT' ? (
+                  <div
+                    className="mp-netflow-box is-degraded"
+                    title={ov.netInflowNote || '新浪盘中资金流正在清零初始化'}
+                  >
+                    <span className="mp-netflow-degraded-title">盘中资金流初始化中</span>
+                    <span className="mp-netflow-label">暂不展示全零重置值</span>
                   </div>
                 ) : (
                   <div className="mp-netflow-box">
@@ -1374,44 +1760,65 @@ export default function MarketWatch() {
 
               <div className="mp-turnover-row">
                 <div className="mp-turnover-left">
-                  <span
-                    className="mp-turnover-total"
-                    title="沪深两市总成交额（上证指数 + 深证成指），与放缩量基准及「成交与资金」历史账本口径一致"
-                  >
-                    沪深两市成交{' '}
-                    <strong>{ov.turnover?.totalAmountYi != null ? `${ov.turnover.totalAmountYi}亿` : '--'}</strong>
-                  </span>
-                  {ov.turnover?.totalAmountYi != null && ov.turnover?.bjAmountYi != null && (
-                    <span className="mp-turnover-sub" title="叠加北证50指数成交额后的参考合计">
-                      含北证50 {ov.turnover.totalAmountYi + ov.turnover.bjAmountYi}亿
-                    </span>
-                  )}
-                  {ov.turnover?.intradayEstimated && ov.turnover?.estimatedFullDayYi != null && (
-                    <span
-                      className="mp-turnover-sub"
-                      title="基于 A 股日内 U 型量能分布曲线按当前交易时段估算的全天沪深两市成交额"
-                    >
-                      全天预估 ~{ov.turnover.estimatedFullDayYi}亿
-                    </span>
-                  )}
-                  {ov.turnover?.temperatureLabel && (
-                    <span
-                      className={`mp-turnover-temp ${
-                        ov.turnover.temperatureCode === 'OVERHEATED'
-                          ? 'is-hot'
-                          : ov.turnover.temperatureCode === 'ACTIVE'
-                            ? 'is-warm'
-                            : ov.turnover.temperatureCode === 'ICE_COLD' || ov.turnover.temperatureCode === 'COOL'
-                              ? 'is-cold'
-                              : 'is-neutral'
-                      }`}
-                      title="基于本地近 1 年（250 交易日）沪深两市成交额基线零外呼测算的量能水位"
-                    >
-                      {ov.turnover.temperatureLabel}
-                      {ov.turnover.vsMa20Ratio != null ? ` · 20日均 ${ov.turnover.vsMa20Ratio.toFixed(2)}x` : ''}
-                      {ov.turnover.percentile1Y != null ? ` · 1年${ov.turnover.percentile1Y.toFixed(0)}%分位` : ''}
-                      {ov.turnover.intradayEstimated ? '（预估）' : ''}
-                    </span>
+                  {ov.turnover?.historicalFallback ? (
+                    <>
+                      <span
+                        className="mp-turnover-total"
+                        title={ov.turnover.referenceNote || '实时成交额缺失，暂不计算放缩量、全天预估与量能温度'}
+                      >
+                        沪深两市成交 <strong>--</strong>
+                      </span>
+                      <span
+                        className="mp-turnover-sub is-warn"
+                        title={ov.turnover.referenceNote || undefined}
+                      >
+                        {ov.turnover.referenceAmountYi != null
+                          ? `实时缺失 · 参考 ${ov.turnover.referenceDate ? ov.turnover.referenceDate.slice(5) : '上日'} 收盘 ${ov.turnover.referenceAmountYi}亿`
+                          : '实时成交额缺失（暂不估算放缩量）'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span
+                        className="mp-turnover-total"
+                        title="沪深两市总成交额（上证指数 + 深证成指），与放缩量基准及「成交与资金」历史账本口径一致"
+                      >
+                        沪深两市成交{' '}
+                        <strong>{ov.turnover?.totalAmountYi != null ? `${ov.turnover.totalAmountYi}亿` : '--'}</strong>
+                      </span>
+                      {ov.turnover?.totalAmountYi != null && ov.turnover?.bjAmountYi != null && (
+                        <span className="mp-turnover-sub" title="叠加北证50指数成交额后的参考合计">
+                          含北证50 {ov.turnover.totalAmountYi + ov.turnover.bjAmountYi}亿
+                        </span>
+                      )}
+                      {ov.turnover?.intradayEstimated && ov.turnover?.estimatedFullDayYi != null && (
+                        <span
+                          className="mp-turnover-sub"
+                          title="基于 A 股日内 U 型量能分布曲线按当前交易时段估算的全天沪深两市成交额"
+                        >
+                          全天预估 ~{ov.turnover.estimatedFullDayYi}亿
+                        </span>
+                      )}
+                      {ov.turnover?.temperatureLabel && (
+                        <span
+                          className={`mp-turnover-temp ${
+                            ov.turnover.temperatureCode === 'OVERHEATED'
+                              ? 'is-hot'
+                              : ov.turnover.temperatureCode === 'ACTIVE'
+                                ? 'is-warm'
+                                : ov.turnover.temperatureCode === 'ICE_COLD' || ov.turnover.temperatureCode === 'COOL'
+                                  ? 'is-cold'
+                                  : 'is-neutral'
+                          }`}
+                          title="基于本地近 1 年（250 交易日）沪深两市成交额基线零外呼测算的量能水位"
+                        >
+                          {ov.turnover.temperatureLabel}
+                          {ov.turnover.vsMa20Ratio != null ? ` · 20日均 ${ov.turnover.vsMa20Ratio.toFixed(2)}x` : ''}
+                          {ov.turnover.percentile1Y != null ? ` · 1年${ov.turnover.percentile1Y.toFixed(0)}%分位` : ''}
+                          {ov.turnover.intradayEstimated ? '（预估）' : ''}
+                        </span>
+                      )}
+                    </>
                   )}
                   {(isAdmin || isDemo) && (
                     <Link
@@ -1503,7 +1910,9 @@ export default function MarketWatch() {
                     <span className="mp-mini-sep">:</span>
                     <span className="is-down">{snapshot.signalSummary.bearishCount} 利空</span>
                   </div>
-                  <div className="mp-mini-sub">其中估值低位观察区 {lowResonanceCount} 只</div>
+                  <div className="mp-mini-sub">
+                    PE低估区 {peLowCount} 只 · 价格低位(缺PE) {priceOnlyLowCount} 只
+                  </div>
                 </div>
 
                 <div className="mp-mini-card">
@@ -1537,11 +1946,57 @@ export default function MarketWatch() {
             holdingCodes={userHoldingCodes}
             refreshSignal={sectorRefreshTick}
             onNotify={msg => setToastMsg(msg)}
-            onOpenKline={(etf, siblings, sectorName) =>
+            onOpenKline={(etf, siblings, sectorName, leader) => {
+              const items: KlineSidebarItem[] = []
+              if (leader) {
+                const lch = cloudHoldingsByCode[leader.code]
+                items.push({
+                  code: leader.code,
+                  name: leader.name,
+                  subtitle: `${leader.code} · 领涨代表股`,
+                  assetType: 'STOCK',
+                  price: lch?.livePrice ?? null,
+                  pctChange: leader.pctChange ?? lch?.pctChange ?? null,
+                  priceScale: 2,
+                  costPrice: lch?.avgCost ?? null,
+                  badge: lch ? '持·代表股' : '代表股',
+                })
+              }
+              for (const s of siblings) {
+                const ch = cloudHoldingsByCode[s.code]
+                items.push({
+                  code: s.code,
+                  name: s.name,
+                  subtitle: `${s.code} · ${s.sector}`,
+                  assetType: 'ETF',
+                  price: ch?.livePrice ?? null,
+                  pctChange: ch?.pctChange ?? null,
+                  priceScale: 3,
+                  costPrice: ch?.avgCost ?? null,
+                  badge: ch ? '持' : undefined,
+                })
+              }
               setTerminalSession({
                 code: etf.code,
-                title: `${sectorName} · 旗舰ETF`,
-                items: siblings.map(s => {
+                title: `${sectorName} · 代表股与旗舰ETF`,
+                items,
+              })
+            }}
+            onOpenLeaderKline={(leader: SectorLeaderTarget, relatedEtfs, sectorName) => {
+              const lch = cloudHoldingsByCode[leader.code]
+              const items: KlineSidebarItem[] = [
+                {
+                  code: leader.code,
+                  name: leader.name,
+                  subtitle: `${leader.code} · 领涨代表股`,
+                  assetType: 'STOCK',
+                  price: lch?.livePrice ?? null,
+                  pctChange: leader.pctChange ?? lch?.pctChange ?? null,
+                  priceScale: 2,
+                  costPrice: lch?.avgCost ?? null,
+                  badge: lch ? '持·代表股' : '代表股',
+                },
+                ...relatedEtfs.map<KlineSidebarItem>(s => {
                   const ch = cloudHoldingsByCode[s.code]
                   return {
                     code: s.code,
@@ -1555,51 +2010,49 @@ export default function MarketWatch() {
                     badge: ch ? '持' : undefined,
                   }
                 }),
+              ]
+              setTerminalSession({
+                code: leader.code,
+                title: `${sectorName} · 代表股与旗舰ETF`,
+                items,
+              })
+            }}
+          />
+
+          {/* ================= 我的股票与 ETF 紧凑实时观察区（持仓 + 自选合并，支持股票/ETF分类与异动排序） ================= */}
+          <PersonalWatchStrip
+            rows={personalWatchRows}
+            cloudState={cloudState}
+            isDemo={isDemo}
+            portfolioMatchedCount={portfolioMatchedCount}
+            legacyPortfolioSummary={
+              cloudState === 'error' && hasUserPortfolio
+                ? `已兼容本地旧组合 ${portfolio.holdings.length} 只`
+                : null
+            }
+            onlyPortfolioEtfFilter={categoryFilter === 'PORTFOLIO'}
+            onTogglePortfolioEtfFilter={() =>
+              setCategoryFilter(prev => (prev === 'PORTFOLIO' ? 'ALL' : 'PORTFOLIO'))
+            }
+            onOpenKline={(row, orderedRows) =>
+              setTerminalSession({
+                code: row.rawCode,
+                title: '我的股票与 ETF',
+                items: orderedRows.map<KlineSidebarItem>(item => ({
+                  code: item.rawCode,
+                  name: item.name,
+                  subtitle: `${item.rawCode} · ${item.assetType === 'ETF' ? 'ETF' : '个股'}${item.isHeld ? ' · 持仓' : ' · 自选'}`,
+                  assetType: item.assetType,
+                  price: item.livePrice,
+                  pctChange: item.pctChange,
+                  priceScale: item.assetType === 'ETF' ? 3 : 2,
+                  costPrice: item.avgCost,
+                  targetBuyPrice: item.targetBuyPrice,
+                  badge: item.isHeld && item.isWatched ? '持+选' : item.isHeld ? '持' : '选',
+                })),
               })
             }
           />
-
-          {/* ================= 我的组合与持仓联动条（功能 4） ================= */}
-          <section className="mp-portfolio-bar" aria-label="我的组合与持仓联动">
-            <div className="mp-portfolio-bar-left">
-              <span className="mp-portfolio-badge">🎯 我的组合联动</span>
-              {hasUserPortfolio ? (
-                <span className="mp-portfolio-desc">
-                  {cloudHoldings.length > 0 ? (
-                    <>
-                      已同步云端实盘持仓（共 <strong>{cloudHoldings.length} 只</strong>，当前看板命中{' '}
-                      <strong>{portfolioMatchedCount} 只</strong> 持仓标的）
-                    </>
-                  ) : (
-                    <>
-                      已同步本地 ETF 组合计划（总资金{' '}
-                      <strong>{portfolio.capital.toLocaleString('zh-CN')} 元</strong>，已录入持仓{' '}
-                      <strong>{portfolio.holdings.length} 只</strong>，当前看板命中{' '}
-                      <strong>{portfolioMatchedCount} 只</strong> 持仓/计划方向标的）
-                    </>
-                  )}
-                </span>
-              ) : (
-                <span className="mp-portfolio-desc">
-                  尚未导入实盘持仓；前往「我的持仓」导入后，本看板将自动联动标注持仓标的与浮盈亏。
-                </span>
-              )}
-            </div>
-            <div className="mp-portfolio-bar-right">
-              {hasUserPortfolio && (
-                <button
-                  type="button"
-                  className={`mp-sig-chip ${categoryFilter === 'PORTFOLIO' ? 'active' : ''}`}
-                  onClick={() => setCategoryFilter(prev => (prev === 'PORTFOLIO' ? 'ALL' : 'PORTFOLIO'))}
-                >
-                  {categoryFilter === 'PORTFOLIO' ? '显示全部 ETF' : `只看我的持仓/组合 (${portfolioMatchedCount})`}
-                </button>
-              )}
-              <Link to="/portfolio" className="mp-deep-link">
-                管理我的持仓 →
-              </Link>
-            </div>
-          </section>
 
           {/* ================= 下半部分：各个 ETF 消息面研判看板 ================= */}
           <section className="mp-etf-section" aria-label="各 ETF 消息面利好利空与新闻详情">
@@ -1696,10 +2149,19 @@ export default function MarketWatch() {
                 </button>
                 <button
                   type="button"
-                  className={`mp-sig-chip chip-resonance ${signalFilter === 'LOW_RESONANCE' ? 'active' : ''}`}
-                  onClick={() => setSignalFilter('LOW_RESONANCE')}
+                  className={`mp-sig-chip chip-resonance ${signalFilter === 'LOW_VALUATION' ? 'active' : ''}`}
+                  onClick={() => setSignalFilter('LOW_VALUATION')}
+                  title="仅含具备历史 PE 分位且处于估值低估区的 ETF，不混入无 PE 的单纯价格低位标的"
                 >
-                  💎 低估区观察 ({lowResonanceCount})
+                  💎 PE 低估区 ({peLowCount})
+                </button>
+                <button
+                  type="button"
+                  className={`mp-sig-chip chip-price-low ${signalFilter === 'LOW_PRICE_ONLY' ? 'active' : ''}`}
+                  onClick={() => setSignalFilter('LOW_PRICE_ONLY')}
+                  title="暂无 PE 估值、仅近 1 年价格分位处于低位的 ETF（价格下跌不等同于估值便宜）"
+                >
+                  📍 价格低位·缺PE ({priceOnlyLowCount})
                 </button>
               </div>
 
@@ -1720,6 +2182,16 @@ export default function MarketWatch() {
                 ))}
               </div>
             </div>
+
+            {overflowCustomCodes.length > 0 && (
+              <div className="mp-banner mp-banner-warn" role="status">
+                <span>
+                  ⚠️ 非默认池 ETF 超过 {maxCustomLimit} 只上限，已优先保留云端实盘持仓与高优自选；以下{' '}
+                  {overflowCustomCodes.length} 只暂未进入本页消息面研判：
+                  <strong>{overflowCustomCodes.join('、')}</strong>
+                </span>
+              </div>
+            )}
 
             {/* ETF 卡片网格 */}
             {filteredEtfs.length === 0 ? (
@@ -1815,18 +2287,23 @@ export default function MarketWatch() {
                         </div>
                       </header>
 
-                      {/* 四象限估值共振 + 实时 IOPV 溢价率风控灯 + 当日量价成色校验 */}
+                      {/* 四象限估值/价格位置共振 + 实时 IOPV 溢价率风控灯 + 当日量价成色校验 */}
                       <div className="mp-factor-ribbon">
                         {card.quadrant && (
                           <span
-                            className={`mp-quad-pill ${quadrantClass(card.quadrant.quadrantCode)}`}
+                            className={`mp-quad-pill ${
+                              isPriceBasisQuadrant(card)
+                                ? 'quad-price-only'
+                                : quadrantClass(card.quadrant.quadrantCode)
+                            }`}
                             title={card.quadrant.actionHint}
                           >
-                            ❖ {card.quadrant.quadrantLabel}
-                            {card.quadrant.pePercentile !== null
+                            {isPriceBasisQuadrant(card) ? '📍 ' : '❖ '}
+                            {card.quadrant.quadrantLabel}
+                            {card.quadrant.pePercentile !== null && !isPriceBasisQuadrant(card)
                               ? ` (PE分位 ${plainNum(card.quadrant.pePercentile, 0)}%)`
                               : card.quadrant.pricePercentile1Y !== null
-                                ? ` (1年位置 ${plainNum(card.quadrant.pricePercentile1Y, 0)}%)`
+                                ? ` (1年价位 ${plainNum(card.quadrant.pricePercentile1Y, 0)}% · 无PE)`
                                 : ''}
                           </span>
                         )}
@@ -1880,7 +2357,10 @@ export default function MarketWatch() {
                         )}
                         <p className="mp-etf-rationale">{card.rationale}</p>
                         {card.quadrant && card.quadrant.quadrantCode !== 'UNAVAILABLE' && (
-                          <div className="mp-quad-hint-line">💡 估值共振参考：{card.quadrant.actionHint}</div>
+                          <div className="mp-quad-hint-line">
+                            {isPriceBasisQuadrant(card) ? '📍 价格位置参考（无PE估值）：' : '💡 估值共振参考：'}
+                            {card.quadrant.actionHint}
+                          </div>
                         )}
                       </div>
 
@@ -2183,7 +2663,79 @@ export default function MarketWatch() {
         onClose={() => setPushModalOpen(false)}
       />
 
-      {/* 统一专业 K 线终端弹窗：支持 A 股 6 大指数、12 项全球风向与 ETF 列表同组联切（ADR-039 / ADR-040） */}
+      {/* ================= 只读参考日报预览弹窗（盘中与休市日安全预览，绝不落库） ================= */}
+      {previewModal && (
+        <div
+          className="mp-modal-scrim"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mp-preview-modal-title"
+          onClick={() => setPreviewModal(null)}
+        >
+          <div className="mp-modal-card mp-preview-modal-card" onClick={e => e.stopPropagation()}>
+            <header className="mp-modal-header">
+              <div className="mp-modal-badges">
+                <span className="mp-mode-pill is-rule">👁 只读参考预览（未入库）</span>
+                <span className="mp-feed-tag">
+                  {previewModal.reportDate} · {previewModal.marketStatusLabel}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="mp-modal-close"
+                onClick={() => setPreviewModal(null)}
+                aria-label="关闭参考日报预览"
+              >
+                ✕
+              </button>
+            </header>
+
+            <h3 id="mp-preview-modal-title" className="mp-modal-title">
+              {previewModal.title}
+            </h3>
+
+            {previewModal.archiveBlockReason && (
+              <div className="mp-banner mp-banner-warn" role="status">
+                <span>ℹ️ {previewModal.archiveBlockReason}</span>
+              </div>
+            )}
+
+            <div className="mp-preview-md-body">
+              <MarketMarkdown>{previewModal.markdown}</MarketMarkdown>
+            </div>
+
+            <footer className="mp-modal-footer">
+              <span className="mp-modal-disclaimer">
+                本预览仅作即时浏览参考，不会写入正式日报或修改历史回测账本。
+              </span>
+              <div className="mp-modal-actions">
+                {previewModal.canFinalizeArchive && (
+                  <button
+                    type="button"
+                    className="mp-btn mp-btn-primary"
+                    disabled={archiving}
+                    onClick={() => {
+                      setPreviewModal(null)
+                      void handleArchiveReport()
+                    }}
+                  >
+                    📥 确认正式收盘归档
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="mp-btn mp-btn-secondary"
+                  onClick={() => setPreviewModal(null)}
+                >
+                  关闭
+                </button>
+              </div>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {/* 统一专业 K 线终端弹窗：支持 A 股 6 大指数、12 项全球风向、行业代表股与 ETF 同组联切（ADR-039 / ADR-040） */}
       <MarketKlineTerminal
         mode="modal"
         open={terminalSession !== null}
@@ -2194,11 +2746,16 @@ export default function MarketWatch() {
         enableRemoteSearch={true}
         showGlobalSync={Boolean(terminalSession?.showGlobalSync)}
         isAdmin={isAdmin}
+        focusedCodes={cloudWatchlistCodesSet}
+        onStrikeSaved={updated => {
+          setCloudWatchlist(updated)
+          void refreshPersonalData()
+        }}
         onSelectCode={(code, extraItem) => {
           setTerminalSession(prev => {
             if (!prev) return prev
             let nextItems = prev.items
-            if (extraItem && !prev.items.some(i => i.code.toUpperCase() === code.toUpperCase())) {
+            if (extraItem && !prev.items.some(i => i.code.toUpperCase() === code.toUpperCase() && i.assetType === extraItem.assetType)) {
               nextItems = [extraItem, ...prev.items]
             }
             return { ...prev, code, items: nextItems }

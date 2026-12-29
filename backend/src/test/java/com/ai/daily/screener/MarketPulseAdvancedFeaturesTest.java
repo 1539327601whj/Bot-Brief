@@ -67,11 +67,27 @@ class MarketPulseAdvancedFeaturesTest {
         ValuationQuadrantView q4 = MarketPulseRuleEngine.evaluateQuadrant(MarketPulseDTO.SIGNAL_BEARISH, highPe, false);
         assertThat(q4.quadrantCode()).isEqualTo("HIGH_DEFEND");
 
-        // 黄金 ETF 无 PE 分位，自动使用近 1 年价格分位判定
+        // 黄金 ETF 无 PE 分位，使用近 1 年价格分位，但严格标明 PRICE_1Y 且不冒充 PE 低估区
         EtfValuationContext goldLow = new EtfValuationContext(null, null, null, new BigDecimal("24.0"));
         ValuationQuadrantView qGold = MarketPulseRuleEngine.evaluateQuadrant(MarketPulseDTO.SIGNAL_BULLISH, goldLow, true);
         assertThat(qGold.quadrantCode()).isEqualTo("LOW_BULLISH");
-        assertThat(qGold.actionHint()).contains("近1年价格分位 24.00%");
+        assertThat(qGold.metricBasis()).isEqualTo(MarketPulseDTO.METRIC_BASIS_PRICE_1Y);
+        assertThat(qGold.valuationZone()).isEqualTo("UNKNOWN");
+        assertThat(qGold.priceZone()).isEqualTo("LOW");
+        assertThat(qGold.quadrantLabel()).contains("价格低位").doesNotContain("低估");
+        assertThat(qGold.actionHint()).contains("近1年价格分位 24.00%").contains("暂无PE估值");
+
+        // 无 PE 的普通 ETF 处于价格低位且震荡：不能标为低估区，因子标签也不得标“长线低估区”
+        ValuationQuadrantView qNoPeWait = MarketPulseRuleEngine.evaluateQuadrant(MarketPulseDTO.SIGNAL_WAIT, goldLow, false);
+        assertThat(qNoPeWait.metricBasis()).isEqualTo(MarketPulseDTO.METRIC_BASIS_PRICE_1Y);
+        assertThat(qNoPeWait.valuationZone()).isEqualTo("UNKNOWN");
+        assertThat(qNoPeWait.quadrantLabel()).contains("价格低位").contains("缺PE");
+
+        PulseSnapshot noPeSnap = MarketPulseRuleEngine.evaluate(
+                INTRADAY_NOW, Map.of(), Map.of(), Map.of("512480", goldLow),
+                null, null, List.of(), Map.of(),
+                List.of(MarketPulseRuleEngine.DEFAULT_ETFS.get(4)), List.of(), null);
+        assertThat(noPeSnap.etfs().get(0).catalysts()).doesNotContain("长线低估区").contains("价格低位·无PE");
     }
 
     @Test
@@ -252,6 +268,20 @@ class MarketPulseAdvancedFeaturesTest {
         assertThat(summary.bullishStats().t1PositiveRatePct()).isEqualByComparingTo("50");
         assertThat(summary.bullishStats().t3MedianReturnPct()).isEqualByComparingTo("3.00");
         assertThat(summary.bullishStats().t5MedianReturnPct()).isEqualByComparingTo("4.00");
+
+        // 缺失信号基准日（2026-11-20 缺失）时严禁顺延到 11-23 当基准
+        List<PricePositionCalculator.Bar> missingBaseBars = bars.subList(1, bars.size());
+        JournalRow missingBaseSettled = MarketPulseJournalService.trySettleRow(unsettled, missingBaseBars);
+        assertThat(missingBaseSettled.t1ReturnPct()).isNull();
+        assertThat(missingBaseSettled.t3ReturnPct()).isNull();
+
+        // 缺失 T+1（2026-11-23）时，t1 必须留 null 严禁拿 T+2 顶替，而 T+3/T+5 仍按精确交易日结算
+        List<PricePositionCalculator.Bar> missingT1Bars = List.of(
+                bars.get(0), bars.get(2), bars.get(3), bars.get(4), bars.get(5));
+        JournalRow missingT1Settled = MarketPulseJournalService.trySettleRow(unsettled, missingT1Bars);
+        assertThat(missingT1Settled.t1ReturnPct()).isNull();
+        assertThat(missingT1Settled.t3ReturnPct()).isEqualByComparingTo("4.50");
+        assertThat(missingT1Settled.t5ReturnPct()).isEqualByComparingTo("6.00");
     }
 
     @Test

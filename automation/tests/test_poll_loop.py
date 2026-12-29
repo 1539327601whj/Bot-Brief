@@ -2,12 +2,17 @@ import importlib.util
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 MODULE_PATH = Path(__file__).parents[1] / "poll_loop.py"
 SPEC = importlib.util.spec_from_file_location("poll_loop", MODULE_PATH)
 poll_loop = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(poll_loop)
+
+SYNC_PATH = Path(__file__).parents[1] / "scripts" / "market_pulse_sync.py"
+SYNC_SPEC = importlib.util.spec_from_file_location("market_pulse_sync", SYNC_PATH)
+market_pulse_sync = importlib.util.module_from_spec(SYNC_SPEC)
+SYNC_SPEC.loader.exec_module(market_pulse_sync)
 
 BEIJING = timezone(timedelta(hours=8))
 # 2026-08-31 是周一，2026-08-29 是周六
@@ -126,6 +131,65 @@ class MarketPulseGateTests(unittest.TestCase):
 
         module.sync_market_pulse.side_effect = RuntimeError("网络抖动")
         self.assertFalse(poll_loop.sync_market_pulse_once(market_pulse_sync=module, now=due))
+
+
+class MarketPulseSyncStatusTests(unittest.TestCase):
+    """验证 market_pulse_sync.py 严格识别后端真实归档状态与冷却退避，杜绝 HTTP 200 假成功。"""
+
+    def setUp(self):
+        market_pulse_sync.mark_settled(None)
+        market_pulse_sync.reset_retry_state()
+
+    def _mock_post_response(self, status_code, payload):
+        resp = Mock()
+        resp.status_code = status_code
+        resp.json.return_value = payload
+        return resp
+
+    def test_data_not_ready_and_not_closed_do_not_mark_settled_and_enforce_backoff(self):
+        t0 = datetime(2026, 12, 29, 15, 35, tzinfo=BEIJING)
+        env = {"BACKEND_API_URL": "http://localhost:8080/api", "REPORT_INGEST_TOKEN": "tok"}
+        with patch.dict("os.environ", env, clear=False), \
+             patch.object(market_pulse_sync, "now_beijing", return_value=t0), \
+             patch.object(market_pulse_sync.requests.Session, "post",
+                          return_value=self._mock_post_response(200, {
+                              "code": 200,
+                              "data": {"saved": False, "status": "DATA_NOT_READY", "message": "行情未就绪"},
+                          })) as post_mock:
+            self.assertFalse(market_pulse_sync.sync_market_pulse())
+            self.assertIsNone(market_pulse_sync.settled_date())
+            self.assertEqual(post_mock.call_count, 1)
+
+            # 1 分钟后 poll_loop 再次触发时，受 10 分钟退避保护不重复打后端
+            with patch.object(market_pulse_sync, "now_beijing", return_value=t0 + timedelta(minutes=1)):
+                self.assertFalse(market_pulse_sync.sync_market_pulse())
+                self.assertEqual(post_mock.call_count, 1)
+
+            # 11 分钟后退避期满，后端返回 SAVED -> 正确标记当日完成
+            post_mock.return_value = self._mock_post_response(200, {
+                "code": 200,
+                "data": {"saved": True, "status": "SAVED", "message": "已定稿"},
+            })
+            with patch.object(market_pulse_sync, "now_beijing", return_value=t0 + timedelta(minutes=11)):
+                self.assertTrue(market_pulse_sync.sync_market_pulse())
+                self.assertEqual(market_pulse_sync.settled_date(), "2026-12-29")
+                self.assertEqual(post_mock.call_count, 2)
+
+    def test_already_finalized_and_non_trading_day_converge_without_retry(self):
+        t0 = datetime(2026, 12, 29, 15, 38, tzinfo=BEIJING)
+        env = {"BACKEND_API_URL": "http://localhost:8080/api", "REPORT_INGEST_TOKEN": "tok"}
+        for terminal_status in ("ALREADY_FINALIZED", "NON_TRADING_DAY"):
+            market_pulse_sync.mark_settled(None)
+            market_pulse_sync.reset_retry_state()
+            with patch.dict("os.environ", env, clear=False), \
+                 patch.object(market_pulse_sync, "now_beijing", return_value=t0), \
+                 patch.object(market_pulse_sync.requests.Session, "post",
+                              return_value=self._mock_post_response(200, {
+                                  "code": 200,
+                                  "data": {"saved": False, "status": terminal_status},
+                              })):
+                self.assertTrue(market_pulse_sync.sync_market_pulse())
+                self.assertEqual(market_pulse_sync.settled_date(), "2026-12-29")
 
 
 class DockerfilePackagingTests(unittest.TestCase):

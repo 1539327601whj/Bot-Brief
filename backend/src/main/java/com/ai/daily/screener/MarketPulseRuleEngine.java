@@ -281,8 +281,18 @@ public final class MarketPulseRuleEngine {
             int flatCount,
             BigDecimal netInflowYuan,
             String note,
-            String source
+            String source,
+            String netInflowDate,
+            String netInflowCapturedAt,
+            String netInflowStatus,
+            String netInflowNote,
+            BigDecimal netInflowReferenceYuan
     ) {
+        public RawBreadthFlow(int upCount, int downCount, int flatCount, BigDecimal netInflowYuan, String note, String source) {
+            this(upCount, downCount, flatCount, netInflowYuan, note, source,
+                    null, null, netInflowYuan != null ? "LIVE" : "UNAVAILABLE", null, null);
+        }
+
         public RawBreadthFlow(int upCount, int downCount, int flatCount, BigDecimal netInflowYuan, String note) {
             this(upCount, downCount, flatCount, netInflowYuan, note, null);
         }
@@ -475,9 +485,20 @@ public final class MarketPulseRuleEngine {
         }
 
         BreadthView breadth = buildBreadth(breadthFlow);
-        BigDecimal netInflowYi = breadthFlow != null && breadthFlow.netInflowYuan() != null
+        String netInflowStatus = breadthFlow == null ? "UNAVAILABLE" : breadthFlow.netInflowStatus();
+        boolean netInflowLive = "LIVE".equals(netInflowStatus) || (netInflowStatus == null && breadthFlow != null && breadthFlow.netInflowYuan() != null);
+        BigDecimal netInflowYi = (breadthFlow != null && netInflowLive && breadthFlow.netInflowYuan() != null)
                 ? toYi(breadthFlow.netInflowYuan(), 2)
                 : null;
+        BigDecimal netInflowReferenceYi = (breadthFlow != null && breadthFlow.netInflowReferenceYuan() != null)
+                ? toYi(breadthFlow.netInflowReferenceYuan(), 2)
+                : null;
+        String netInflowDate = breadthFlow == null ? null : breadthFlow.netInflowDate();
+        String netInflowCapturedAt = breadthFlow == null ? null : breadthFlow.netInflowCapturedAt();
+        String netInflowNote = breadthFlow == null ? null : breadthFlow.netInflowNote();
+        if (netInflowStatus == null) {
+            netInflowStatus = netInflowYi != null ? "LIVE" : "UNAVAILABLE";
+        }
         TurnoverView turnover = buildTurnover(now, marketDate, statusInfo.status(), quotes, turnoverHistory);
         StyleCompareView styleCompare = buildStyleCompare(quotes.get(LARGE_CAP_SYMBOL), quotes.get(SMALL_CAP_SYMBOL));
 
@@ -545,7 +566,12 @@ public final class MarketPulseRuleEngine {
                 netInflowYi,
                 styleCompare,
                 finalMarketHeadline,
-                spotlight
+                spotlight,
+                netInflowDate,
+                netInflowCapturedAt,
+                netInflowStatus,
+                netInflowNote,
+                netInflowReferenceYi
         );
 
         List<PulseNewsItem> topLiveFeed = cleanedFeed.size() <= 30
@@ -1054,7 +1080,8 @@ public final class MarketPulseRuleEngine {
     }
 
     /**
-     * 功能 1：「消息面 × 估值位置」四象限共振矩阵。
+     * 功能 1：「消息面 × 估值/价格位置」四象限共振矩阵。
+     * 严格区分 PE 历史分位（真估值口径）与近 1 年价格分位（无 PE 时的价格位置参考），不擅自修改既有阈值。
      */
     public static ValuationQuadrantView evaluateQuadrant(
             String signal, EtfValuationContext ctx, boolean isGold) {
@@ -1063,7 +1090,7 @@ public final class MarketPulseRuleEngine {
         BigDecimal pricePct = ctx == null ? null : scale2(ctx.pricePercentile1Y());
         String source = ctx == null ? null : ctx.valuationSource();
 
-        // 主判据：有 PE 分位用 PE 分位；无 PE（如黄金 ETF）用 1 年价格分位
+        // 主判据：有 PE 分位用 PE 分位；无 PE（如黄金或估值待补 ETF）仅作近 1 年价格位置参考，绝不冒充 PE 低估区
         BigDecimal anchorPct = pePct != null ? pePct : pricePct;
         boolean usingPriceFallback = pePct == null && pricePct != null;
 
@@ -1071,44 +1098,100 @@ public final class MarketPulseRuleEngine {
             return new ValuationQuadrantView(
                     "UNAVAILABLE", "估值待同步", "UNKNOWN",
                     pe, null, source, null,
-                    "本地估值/长日线同步后自动解锁四象限共振定位"
+                    "本地估值/长日线同步后自动解锁四象限共振定位",
+                    MarketPulseDTO.METRIC_BASIS_NONE, "UNKNOWN"
             );
         }
 
         double p = anchorPct.doubleValue();
         double lowCut = usingPriceFallback || isGold ? 30.0 : 35.0;
         double highCut = usingPriceFallback || isGold ? 80.0 : 75.0;
+        String metricBasis = usingPriceFallback ? MarketPulseDTO.METRIC_BASIS_PRICE_1Y : MarketPulseDTO.METRIC_BASIS_PE;
         String metricDesc = usingPriceFallback
                 ? ("近1年价格分位 " + anchorPct.toPlainString() + "%")
                 : ("PE历史分位 " + anchorPct.toPlainString() + "%");
 
+        // 同步计算价格位置区间（用于辅助展示；无 PE 时 valuationZone 明确为 UNKNOWN）
+        String priceZone = pricePct == null ? "UNKNOWN"
+                : (pricePct.doubleValue() <= 30.0 ? "LOW"
+                : (pricePct.doubleValue() >= 80.0 ? "HIGH" : "MID"));
+
         if (p <= lowCut) {
+            if (usingPriceFallback) {
+                if (MarketPulseDTO.SIGNAL_BULLISH.equals(signal)) {
+                    return new ValuationQuadrantView(
+                            "LOW_BULLISH", "价格低位·消息共振", "UNKNOWN",
+                            pe, null, source, pricePct,
+                            metricDesc + " 处于近1年价格低位（暂无PE估值），叠加正向消息催化；价格下跌不等同于估值便宜，请结合基本面核验",
+                            metricBasis, "LOW"
+                    );
+                }
+                return new ValuationQuadrantView(
+                        "LOW_ACCUMULATE", "价格低位·缺PE估值", "UNKNOWN",
+                        pe, null, source, pricePct,
+                        metricDesc + " 处于近1年价格低位（暂无PE估值），请区分价格回撤与真实低估，避免误判估值便宜",
+                        metricBasis, "LOW"
+                );
+            }
             if (MarketPulseDTO.SIGNAL_BULLISH.equals(signal)) {
                 return new ValuationQuadrantView(
                         "LOW_BULLISH", "底部共振·重点关注", "LOW",
                         pe, pePct, source, pricePct,
-                        metricDesc + " 处于低估区，叠加正向消息催化，性价比与时机共振较好"
+                        metricDesc + " 处于低估区，叠加正向消息催化，性价比与时机共振较好",
+                        metricBasis, priceZone
                 );
             }
             return new ValuationQuadrantView(
                     "LOW_ACCUMULATE", "左侧磨底·底仓钝化观察", "LOW",
                     pe, pePct, source, pricePct,
-                    metricDesc + " 已处历史低位区，短期消息平淡或偏空无需恐慌，长期底仓型品种可按纪律观察积累"
+                    metricDesc + " 已处历史低位区，短期消息平淡或偏空无需恐慌，长期底仓型品种可按纪律观察积累",
+                    metricBasis, priceZone
             );
         }
 
         if (p >= highCut) {
+            if (usingPriceFallback) {
+                if (MarketPulseDTO.SIGNAL_BULLISH.equals(signal)) {
+                    return new ValuationQuadrantView(
+                            "HIGH_HARVEST", "价格高位·谨防兑现", "UNKNOWN",
+                            pe, null, source, pricePct,
+                            metricDesc + " 已处近1年价格偏高区间（暂无PE估值），利好刷屏期切忌盲目追高",
+                            metricBasis, "HIGH"
+                    );
+                }
+                return new ValuationQuadrantView(
+                        "HIGH_DEFEND", "价格高位·严格防守", "UNKNOWN",
+                        pe, null, source, pricePct,
+                        metricDesc + " 处于近1年价格高位（暂无PE估值）且消息面转弱/平淡，回撤风险大于赔率，建议严控追高",
+                        metricBasis, "HIGH"
+                );
+            }
             if (MarketPulseDTO.SIGNAL_BULLISH.equals(signal)) {
                 return new ValuationQuadrantView(
                         "HIGH_HARVEST", "高位利好·谨防波段兑现", "HIGH",
                         pe, pePct, source, pricePct,
-                        metricDesc + " 已处偏高区间，利好刷屏期切忌盲目追高，波段仓位宜留意冲高分批兑现节奏"
+                        metricDesc + " 已处偏高区间，利好刷屏期切忌盲目追高，波段仓位宜留意冲高分批兑现节奏",
+                        metricBasis, priceZone
                 );
             }
             return new ValuationQuadrantView(
                     "HIGH_DEFEND", "高位承压·严格防守", "HIGH",
                     pe, pePct, source, pricePct,
-                    metricDesc + " 估值偏高且消息面转弱/平淡，回撤风险大于赔率，建议严控追高"
+                    metricDesc + " 估值偏高且消息面转弱/平淡，回撤风险大于赔率，建议严控追高",
+                    metricBasis, priceZone
+            );
+        }
+
+        if (usingPriceFallback) {
+            String midHint = switch (signal == null ? "" : signal) {
+                case MarketPulseDTO.SIGNAL_BULLISH -> metricDesc + " 位于近1年价格中枢（暂无PE估值），有正向消息催化支撑，可顺势观察";
+                case MarketPulseDTO.SIGNAL_BEARISH -> metricDesc + " 位于近1年价格中枢（暂无PE估值）但短线受偏空消息压制，宜耐心观察";
+                default -> metricDesc + " 位于近1年价格中位（暂无PE估值）且消息面均衡，多看少动";
+            };
+            return new ValuationQuadrantView(
+                    "MID_OBSERVE", "价格中位·缺PE估值", "UNKNOWN",
+                    pe, null, source, pricePct, midHint,
+                    metricBasis, "MID"
             );
         }
 
@@ -1119,7 +1202,8 @@ public final class MarketPulseRuleEngine {
         };
         return new ValuationQuadrantView(
                 "MID_OBSERVE", "估值中位·顺势观察", "MID",
-                pe, pePct, source, pricePct, midHint
+                pe, pePct, source, pricePct, midHint,
+                metricBasis, priceZone
         );
     }
 
@@ -1399,6 +1483,10 @@ public final class MarketPulseRuleEngine {
         if (sh != null && sh.quoteTime() != null) {
             return sh.quoteTime().toLocalDate();
         }
+        RawQuote sz = quotes.get("sz399001");
+        if (sz != null && sz.quoteTime() != null) {
+            return sz.quoteTime().toLocalDate();
+        }
         return now.toLocalDate();
     }
 
@@ -1460,19 +1548,55 @@ public final class MarketPulseRuleEngine {
             Map<String, RawQuote> quotes,
             RawTurnoverHistory history
     ) {
-        BigDecimal shAmt = quoteAmount(quotes.get("sh000001"));
-        BigDecimal szAmt = quoteAmount(quotes.get("sz399001"));
-        BigDecimal bjAmt = quoteAmount(quotes.get("bj899050"));
+        RawQuote shQuote = quotes.get("sh000001");
+        RawQuote szQuote = quotes.get("sz399001");
+        RawQuote bjQuote = quotes.get("bj899050");
+
+        BigDecimal shAmt = positiveOrNull(quoteAmount(shQuote));
+        BigDecimal szAmt = positiveOrNull(quoteAmount(szQuote));
+        BigDecimal bjAmt = positiveOrNull(quoteAmount(bjQuote));
+        BigDecimal bjYi = toYi(bjAmt, 0);
+
+        LocalDate shDate = shQuote != null && shQuote.quoteTime() != null ? shQuote.quoteTime().toLocalDate() : null;
+        LocalDate szDate = szQuote != null && szQuote.quoteTime() != null ? szQuote.quoteTime().toLocalDate() : null;
+
+        boolean tradingSession = ("TRADING".equals(marketStatus) || "LUNCH_BREAK".equals(marketStatus))
+                && now != null
+                && ChinaTradingCalendar.isTradingDay(now.toLocalDate());
+
+        // 严格校验实时成交额完整性：沪深两市均须 >0，且两市日期一致；盘中时段两市日期均须为今日
+        String invalidReason = null;
+        if (shAmt == null || szAmt == null) {
+            invalidReason = "沪深单市场实时成交额缺失或为0";
+        } else if (shDate != null && szDate != null && !shDate.equals(szDate)) {
+            invalidReason = "沪深两市行情日期不一致（上证 " + shDate + " / 深证 " + szDate + "）";
+        } else if (tradingSession && ((shDate != null && !shDate.equals(now.toLocalDate()))
+                || (szDate != null && !szDate.equals(now.toLocalDate())))) {
+            invalidReason = "盘中行情日期未切换至今日";
+        }
+
+        if (invalidReason != null) {
+            BigDecimal refYi = (history != null && history.latestShSzAmountYuan() != null
+                    && history.latestShSzAmountYuan().signum() > 0)
+                    ? toYi(history.latestShSzAmountYuan(), 0)
+                    : null;
+            String refDate = (history != null && history.latestDate() != null)
+                    ? history.latestDate().toString()
+                    : null;
+            String note = refYi != null
+                    ? (invalidReason + "，暂不计算放缩量、全天预估与量能温度（参考 "
+                        + (refDate != null ? refDate + " " : "") + "历史收盘 " + refYi.toPlainString() + " 亿）")
+                    : (invalidReason + "，暂不计算放缩量与量能温度");
+            return new TurnoverView(
+                    null, bjYi, null, null, "UNKNOWN",
+                    "实时成交额待完整更新",
+                    false, null, null, null, null, null,
+                    true, refYi, refDate, note);
+        }
 
         // 统一主口径为沪深两市（sh000001 + sz399001），与放缩量基准及 market_flow_daily 完全对齐；北证50独立列示
-        BigDecimal currentShSzYuan = null;
-        if (shAmt != null && szAmt != null) {
-            currentShSzYuan = shAmt.add(szAmt);
-        } else if (history != null && history.latestShSzAmountYuan() != null) {
-            currentShSzYuan = history.latestShSzAmountYuan();
-        }
+        BigDecimal currentShSzYuan = shAmt.add(szAmt);
         BigDecimal totalYi = toYi(currentShSzYuan, 0);
-        BigDecimal bjYi = toYi(bjAmt, 0);
 
         // 搜狐日线在盘中尚不含当日，此时 history.latestDate < marketDate，昨日(T-1)全天成交额是 latest 而非 prev(T-2)
         BigDecimal prevDayFullYuan = null;
@@ -1490,13 +1614,7 @@ public final class MarketPulseRuleEngine {
                     false, null, null, null, null, null);
         }
 
-        if (currentShSzYuan == null) {
-            return new TurnoverView(totalYi, bjYi, toYi(prevDayFullYuan, 0), null, "UNKNOWN", "成交额对比待确认",
-                    false, null, null, null, null, null);
-        }
-
-        boolean intraday = ("TRADING".equals(marketStatus) || "LUNCH_BREAK".equals(marketStatus))
-                && marketDate.equals(now.toLocalDate());
+        boolean intraday = tradingSession && marketDate.equals(now.toLocalDate());
         BigDecimal comparePrevYuan = prevDayFullYuan;
         BigDecimal estimatedFullDayYi = null;
         if (intraday) {
@@ -1736,11 +1854,12 @@ public final class MarketPulseRuleEngine {
             tags.add("盘前隔夜研判");
         }
         if (quadrant != null && tags.size() < 3) {
+            boolean peBasis = MarketPulseDTO.METRIC_BASIS_PE.equals(quadrant.metricBasis());
             switch (quadrant.quadrantCode()) {
-                case "LOW_BULLISH" -> tags.add("长短共振关注");
-                case "LOW_ACCUMULATE" -> tags.add("长线低估区");
-                case "HIGH_HARVEST" -> tags.add("高位防兑现");
-                case "HIGH_DEFEND" -> tags.add("高位严防守");
+                case "LOW_BULLISH" -> tags.add(peBasis ? "长短共振关注" : "价格低位共振");
+                case "LOW_ACCUMULATE" -> tags.add(peBasis ? "长线低估区" : "价格低位·无PE");
+                case "HIGH_HARVEST" -> tags.add(peBasis ? "高位防兑现" : "价格高位防兑现");
+                case "HIGH_DEFEND" -> tags.add(peBasis ? "高位严防守" : "价格高位严防守");
                 default -> { /* skip */ }
             }
         }
@@ -1797,6 +1916,10 @@ public final class MarketPulseRuleEngine {
 
     private static BigDecimal quoteAmount(RawQuote q) {
         return q == null ? null : q.amountYuan();
+    }
+
+    private static BigDecimal positiveOrNull(BigDecimal v) {
+        return v != null && v.signum() > 0 ? v : null;
     }
 
     private static BigDecimal toYi(BigDecimal yuan, int scale) {
