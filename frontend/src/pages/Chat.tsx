@@ -1,7 +1,7 @@
 import type React from 'react'
 import { useState, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import api from '../utils/api'
+import api, { isSessionChangedError } from '../utils/api'
 import { useAuth } from '../context/AuthContext'
 import { getReportEditionInfo } from '../utils/reportEdition'
 import MarketMarkdown from '../components/MarketMarkdown'
@@ -132,6 +132,7 @@ export default function Chat() {
         },
       })
     } catch (e: unknown) {
+      if (isSessionChangedError(e)) return
       const err = e as { response?: { data?: { message?: string } }; message?: string }
       setError(err?.response?.data?.message || err?.message || '网络错误，请检查后端服务是否启动')
     } finally {

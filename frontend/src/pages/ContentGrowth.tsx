@@ -11,6 +11,7 @@ import { useTheme } from '../context/ThemeContext'
 import { contentGrowthTheme } from '../theme/antdTheme'
 import DemoNotice from '../components/DemoNotice'
 import TaskStatusBanner from '../components/TaskStatusBanner'
+import { isSessionChangedError } from '../utils/api'
 import { runBackgroundTask, useBackgroundTask } from '../utils/backgroundTasks'
 import { demoAiExamples, demoCompetitors, demoContentAccounts, demoContentWorks, getDemoContentOverview } from '../demo/fixtures'
 import {
@@ -358,6 +359,7 @@ export default function ContentGrowth() {
       })
       setHotAnalysis(data)
     } catch (err) {
+      if (isSessionChangedError(err)) return
       message.error(err instanceof Error ? err.message : '分析失败')
     }
   }
@@ -379,6 +381,7 @@ export default function ContentGrowth() {
       })
       setTopicResult(data)
     } catch (err) {
+      if (isSessionChangedError(err)) return
       message.error(err instanceof Error ? err.message : '生成失败')
     }
   }
@@ -400,6 +403,7 @@ export default function ContentGrowth() {
       })
       setRewriteResult(data)
     } catch (err) {
+      if (isSessionChangedError(err)) return
       message.error(err instanceof Error ? err.message : '生成失败')
     }
   }

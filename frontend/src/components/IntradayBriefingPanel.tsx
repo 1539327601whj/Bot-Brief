@@ -12,6 +12,7 @@ import {
   type IntradayEtfItem,
   type IntradayStance,
 } from '../api/intradayBriefing'
+import { isSessionChangedError } from '../utils/api'
 import {
   getPageStateCache,
   runBackgroundTask,
@@ -202,6 +203,7 @@ export default function IntradayBriefingPanel({
       setSelectedDate(isToday ? '' : data.tradeDate)
       onNotify?.(`已刷新 ${data.tradeDate} 盘中实时作战简报（09:00 至今共 ${data.newNewsCount} 条高价值新讯）`)
     } catch (err) {
+      if (isSessionChangedError(err)) return
       onError?.(err instanceof Error ? err.message : '生成盘中实时简报失败')
     }
   }

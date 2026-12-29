@@ -518,16 +518,16 @@ function Header({
 // 主布局（带侧边栏、顶栏），并要求登录
 function MainLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation()
-  const { user } = useAuth()
+  const { user, sessionScopeKey } = useAuth()
   const [navOpen, setNavOpen] = useState(false)
   const [cmdOpen, setCmdOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(() => safeGetItem(SIDEBAR_STORAGE_KEY) === '1')
   const closeNav = useCallback(() => setNavOpen(false), [])
 
-  // 绑定后台任务中心归属用户，切号或登出自动隔离清空
+  // 绑定后台任务中心归属会话（含账号与代际），跨标签页切号、登出或同账号重登自动清空隔离
   useEffect(() => {
-    syncBackgroundTasksOwner(user ? `${user.accountType}:${user.id}` : null)
-  }, [user?.id, user?.accountType])
+    syncBackgroundTasksOwner(sessionScopeKey ?? (user ? `${user.accountType}:${user.id}` : null))
+  }, [sessionScopeKey, user?.id, user?.accountType])
 
   // 切回任务所在页面时消除顶栏与侧栏的未读角标，但保留任务结果供页面展示
   useEffect(() => {
@@ -582,7 +582,7 @@ function MainLayout({ children }: { children: React.ReactNode }) {
             onToggleCollapse={toggleCollapse}
             onOpenCmd={() => setCmdOpen(true)}
           />
-          <main className="main-content">{children}</main>
+          <main className="main-content" key={sessionScopeKey ?? 'anonymous'}>{children}</main>
         </div>
       </div>
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />

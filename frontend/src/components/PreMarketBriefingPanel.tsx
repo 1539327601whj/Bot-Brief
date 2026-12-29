@@ -12,6 +12,7 @@ import {
   type PreMarketEtfDecision,
   type PreMarketHorizon,
 } from '../api/preMarket'
+import { isSessionChangedError } from '../utils/api'
 import {
   getPageStateCache,
   runBackgroundTask,
@@ -175,6 +176,7 @@ export default function PreMarketBriefingPanel({
       setExpanded(true)
       onNotify?.(`已生成 ${data.tradeDate} 盘前 ETF 作战简报（隔夜 ${data.headlineEvents.length} 条要闻）`)
     } catch (err) {
+      if (isSessionChangedError(err)) return
       onError?.(err instanceof Error ? err.message : '生成盘前 ETF 简报失败')
     }
   }

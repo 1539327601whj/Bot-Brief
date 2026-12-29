@@ -4,6 +4,13 @@
 
 ## 当前阶段
 
+2026-12-29 · 完成全项目可靠性治理 **B3：跨标签页账号隔离、旧请求防借号写入与后台任务防回写**：
+- **统一会话代际与漂移拦截底座**：新增 [authSession.ts](frontend/src/utils/authSession.ts)（单调递增 `authGeneration`、每次登录生成的独立 `briefmind_session_id`、`SessionChangedError` 与按代际登记的 `AbortController` 管理器），精确区分「跨标签页登出 / 切换不同账号 / 同一账号退出后重登 / 仅用户资料刷新」。
+- **请求发送前与返回后双保险**：[api.ts](frontend/src/utils/api.ts) 请求拦截器在发出非公开鉴权请求前校验 `localStorage` 最新 `token/sessionId` 与本标签页绑定会话是否漂移——若另一标签页已切号或退出而本页未同步，立即阻断本次请求（杜绝旧页面借新账号 Token 执行写操作）并触发同步；响应拦截器在成功与失败两支均核验请求代际与令牌一致性，会话变化后立即中止所有前序在途请求并将晚到结果转为 `SessionChangedError`。
+- **跨标签页监听与页面状态隔离**：[AuthContext.tsx](frontend/src/context/AuthContext.tsx) 监听 `storage`、`focus`、`visibilitychange` 及漂移事件，切号/重登时重置状态、校验 `/auth/me` 并更新 `sessionScopeKey`；[App.tsx](frontend/src/App.tsx) 将 `sessionScopeKey` 透传至 `syncBackgroundTasksOwner` 并挂载于 `<main key={sessionScopeKey}>`，切号瞬间彻底卸载前序账号组件状态，同会话跨页切换保持后台任务无感保活。
+- **修复后台任务切号后仍 `return data`**：[backgroundTasks.ts](frontend/src/utils/backgroundTasks.ts) 同时核验 `ownerKey` 与 `authGeneration`，会话变化时严禁返回旧数据或触发 `onSuccess`/`onError`，改为显式 reject `SessionChangedError` 阻断调用方 `await` 后回写；同步在 `Chat`/`MarketWatch`/`ContentGrowth`/`ShopAnalytics`/`IntradayBriefingPanel`/`PreMarketBriefingPanel` 静默忽略会话切换取消错误。
+- **验证**：新增 `frontend/scripts/auth-session.test.mjs` 并接入 `npm run test`，前端 `npm run test` **30/30 PASS**、`npm run build` + `check-chunk-cycles` 全绿。
+
 2026-12-29 · 完成全项目可靠性治理 **B2：订阅推送可靠性（防跨渠道串发、同渠道部分就绪宽限等待与迟到网页补全）**：
 - **杜绝渠道串发与独立就绪判定**：`ReportAssemblyService` 新增 `ChannelAssemblyResult`（`assembleChannelItems` / `assembleChannelFocuses`），严格核对渠道绑定主题的已就绪与缺失清单；`ScheduledPushTask` 逐渠道独立判定就绪状态，渠道 0 主题就绪时严禁回退包含其他主题的整份网页简报（仅在旧式兼容路径且渠道与整槽主题集合完全一致时才允许回退），已就绪渠道立即推送、不被其他渠道阻塞。
 - **同渠道多主题宽限等待与超时显式告知**：当同一渠道绑定多主题但仅部分就绪时，在可配置宽限期（`push.channel-wait-timeout-minutes`，默认 10 分钟、跨零点封顶 `23:59` 防回绕）内暂缓发送且不提前占用 `PushDispatcher` 幂等锁；待迟到主题到达时合并一次推送；超过宽限期仍缺主题则发出已有内容并在标题与正文顶部显式标注缺失主题，同时保持同一渠道同一时段不重复骚扰用户与 Demo/停用账号严格隔离。

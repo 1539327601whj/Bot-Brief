@@ -10,6 +10,7 @@ import MarketWatchPushSettingsModal, {
 } from '../components/MarketWatchPushSettingsModal'
 import MarketKlineTerminal, { type KlineSidebarItem } from '../components/MarketKlineTerminal'
 import TaskStatusBanner from '../components/TaskStatusBanner'
+import { isSessionChangedError } from '../utils/api'
 import { useAuth } from '../context/AuthContext'
 import { fetchIntradayBriefing, type IntradayBriefingView } from '../api/intradayBriefing'
 import { fetchPreMarketBriefing, type PreMarketBriefingView } from '../api/preMarket'
@@ -883,6 +884,7 @@ export default function MarketWatch() {
             setToastMsg('已实时抓取最新大盘行情、全球风向与 7×24 消息面并完成研判')
           }
         } catch (err: unknown) {
+          if (isSessionChangedError(err)) return
           const e = err as { code?: string; response?: { status?: number; data?: { message?: string } }; message?: string }
           if (e?.code === 'rate_limited' || e?.response?.status === 429) {
             setAutoRefresh(false)
@@ -1165,6 +1167,7 @@ export default function MarketWatch() {
         )
       }
     } catch (err: any) {
+      if (isSessionChangedError(err)) return
       setErrorMsg(err?.response?.data?.message || err?.message || '归档请求失败')
     }
   }

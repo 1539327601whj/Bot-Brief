@@ -1,5 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { SESSION_CLEARED_EVENT } from './api'
+import {
+  SESSION_CHANGED_EVENT,
+  SESSION_CLEARED_EVENT,
+  SessionChangedError,
+  getAuthGeneration,
+  isSessionChangedError,
+} from './authSession'
 
 export type BackgroundTaskStatus = 'running' | 'success' | 'error'
 
@@ -102,11 +108,15 @@ if (typeof window !== 'undefined') {
     ownerKey = null
     resetAllState()
   })
+  window.addEventListener(SESSION_CHANGED_EVENT, () => {
+    ownerKey = null
+    resetAllState()
+  })
 }
 
 /**
- * 绑定当前登录用户标识。账号切换或登出时自动清空前序账号的后台任务和页面状态缓存，
- * 避免跨账号串数据（含公开 Demo 与管理员切换场景）。
+ * 绑定当前登录会话标识（含账号 + 会话代际）。
+ * 跨标签页切号、登出或同一账号退出后重登时自动清空前序会话的后台任务与页面缓存，避免串数据。
  */
 export function syncBackgroundTasksOwner(userId: string | number | null | undefined) {
   const nextOwner = userId == null ? null : String(userId)
@@ -116,6 +126,9 @@ export function syncBackgroundTasksOwner(userId: string | number | null | undefi
 }
 
 export function extractErrorInfo(err: unknown, fallback = '请求失败，请稍后重试'): { message: string; code?: string } {
+  if (isSessionChangedError(err)) {
+    return { message: '登录账号已切换或退出，前序任务已取消', code: 'session_changed' }
+  }
   const e = err as {
     response?: { status?: number; data?: { code?: number; message?: string } }
     code?: string | number
@@ -155,6 +168,9 @@ export function runBackgroundTask<T>(options: StartBackgroundTaskOptions<T>): Pr
   const runId = ++runSeq
   const startedAt = Date.now()
   const capturedOwner = ownerKey
+  const capturedGen = getAuthGeneration()
+
+  const isSameSession = () => ownerKey === capturedOwner && getAuthGeneration() === capturedGen
 
   const record: BackgroundTaskRecord<T> = {
     key,
@@ -176,9 +192,14 @@ export function runBackgroundTask<T>(options: StartBackgroundTaskOptions<T>): Pr
   const promise = Promise.resolve()
     .then(() => executor())
     .then((data) => {
-      if (ownerKey !== capturedOwner) return data
+      // 账号变化、退出或同账号重登后严禁返回旧数据，显式 reject 阻止调用方 await 后把旧数据回写页面状态
+      if (!isSameSession()) {
+        throw new SessionChangedError()
+      }
       const current = tasksMap.get(key)
-      if (!current || current.runId !== runId) return data
+      if (!current || current.runId !== runId) {
+        throw new SessionChangedError()
+      }
       const finishedAt = Date.now()
       const durationMs = Math.max(0, finishedAt - startedAt)
       const onRoute = isUserCurrentlyOnRoute(route)
@@ -197,7 +218,9 @@ export function runBackgroundTask<T>(options: StartBackgroundTaskOptions<T>): Pr
       tasksMap.set(key, updated)
       pruneOldFinished()
       try {
-        onSuccess?.(data)
+        if (isSameSession()) {
+          onSuccess?.(data)
+        }
       } catch {
         // 回调容错，避免影响任务状态更新
       }
@@ -205,7 +228,9 @@ export function runBackgroundTask<T>(options: StartBackgroundTaskOptions<T>): Pr
       return data
     })
     .catch((err: unknown) => {
-      if (ownerKey !== capturedOwner) throw err
+      if (!isSameSession() || isSessionChangedError(err)) {
+        throw isSessionChangedError(err) ? err : new SessionChangedError()
+      }
       const current = tasksMap.get(key)
       if (current && current.runId === runId) {
         const finishedAt = Date.now()
@@ -225,7 +250,9 @@ export function runBackgroundTask<T>(options: StartBackgroundTaskOptions<T>): Pr
         tasksMap.set(key, updated)
         pruneOldFinished()
         try {
-          onError?.(info.message, info.code)
+          if (isSameSession()) {
+            onError?.(info.message, info.code)
+          }
         } catch {
           // 回调容错
         }

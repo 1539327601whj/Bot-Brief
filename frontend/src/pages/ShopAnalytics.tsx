@@ -25,6 +25,7 @@ import {
 import { useAuth } from '../context/AuthContext'
 import DemoNotice from '../components/DemoNotice'
 import TaskStatusBanner from '../components/TaskStatusBanner'
+import { isSessionChangedError } from '../utils/api'
 import { runBackgroundTask, useBackgroundTask } from '../utils/backgroundTasks'
 import { demoShopReportPage, demoShopStores, getDemoShopOverview } from '../demo/fixtures'
 import './ShopAnalytics.css'
@@ -338,7 +339,7 @@ export default function ShopAnalytics() {
       setSelectedReport(report)
       await loadOverview(storeId, range)
       setNotice({ type: 'success', text: '经营日报已生成' })
-    } catch (e) { setNotice({ type: 'error', text: errorText(e, '生成经营日报失败') }) }
+    } catch (e) { if (isSessionChangedError(e)) return; setNotice({ type: 'error', text: errorText(e, '生成经营日报失败') }) }
   }
   const handleImported = async () => {
     if (isDemo) return
