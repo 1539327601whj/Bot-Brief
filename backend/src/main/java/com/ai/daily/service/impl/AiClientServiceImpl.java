@@ -1,6 +1,7 @@
 package com.ai.daily.service.impl;
 
 import com.ai.daily.service.AiClientService;
+import com.ai.daily.service.AiUsageTracker;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -14,11 +15,15 @@ import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.util.Timeout;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 
 @Slf4j
 @Service
@@ -52,17 +57,61 @@ public class AiClientServiceImpl implements AiClientService {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    @Nullable
+    private final AiUsageTracker usageTracker;
+
+    public AiClientServiceImpl() {
+        this(null);
+    }
+
+    @Autowired
+    public AiClientServiceImpl(@Nullable AiUsageTracker usageTracker) {
+        this.usageTracker = usageTracker;
+    }
+
+    private static final Map<String, String> CALLER_MODULE_MAP = Map.ofEntries(
+            Map.entry("ChatServiceImpl", "chat"),
+            Map.entry("ContentGrowthServiceImpl", "content_growth"),
+            Map.entry("PortfolioWeeklyReviewService", "portfolio_weekly"),
+            Map.entry("PortfolioBriefingService", "portfolio_briefing"),
+            Map.entry("PortfolioService", "portfolio_diagnosis"),
+            Map.entry("PreMarketEtfService", "pre_market"),
+            Map.entry("IntradayBriefingService", "intraday"),
+            Map.entry("MarketPulseService", "market_pulse"),
+            Map.entry("NewsRadarAiRefiner", "news_radar_refiner"),
+            Map.entry("NewsRadarService", "news_radar_summary"),
+            Map.entry("MacroCalendarMonitorService", "macro_calendar"),
+            Map.entry("ScreenerAiCompareService", "screener_compare"),
+            Map.entry("CodeLookupAnalysisService", "code_lookup"),
+            Map.entry("StrategyBacktestService", "strategy_backtest")
+    );
+
     @Override
     public String chat(String prompt) {
-        return chat(List.of(new AiMessage("user", prompt == null ? "" : prompt)), 0.7, 2048);
+        return chat(inferCallerModule(), List.of(new AiMessage("user", prompt == null ? "" : prompt)), 0.7, 2048, DEFAULT_TIMEOUT_MS);
     }
 
     @Override
     public String chat(List<AiMessage> messages, double temperature, int maxTokens, int timeoutMs) {
+        return chat(inferCallerModule(), messages, temperature, maxTokens, timeoutMs);
+    }
+
+    @Override
+    public String chat(String module, List<AiMessage> messages, double temperature, int maxTokens, int timeoutMs) {
+        String resolvedModule = (module == null || module.isBlank()) ? inferCallerModule() : module.trim();
+        long startNanos = System.nanoTime();
+
         if (deepseekApiKey == null || deepseekApiKey.isBlank()) {
-            log.warn("AI 未配置，跳过调用 model={}", deepseekModel);
-            return "AI 服务暂未配置，请先配置 DEEPSEEK_API_KEY。";
+            log.warn("AI 未配置，跳过调用 module={} model={}", resolvedModule, deepseekModel);
+            String reply = "AI 服务暂未配置，请先配置 DEEPSEEK_API_KEY。";
+            recordUsage(resolvedModule, false, "not_configured", elapsedMs(startNanos), 0, 0, 0, 0);
+            return reply;
         }
+
+        long promptTokens = 0;
+        long completionTokens = 0;
+        long cacheHitTokens = 0;
+        long cacheMissTokens = 0;
 
         try (CloseableHttpClient client = httpClient(timeoutMs)) {
             HttpPost request = new HttpPost(deepseekBaseUrl + "/chat/completions");
@@ -73,21 +122,36 @@ public class AiClientServiceImpl implements AiClientService {
             try (CloseableHttpResponse httpResponse = client.execute(request)) {
                 String responseBody = EntityUtils.toString(httpResponse.getEntity());
                 JsonNode root = objectMapper.readTree(responseBody);
+
+                JsonNode usage = root.path("usage");
+                if (usage.isObject()) {
+                    promptTokens = Math.max(0L, usage.path("prompt_tokens").asLong(0L));
+                    completionTokens = Math.max(0L, usage.path("completion_tokens").asLong(0L));
+                    cacheHitTokens = usage.has("prompt_cache_hit_tokens")
+                            ? Math.max(0L, usage.path("prompt_cache_hit_tokens").asLong(0L))
+                            : Math.max(0L, usage.path("prompt_tokens_details").path("cached_tokens").asLong(0L));
+                    cacheMissTokens = usage.has("prompt_cache_miss_tokens")
+                            ? Math.max(0L, usage.path("prompt_cache_miss_tokens").asLong(0L))
+                            : Math.max(0L, promptTokens - cacheHitTokens);
+                }
+
                 if (root.has("error")) {
                     String errorMessage = root.path("error").path("message").asText();
-                    log.warn("AI 返回错误 model={} error={}", deepseekModel, errorMessage);
-                    return "AI 调用失败：" + errorMessage;
+                    log.warn("AI 返回错误 module={} model={} error={}", resolvedModule, deepseekModel, errorMessage);
+                    String reply = "AI 调用失败：" + errorMessage;
+                    recordUsage(resolvedModule, false, AiClientService.classifyErrorReason(reply),
+                            elapsedMs(startNanos), promptTokens, completionTokens, cacheHitTokens, cacheMissTokens);
+                    return reply;
                 }
                 JsonNode choices = root.path("choices");
                 if (!choices.isArray() || choices.isEmpty()) {
-                    // 200、没有 error、却一个 choices 都没有：最常见的原因是模型名不对，
-                    // 网关把请求接下来了但没给结果。**这一支原来和「正文是空的」共用一句话**，
-                    // 而两者的处置完全不同（一个去改模型名，一个重试或放宽 max_tokens），
-                    // 所以分开报，并把原文带出去。
                     String body = snippet(responseBody);
-                    log.warn("AI 返回里没有 choices model={} httpStatus={} body={}",
-                            deepseekModel, httpResponse.getCode(), body);
-                    return "AI 返回里没有 choices（模型名 " + deepseekModel + " 可能不对）：" + body;
+                    log.warn("AI 返回里没有 choices module={} model={} httpStatus={} body={}",
+                            resolvedModule, deepseekModel, httpResponse.getCode(), body);
+                    String reply = "AI 返回里没有 choices（模型名 " + deepseekModel + " 可能不对）：" + body;
+                    recordUsage(resolvedModule, false, "missing_choices",
+                            elapsedMs(startNanos), promptTokens, completionTokens, cacheHitTokens, cacheMissTokens);
+                    return reply;
                 }
 
                 JsonNode message = choices.path(0).path("message");
@@ -95,38 +159,72 @@ public class AiClientServiceImpl implements AiClientService {
                 if (content == null || content.isBlank()) {
                     String finishReason = choices.path(0).path("finish_reason").asText("");
                     String reasoning = message.path("reasoning_content").asText("");
-                    /*
-                     * 正文是空的至少三种成因，处置各不相同，所以**这三样必须都记下来**：
-                     * finish_reason（被截断就是 length）、有没有 reasoning_content
-                     * （思考型模型会把预算先花在思考上，正文一个字不剩）、以及原文。
-                     *
-                     * 原来这一行只记了 httpStatus 与消息条数。线上真的踩到时，
-                     * 日志里只有「返回空内容 httpStatus=200」，等于什么都没说——
-                     * 200 是必然的（否则走不到这支），消息条数也不可能是别的原因。
-                     */
                     String body = snippet(responseBody);
-                    log.warn("AI 返回空正文 model={} httpStatus={} messages={} finishReason={} "
+                    log.warn("AI 返回空正文 module={} model={} httpStatus={} messages={} finishReason={} "
                                     + "reasoningChars={} body={}",
-                            deepseekModel, httpResponse.getCode(), messages.size(),
+                            resolvedModule, deepseekModel, httpResponse.getCode(), messages.size(),
                             finishReason.isBlank() ? "(没给)" : finishReason,
                             reasoning.length(), body);
+                    String reply;
                     if ("length".equals(finishReason)) {
-                        return "AI 输出被 max_tokens 截断了，正文没留下（本次上限 " + maxTokens
+                        reply = "AI 输出被 max_tokens 截断了，正文没留下（本次上限 " + maxTokens
                                 + "），把这个上限调大后重试。";
-                    }
-                    if (!reasoning.isBlank()) {
-                        return "AI 只返回了思考过程、没有正文（推理占满了 max_tokens " + maxTokens
+                    } else if (!reasoning.isBlank()) {
+                        reply = "AI 只返回了思考过程、没有正文（推理占满了 max_tokens " + maxTokens
                                 + " 的预算），把上限调大后重试。";
+                    } else {
+                        reply = "AI 暂未返回内容，请稍后重试。";
                     }
-                    return "AI 暂未返回内容，请稍后重试。";
+                    recordUsage(resolvedModule, false, AiClientService.classifyErrorReason(reply),
+                            elapsedMs(startNanos), promptTokens, completionTokens, cacheHitTokens, cacheMissTokens);
+                    return reply;
                 }
+                recordUsage(resolvedModule, true, "none",
+                        elapsedMs(startNanos), promptTokens, completionTokens, cacheHitTokens, cacheMissTokens);
                 return content;
             }
         } catch (Exception e) {
-            // 调用方拿到的仍是一句文案，这里必须留下堆栈，否则线上完全查不到原因
-            log.error("AI 调用失败 model={} baseUrl={} messages={}", deepseekModel, deepseekBaseUrl, messages.size(), e);
-            return "AI 调用失败：" + e.getMessage();
+            log.error("AI 调用失败 module={} model={} baseUrl={} messages={}",
+                    resolvedModule, deepseekModel, deepseekBaseUrl, messages.size(), e);
+            String reply = "AI 调用失败：" + e.getMessage();
+            String reason = (e instanceof java.net.SocketTimeoutException
+                    || e.getClass().getSimpleName().toLowerCase(java.util.Locale.ROOT).contains("timeout"))
+                    ? "timeout"
+                    : AiClientService.classifyErrorReason(reply);
+            recordUsage(resolvedModule, false, reason,
+                    elapsedMs(startNanos), promptTokens, completionTokens, cacheHitTokens, cacheMissTokens);
+            return reply;
         }
+    }
+
+    private void recordUsage(
+            String module, boolean ok, String reason, long durationMs,
+            long promptTokens, long completionTokens, long cacheHitTokens, long cacheMissTokens) {
+        BigDecimal estCost = BigDecimal.ZERO;
+        if (usageTracker != null) {
+            estCost = usageTracker.record(
+                    module, ok, reason, durationMs, promptTokens, completionTokens, cacheHitTokens, cacheMissTokens);
+        }
+        log.info("ai_usage module={} model={} ok={} reason={} durationMs={} promptTokens={} completionTokens={} cacheHitTokens={} estCostCny={}",
+                module, deepseekModel, ok, reason, durationMs, promptTokens, completionTokens, cacheHitTokens, estCost);
+    }
+
+    private static long elapsedMs(long startNanos) {
+        return Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+    }
+
+    static String inferCallerModule() {
+        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+            String cn = frame.getClassName();
+            if (!cn.startsWith("com.ai.daily.")) continue;
+            if (cn.endsWith("AiClientService") || cn.endsWith("AiClientServiceImpl")) continue;
+            int dot = cn.lastIndexOf('.');
+            String simple = dot >= 0 ? cn.substring(dot + 1) : cn;
+            int dollar = simple.indexOf('$');
+            if (dollar > 0) simple = simple.substring(0, dollar);
+            return CALLER_MODULE_MAP.getOrDefault(simple, simple);
+        }
+        return "unknown";
     }
 
     /**

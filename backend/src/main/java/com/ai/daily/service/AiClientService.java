@@ -27,6 +27,11 @@ public interface AiClientService {
         return chat(messages, temperature, maxTokens, DEFAULT_TIMEOUT_MS);
     }
 
+    /** 带显式业务模块标签的调用重载（便于精准按模块统计用量与成本）。 */
+    default String chat(String module, List<AiMessage> messages, double temperature, int maxTokens, int timeoutMs) {
+        return chat(messages, temperature, maxTokens, timeoutMs);
+    }
+
     /**
      * 统一识别 {@link com.ai.daily.service.impl.AiClientServiceImpl} 在未配置/超时/截断/异常时返回的降级提示文本，
      * 防止调用方仅按长度判非空把错误原文当成正常 AI 策略落库或外发推送。

@@ -211,5 +211,18 @@ class DataFetchOptimizationTest {
         Result<WarehouseHealthService.HealthSummary> ok = controller.health();
         assertThat(ok.getCode()).isEqualTo(200);
         assertThat(ok.getData().poolEtfFiveYearReady()).isEqualTo(45);
+
+        // AI 用量统计接口同样执行管理员鉴权
+        com.ai.daily.service.AiUsageTracker tracker = new com.ai.daily.service.AiUsageTracker(
+                new java.math.BigDecimal("0.20"),
+                new java.math.BigDecimal("2.00"),
+                new java.math.BigDecimal("3.00"));
+        tracker.record("chat", true, "none", 420, 1000, 200, 500, 500);
+        WarehouseHealthController withTracker = new WarehouseHealthController(healthService, tracker);
+        assertThat(withTracker.aiUsage(7).getCode()).isEqualTo(200);
+        assertThat(withTracker.aiUsage(7).getData().total().calls()).isEqualTo(1);
+
+        SecurityContextHolder.clearContext();
+        assertThat(withTracker.aiUsage(7).getCode()).isEqualTo(403);
     }
 }

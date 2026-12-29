@@ -538,6 +538,87 @@ class DeployStatePersistenceTests(unittest.TestCase):
             self.assertEqual(kv["sync_unaffected_modules"], "")
 
 
+class HealthResponseEvaluationTests(unittest.TestCase):
+    """验证部署期 /api/health 分级检查：关键依赖失败阻断发布，非关键降级告警不误回滚。"""
+
+    def _healthy_payload(self):
+        return {
+            "status": "UP",
+            "criticalOk": True,
+            "degradedReasons": [],
+            "checks": {
+                "database": {"ok": True},
+                "jwt": {"ok": True},
+                "ingestToken": {"configured": True},
+                "mail": {"configured": True},
+                "pushChannelEncryption": {"ok": True},
+                "poller": {"ok": True, "processAlive": True, "loopHealthy": True, "stalled": False},
+            },
+        }
+
+    def test_fully_healthy_payload_passes_without_warnings(self):
+        ok, errors, warnings = deploy_plan.evaluate_health_response(
+            self._healthy_payload(), deploy_scope="all", require_push_encryption=True
+        )
+        self.assertTrue(ok)
+        self.assertEqual(errors, [])
+        self.assertEqual(warnings, [])
+
+    def test_down_or_missing_critical_checks_fail_deployment(self):
+        for mutate in (
+            lambda p: p.update({"status": "DOWN"}),
+            lambda p: p["checks"]["database"].update({"ok": False}),
+            lambda p: p["checks"]["jwt"].update({"ok": False}),
+            lambda p: p["checks"]["ingestToken"].update({"configured": False}),
+        ):
+            payload = self._healthy_payload()
+            mutate(payload)
+            ok, errors, _ = deploy_plan.evaluate_health_response(
+                payload, deploy_scope="backend", require_push_encryption=False
+            )
+            self.assertFalse(ok)
+            self.assertTrue(len(errors) >= 1)
+
+    def test_push_encryption_enforced_only_when_configured_in_env(self):
+        payload = self._healthy_payload()
+        payload["status"] = "DEGRADED"
+        payload["degradedReasons"] = ["push_encryption_missing"]
+        payload["checks"]["pushChannelEncryption"]["ok"] = False
+
+        ok_optional, errs_opt, warns_opt = deploy_plan.evaluate_health_response(
+            payload, deploy_scope="backend", require_push_encryption=False
+        )
+        self.assertTrue(ok_optional)
+        self.assertEqual(errs_opt, [])
+        self.assertTrue(any("pushChannelEncryption" in w for w in warns_opt))
+
+        ok_required, errs_req, _ = deploy_plan.evaluate_health_response(
+            payload, deploy_scope="backend", require_push_encryption=True
+        )
+        self.assertFalse(ok_required)
+        self.assertTrue(any("pushChannelEncryption" in e for e in errs_req))
+
+    def test_non_critical_poller_stall_or_mail_missing_warns_without_rollback(self):
+        payload = self._healthy_payload()
+        payload["status"] = "DEGRADED"
+        payload["degradedReasons"] = ["poller_loop_stalled"]
+        payload["checks"]["mail"]["configured"] = False
+        payload["checks"]["poller"].update({
+            "ok": False,
+            "stalled": True,
+            "lastLoopOk": "2026-12-29T10:00:00",
+            "lastError": "daily_report:Timeout",
+        })
+
+        ok, errors, warnings = deploy_plan.evaluate_health_response(
+            payload, deploy_scope="backend", require_push_encryption=False
+        )
+        self.assertTrue(ok)
+        self.assertEqual(errors, [])
+        self.assertTrue(any("stalled" in w for w in warnings))
+        self.assertTrue(any("mail" in w for w in warnings))
+
+
 class DeployWorkflowContractTests(unittest.TestCase):
     """守护工作流与发布脚本关键门禁，防止后续回归重新引入空 scope 放行或漏配触发路径。"""
 

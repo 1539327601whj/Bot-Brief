@@ -251,15 +251,23 @@ healthy=true
 
 if [ "$deploy_backend" = "true" ]; then
   backend_ok=false
+  require_push_enc="false"
+  if [ -n "$(env_value PUSH_CHANNEL_ENCRYPTION_KEY)" ]; then
+    require_push_enc="true"
+  fi
   for _ in $(seq 1 30); do
-    if curl -fsS --max-time 5 http://127.0.0.1:8081/api/health >/dev/null; then
+    if python3 "$ROOT/scripts/deploy_plan.py" check-health \
+      --url "http://127.0.0.1:8081/api/health" \
+      --deploy-scope "$DEPLOY_SCOPE" \
+      --require-push-encryption "$require_push_enc" \
+      --timeout 5; then
       backend_ok=true
       break
     fi
     sleep 2
   done
   if [ "$backend_ok" != "true" ]; then
-    echo "Backend health check failed"
+    echo "Backend critical health check failed"
     healthy=false
   else
     expected_backend_id="$(docker image inspect --format '{{.Id}}' "$image_tag")"
@@ -280,8 +288,8 @@ if [ "$deploy_automation" = "true" ]; then
   if [ "$poller_running" != "true" ] || [ "$poller_image_id" != "$expected_poller_id" ]; then
     echo "Poller container health or image version check failed (running=$poller_running)"
     healthy=false
-  elif docker logs --since 15s bot-brief-poller 2>&1 | grep -q "ModuleNotFoundError"; then
-    echo "Poller startup log contains ModuleNotFoundError"
+  elif docker logs --since 15s bot-brief-poller 2>&1 | grep -Eq "ModuleNotFoundError|ImportError|SyntaxError|IndentationError"; then
+    echo "Poller startup log contains fatal Python import/syntax error"
     healthy=false
   fi
 

@@ -192,6 +192,61 @@ class MarketPulseSyncStatusTests(unittest.TestCase):
                 self.assertEqual(market_pulse_sync.settled_date(), "2026-12-29")
 
 
+class PollerRuntimeStateTests(unittest.TestCase):
+    """验证主循环运行态心跳区分进程存活、循环进度、最近成功任务、数据日期与异常计数。"""
+
+    def test_tracks_loop_progress_and_resets_errors_after_clean_round(self):
+        import json
+
+        state = poll_loop.PollerRuntimeState()
+        report = Mock()
+        report.main.side_effect = RuntimeError("transient network error")
+        pulse = Mock()
+        pulse.settled_date.return_value = "2026-08-31"
+
+        poll_loop.run_once(
+            daily_report=report,
+            index_pool_sync=idle_pool_sync(latest_trade_date="2026-08-31"),
+            market_pulse_sync=pulse,
+            runtime_state=state,
+            now=MONDAY_AFTERNOON,
+        )
+        detail = state.format_heartbeat_detail()
+        self.assertLessEqual(len(detail), poll_loop.HEARTBEAT_DETAIL_MAX)
+        parsed = json.loads(detail)
+        self.assertEqual(parsed["state"], "idle")
+        self.assertEqual(parsed["loop"], 1)
+        self.assertIsNone(parsed["lastLoopOk"])
+        self.assertEqual(parsed["errCnt"], 1)
+        self.assertIn("daily_report:RuntimeError", parsed["lastErr"])
+        self.assertEqual(parsed["lastDataDate"], "2026-08-31")
+
+        # 下一轮恢复正常后，更新 lastLoopOk 并清零错误计数
+        report.main.side_effect = None
+        poll_loop.run_once(
+            daily_report=report,
+            index_pool_sync=idle_pool_sync(latest_trade_date="2026-08-31"),
+            market_pulse_sync=pulse,
+            runtime_state=state,
+            now=MONDAY_AFTERNOON + timedelta(minutes=1),
+        )
+        detail2 = state.format_heartbeat_detail()
+        self.assertLessEqual(len(detail2), poll_loop.HEARTBEAT_DETAIL_MAX)
+        parsed2 = json.loads(detail2)
+        self.assertEqual(parsed2["loop"], 2)
+        self.assertEqual(parsed2["lastLoopOk"], "2026-08-31T16:32:00")
+        self.assertEqual(parsed2["lastTask"], "daily_report")
+        self.assertEqual(parsed2["errCnt"], 0)
+        self.assertNotIn("lastErr", parsed2)
+
+    def test_heartbeat_detail_never_exceeds_column_limit_with_long_error(self):
+        state = poll_loop.PollerRuntimeState()
+        state.mark_task_ok("very_long_task_name_that_gets_truncated_safely", data_date="2026-12-29")
+        state.mark_error("daily_report", "X" * 300)
+        detail = state.format_heartbeat_detail()
+        self.assertLessEqual(len(detail), poll_loop.HEARTBEAT_DETAIL_MAX)
+
+
 class DockerfilePackagingTests(unittest.TestCase):
     """防止 automation/Dockerfile 漏拷贝 poll_loop / warehouse 运行时依赖脚本。"""
 

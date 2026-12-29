@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """按北京时间整分对齐，每分钟询问是否有到期订阅并生成主题段。"""
+import json
 import os
 import sys
 import threading
@@ -27,6 +28,9 @@ INDEX_POOL_SYNC_MINUTE = 30
 MARKET_PULSE_SYNC_HOUR = 15
 MARKET_PULSE_SYNC_MINUTE = 35
 
+# ops_heartbeat.detail 列上限 255 字符，心跳载荷保持严格紧凑。
+HEARTBEAT_DETAIL_MAX = 250
+
 
 def now_beijing():
     return datetime.now(BEIJING_TZ)
@@ -36,6 +40,72 @@ def seconds_until_next_minute(now=None):
     current = now if now is not None else now_beijing()
     nxt = current.replace(second=0, microsecond=0) + timedelta(minutes=1)
     return max(0.05, (nxt - current).total_seconds())
+
+
+class PollerRuntimeState:
+    """线程安全的轮询运行态：分离「进程存活心跳」与「主循环真实推进进度 / 最近异常 / 实际数据日期」。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.state = "starting"
+        self.loop_count = 0
+        self.last_loop_ok = None
+        self.last_task = None
+        self.last_data_date = None
+        self.err_cnt = 0
+        self.last_err = ""
+
+    def mark_loop_start(self):
+        with self._lock:
+            self.state = "running"
+
+    def mark_task_ok(self, task_name, data_date=None):
+        with self._lock:
+            if task_name:
+                self.last_task = str(task_name)[:24]
+            if data_date:
+                self.last_data_date = str(data_date)[:10]
+
+    def mark_error(self, task_name, exc_or_msg):
+        msg = f"{task_name}:{exc_or_msg}" if task_name else str(exc_or_msg)
+        clean = " ".join(msg.split())[:48]
+        with self._lock:
+            self.err_cnt += 1
+            self.last_err = clean
+
+    def mark_loop_done(self, had_error=False, now=None):
+        ts = (now if now is not None else now_beijing()).replace(tzinfo=None, microsecond=0).isoformat()
+        with self._lock:
+            self.state = "idle"
+            self.loop_count += 1
+            if not had_error:
+                self.last_loop_ok = ts
+                self.err_cnt = 0
+                self.last_err = ""
+
+    def format_heartbeat_detail(self):
+        with self._lock:
+            payload = {
+                "state": self.state,
+                "loop": self.loop_count,
+                "lastLoopOk": self.last_loop_ok,
+                "lastTask": self.last_task,
+                "lastDataDate": self.last_data_date,
+                "errCnt": self.err_cnt,
+            }
+            if self.last_err:
+                payload["lastErr"] = self.last_err
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        if len(encoded) <= HEARTBEAT_DETAIL_MAX:
+            return encoded
+        if "lastErr" in payload:
+            overflow = len(encoded) - HEARTBEAT_DETAIL_MAX
+            payload["lastErr"] = payload["lastErr"][: max(0, len(payload["lastErr"]) - overflow - 1)]
+            encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        return encoded[:HEARTBEAT_DETAIL_MAX]
+
+
+_RUNTIME_STATE = PollerRuntimeState()
 
 
 def load_daily_report():
@@ -87,30 +157,29 @@ def should_sync_market_pulse(now, last_settled_date):
     return last_settled_date != now.date().isoformat()
 
 
-def sync_market_pulse_once(market_pulse_sync=None, now=None):
+def sync_market_pulse_once(market_pulse_sync=None, now=None, runtime_state=None):
     """轮询循环里的消息面日报归档。任何异常都不冒出主循环。"""
     try:
         module = market_pulse_sync if market_pulse_sync is not None else load_market_pulse_sync()
         current = now if now is not None else now_beijing()
-        if not should_sync_market_pulse(current, module.settled_date()):
+        settled = module.settled_date()
+        if not should_sync_market_pulse(current, settled):
+            if runtime_state is not None and isinstance(settled, str) and len(settled) == 10:
+                runtime_state.mark_task_ok(None, data_date=settled)
             return False
-        return bool(module.sync_market_pulse())
-    except Exception:
+        ok = bool(module.sync_market_pulse())
+        if ok and runtime_state is not None:
+            runtime_state.mark_task_ok("market_pulse", data_date=current.date().isoformat())
+        return ok
+    except Exception as exc:
         logger.exception("大盘与 ETF 消息面归档异常")
+        if runtime_state is not None:
+            runtime_state.mark_error("market_pulse", type(exc).__name__)
         return False
 
 
 def should_sync_index_pool(now, latest_trade_date, prices_settled=True):
-    """今天该不该同步指数池。**纯函数**，时间、库里的值与日线段状态都由调用方给。
-
-    幂等门用的是库里最新一条 `tradeDate`：它已经是今天就说明估值段跑过了。
-    但「估值跑过」不等于「日线也进库了」——预取失败时估值可能成功、日线全空。
-    那种情况下估值日期会把门关死一整天，低估精选的价格位置就整片没有数据。
-    所以 `prices_settled` 为 False 时也要开门，让 sync_index_pool 只补日线段。
-
-    周末直接跳过（休市，重跑只会拿到同一批数据，还白打几十次中证官网）；
-    节假日识别不了，会白跑一轮并原地覆写同一行——代价是流量，不是数据正确性。
-    """
+    """今天该不该同步指数池。**纯函数**，时间、库里的值与日线段状态都由调用方给。"""
     if _is_china_non_trading_day(now.date()):
         return False
     if (now.hour, now.minute) < (INDEX_POOL_SYNC_HOUR, INDEX_POOL_SYNC_MINUTE):
@@ -120,7 +189,7 @@ def should_sync_index_pool(now, latest_trade_date, prices_settled=True):
     return not prices_settled
 
 
-def sync_index_pool_once(index_pool_sync=None, now=None):
+def sync_index_pool_once(index_pool_sync=None, now=None, runtime_state=None):
     """轮询循环里的指数池同步。**任何异常都不许冒出来**——它跟在订阅生成后面跑，
     漏做一次订阅和进程崩掉是两件事，不能混在一起。"""
     try:
@@ -129,33 +198,59 @@ def sync_index_pool_once(index_pool_sync=None, now=None):
         latest = module.latest_valuation_trade_date(module.PROBE_INDEX_CODE)
         prices_settled = bool(module.prices_synced_today())
         if not should_sync_index_pool(current, latest, prices_settled):
+            if runtime_state is not None and isinstance(latest, str) and len(latest) == 10:
+                runtime_state.mark_task_ok(None, data_date=latest)
             return False
-        return bool(module.sync_index_pool())
-    except Exception:
+        ok = bool(module.sync_index_pool())
+        if ok and runtime_state is not None:
+            runtime_state.mark_task_ok("index_pool", data_date=current.date().isoformat())
+        return ok
+    except Exception as exc:
         logger.exception("指数池同步异常")
+        if runtime_state is not None:
+            runtime_state.mark_error("index_pool", type(exc).__name__)
         return False
 
 
-def run_once(daily_report=None, index_pool_sync=None, market_pulse_sync=None):
+def run_once(daily_report=None, index_pool_sync=None, market_pulse_sync=None, runtime_state=None, now=None):
     os.environ["MODE"] = "poll"
+    state = runtime_state if runtime_state is not None else _RUNTIME_STATE
+    current = now if now is not None else now_beijing()
+    state.mark_loop_start()
+    had_error = False
+
     report = daily_report if daily_report is not None else load_daily_report()
     try:
         report.main()
+        state.mark_task_ok("daily_report", data_date=current.date().isoformat())
     except SystemExit as exc:
         if exc.code not in (0, None):
+            had_error = True
+            state.mark_error("daily_report", f"exit_{exc.code}")
             logger.warning("本轮轮询退出码 %s", exc.code)
-    sync_market_pulse_once(market_pulse_sync=market_pulse_sync)
-    sync_index_pool_once(index_pool_sync=index_pool_sync)
+        else:
+            state.mark_task_ok("daily_report", data_date=current.date().isoformat())
+    except Exception as exc:
+        had_error = True
+        state.mark_error("daily_report", type(exc).__name__)
+        logger.exception("本轮订阅轮询异常")
+
+    sync_market_pulse_once(market_pulse_sync=market_pulse_sync, now=current, runtime_state=state)
+    sync_index_pool_once(index_pool_sync=index_pool_sync, now=current, runtime_state=state)
+    state.mark_loop_done(had_error=had_error, now=current)
 
 
-def start_heartbeat(daily_report):
+def start_heartbeat(daily_report, runtime_state=None):
+    state = runtime_state if runtime_state is not None else _RUNTIME_STATE
+
     def beat():
         while True:
             try:
-                daily_report.post_poller_heartbeat("running")
+                daily_report.post_poller_heartbeat(state.format_heartbeat_detail())
             except Exception:
                 logger.warning("心跳线程异常", exc_info=True)
             time.sleep(60)
+
     thread = threading.Thread(target=beat, name="poller-heartbeat", daemon=True)
     thread.start()
     return thread
@@ -164,11 +259,15 @@ def start_heartbeat(daily_report):
 def loop(sleep=time.sleep, daily_report=None):
     logger.info("订阅生成器已启动，按北京时间整分对齐")
     report = daily_report if daily_report is not None else load_daily_report()
-    start_heartbeat(report)
+    start_heartbeat(report, runtime_state=_RUNTIME_STATE)
     while True:
         # 每分钟一条，放 debug，需要时用 LOG_LEVEL=DEBUG 打开
         logger.debug("轮询 %s", now_beijing().strftime("%H:%M:%S"))
-        run_once(daily_report=report)
+        run_once(daily_report=report, runtime_state=_RUNTIME_STATE)
+        try:
+            report.post_poller_heartbeat(_RUNTIME_STATE.format_heartbeat_detail())
+        except Exception:
+            logger.debug("轮询结束心跳刷新跳过", exc_info=True)
         sleep(seconds_until_next_minute())
 
 

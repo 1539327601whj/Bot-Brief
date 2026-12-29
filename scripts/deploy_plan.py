@@ -761,6 +761,116 @@ def _cmd_finalize(args: argparse.Namespace) -> int:
     return 0
 
 
+def evaluate_health_response(
+    payload: Mapping[str, Any],
+    *,
+    deploy_scope: str = "backend",
+    require_push_encryption: bool = False,
+) -> tuple[bool, list[str], list[str]]:
+    """按发布范围分级校验 /api/health 返回的真实 JSON 字段。
+
+    返回 (ok, errors, warnings)：
+    - errors 非空时应中止/回滚当前部署；
+    - warnings 非空仅打印明确告警，防止无关子系统（如邮件未配或 poller 短暂抖动）误触发生产回滚。
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if not isinstance(payload, Mapping):
+        return False, ["health response is not a JSON object"], warnings
+
+    status = str(payload.get("status") or "").strip().upper()
+    if status == "DOWN":
+        errors.append("service status is DOWN")
+    elif status not in ("UP", "DEGRADED"):
+        errors.append(f"unexpected health status: {status!r}")
+
+    checks = payload.get("checks")
+    if not isinstance(checks, Mapping):
+        errors.append("health response missing checks object")
+        return False, errors, warnings
+
+    def _flag(section: str, key: str) -> bool | None:
+        obj = checks.get(section)
+        if not isinstance(obj, Mapping):
+            return None
+        val = obj.get(key)
+        return val if isinstance(val, bool) else None
+
+    if _flag("database", "ok") is not True:
+        errors.append("checks.database.ok is not true")
+
+    scope = (deploy_scope or "").strip().lower()
+    if scope in ("all", "backend"):
+        if _flag("jwt", "ok") is not True:
+            errors.append("checks.jwt.ok is not true")
+        if _flag("ingestToken", "configured") is not True:
+            errors.append("checks.ingestToken.configured is not true")
+        enc_ok = _flag("pushChannelEncryption", "ok")
+        if require_push_encryption:
+            if enc_ok is not True:
+                errors.append("checks.pushChannelEncryption.ok is not true (PUSH_CHANNEL_ENCRYPTION_KEY is configured)")
+        elif enc_ok is not True:
+            warnings.append("checks.pushChannelEncryption.ok is false (optional in current env)")
+
+    poller = checks.get("poller")
+    if isinstance(poller, Mapping):
+        poller_ok = poller.get("ok") is True
+        stalled = poller.get("stalled") is True
+        if stalled:
+            warnings.append(
+                f"poller process alive but main loop stalled (lastLoopOk={poller.get('lastLoopOk')}, lastError={poller.get('lastError')})"
+            )
+        elif not poller_ok:
+            warnings.append(f"poller heartbeat stale (lastSeen={poller.get('lastSeen')})")
+
+    if _flag("mail", "configured") is not True:
+        warnings.append("mail channel is not configured")
+
+    if status == "DEGRADED" and not errors:
+        reasons = payload.get("degradedReasons")
+        warnings.append(f"backend status is DEGRADED on non-critical checks (reasons={reasons})")
+
+    return len(errors) == 0, errors, warnings
+
+
+def _cmd_check_health(args: argparse.Namespace) -> int:
+    url = args.url
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=args.timeout) as resp:
+            http_status = resp.status
+            body = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        print(f"[health_check] FAIL: HTTP {exc.code} from {url}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"[health_check] FAIL: cannot reach {url}: {exc}", file=sys.stderr)
+        return 1
+
+    if http_status != 200:
+        print(f"[health_check] FAIL: unexpected HTTP {http_status}", file=sys.stderr)
+        return 1
+
+    ok, errors, warnings = evaluate_health_response(
+        body,
+        deploy_scope=args.deploy_scope,
+        require_push_encryption=(args.require_push_encryption == "true"),
+    )
+    for w in warnings:
+        print(f"[health_check] WARN: {w}")
+    if not ok:
+        for e in errors:
+            print(f"[health_check] FAIL: {e}", file=sys.stderr)
+        return 1
+
+    print(
+        f"[health_check] OK: status={body.get('status')} scope={args.deploy_scope} "
+        f"warnings={len(warnings)}"
+    )
+    return 0
+
+
 def _cmd_inspect(args: argparse.Namespace) -> int:
     state_path, legacy_path = _state_paths(args.deploy_dir)
     try:
@@ -806,6 +916,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_ins = sub.add_parser("inspect", help="Print current per-module deployed versions")
     p_ins.add_argument("--deploy-dir", default=os.environ.get("DEPLOY_DIR", "/opt/Bot-Brief"))
     p_ins.set_defaults(func=_cmd_inspect)
+
+    p_hc = sub.add_parser("check-health", help="Validate /api/health JSON strictly on critical checks")
+    p_hc.add_argument("--url", default="http://127.0.0.1:8081/api/health")
+    p_hc.add_argument("--deploy-scope", default=os.environ.get("DEPLOY_SCOPE", "backend"))
+    p_hc.add_argument("--require-push-encryption", default="false", choices=("true", "false"))
+    p_hc.add_argument("--timeout", type=int, default=5)
+    p_hc.set_defaults(func=_cmd_check_health)
 
     return parser
 

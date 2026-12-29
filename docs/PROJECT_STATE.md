@@ -4,6 +4,12 @@
 
 ## 当前阶段
 
+2026-12-29 · 完成全项目可靠性治理 **B5：可观测性增强、部署期分级健康检查与 AI 按模块用量成本统计**：
+- **区分 Python 进程存活与主循环真实进度**：[poll_loop.py](automation/poll_loop.py) 新增线程安全 `PollerRuntimeState`，向 `ops_heartbeat.detail` 发送紧凑 JSON（严格 `<=250` 字符，零 DDL 变更）记录 `state` / `loop` / `lastLoopOk` / `lastTask` / `lastDataDate` / `errCnt` / `lastErr`；[HealthCheckService.java](backend/src/main/java/com/ai/daily/service/HealthCheckService.java) 向下兼容纯文本心跳，独立暴露 `processAlive` / `loopHealthy` / `stalled` / `loopCount` / `lastSuccessTask` / `lastDataDate` / `consecutiveErrors` / `lastError`、核心表 `dataFreshness` 及顶层 `criticalOk` / `degradedReasons`。
+- **部署健康检查按发布范围分级判定**：[deploy_plan.py](scripts/deploy_plan.py) 新增 `evaluate_health_response` 与 `check-health` 子命令，[release-backend.sh](scripts/release-backend.sh) 改由真实 JSON 字段校验数据库、`jwt`、`ingestToken` 及环境已配置时的 `pushChannelEncryption`，对非关键降级（如 `mail` 未配或 `poller` 短暂抖动）仅打印明确告警不误触发回滚，同时校验新 poller 启动日志无致命 import/syntax 错。
+- **AI 按模块用量与估算成本统计（先积累实证再决策缓存）**：新增有界滚动 14 天线程安全统计器 [AiUsageTracker.java](backend/src/main/java/com/ai/daily/service/AiUsageTracker.java)，[AiClientServiceImpl.java](backend/src/main/java/com/ai/daily/service/impl/AiClientServiceImpl.java) 自动解析 DeepSeek `usage`（含缓存命中/未命中 Token）、耗时、失败原因码与估算 CNY 成本并打点 `ai_usage`（严禁记录敏感完整用户输入），在 [WarehouseHealthController.java](backend/src/main/java/com/ai/daily/controller/WarehouseHealthController.java) 开放管理员只读接口 `GET /api/admin/ai-usage?days=7`。
+- **验证**：新增 `AiUsageTrackerTest`、扩展 `HealthCheckServiceTest`、`DataFetchOptimizationTest`、`test_poll_loop.py` 与 `test_deploy_plan.py`——后端定向 5 组单测 **20/20 PASS**，Python 全套单测 **610/610 PASS**，`release-backend.sh` 语法检查通过。
+
 2026-12-29 · 完成全项目可靠性治理 **B4：AI 错误统一处理、阻断错单入库与对话上下文防污染**：
 - **统一错误识别与低基数原因码**：扩展 [AiClientService.java](backend/src/main/java/com/ai/daily/service/AiClientService.java) 覆盖 `isErrorReply` 全部降级文案前缀并新增 `classifyErrorReason`（仅输出低基数安全原因码，不记录敏感完整输入）。
 - **阻断内容增长错误入库**：修复 [ContentGrowthServiceImpl.java](backend/src/main/java/com/ai/daily/service/impl/ContentGrowthServiceImpl.java) 爆款拆解/选题推荐/改稿建议三处入口，前置 `AiClientService.isErrorReply` 校验，AI 降级或失败时严禁写入 `content_growth_analysis` 表。
