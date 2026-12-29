@@ -545,6 +545,8 @@ export default function SectorMoneyFlowPanel({
             emptyLabel="今日实时"
             selectedSuffix="收盘归档"
             liveOptionLabel="今日实时"
+            liveToday={true}
+            liveTodaySummary="今日 48 行业实时资金流向（点击返回今天）"
             ariaLabel="选择板块资金流向历史回看日期"
           />
 

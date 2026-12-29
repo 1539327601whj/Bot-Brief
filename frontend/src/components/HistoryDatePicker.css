@@ -318,6 +318,20 @@
   transform: translateY(-1px);
 }
 
+.hdp-day.is-live-today {
+  background: var(--accent-soft);
+  border-color: rgba(var(--teal-rgb), 0.36);
+  color: var(--accent-text);
+  font-weight: 700;
+  opacity: 1;
+}
+
+.hdp-day.is-live-today:hover:not(.is-selected) {
+  background: rgba(var(--teal-rgb), 0.18);
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
 .hdp-day.is-today:not(.is-selected) {
   box-shadow: inset 0 0 0 1.4px var(--accent);
 }
@@ -345,7 +359,12 @@
   background: var(--teal);
 }
 
-.hdp-day.is-selected .hdp-day-dot.is-on {
+.hdp-day-dot.is-live {
+  background: var(--accent);
+}
+
+.hdp-day.is-selected .hdp-day-dot.is-on,
+.hdp-day.is-selected .hdp-day-dot.is-live {
   background: var(--on-vivid);
 }
 

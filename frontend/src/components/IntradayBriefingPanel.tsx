@@ -136,11 +136,14 @@ export default function IntradayBriefingPanel({
   const loadBriefing = useCallback(async (date?: string, silent = false) => {
     if (!silent) setLoading(true)
     try {
-      const res = await fetchIntradayBriefing(date || undefined)
+      const today = todayBeijingDate()
+      const queryDate = date && date !== today ? date : undefined
+      const res = await fetchIntradayBriefing(queryDate)
       if (res.code === 200 && res.data) {
         setBriefing(res.data)
-        setSelectedDate(res.data.tradeDate)
-        if (!date) setPageStateCache(INTRADAY_CACHE_KEY, res.data)
+        const isTodayOrLive = !queryDate && (res.data.liveComputed || res.data.tradeDate === today)
+        setSelectedDate(isTodayOrLive ? '' : res.data.tradeDate)
+        if (!queryDate) setPageStateCache(INTRADAY_CACHE_KEY, res.data)
       }
     } catch {
       // 不阻断主页面渲染
@@ -170,7 +173,8 @@ export default function IntradayBriefingPanel({
     if (genTask?.status === 'success' && genTask.data && genTask.runId !== lastAppliedRunId.current) {
       lastAppliedRunId.current = genTask.runId
       setBriefing(genTask.data)
-      setSelectedDate(genTask.data.tradeDate)
+      const isToday = genTask.data.liveComputed || genTask.data.tradeDate === todayBeijingDate()
+      setSelectedDate(isToday ? '' : genTask.data.tradeDate)
       setPageStateCache(INTRADAY_CACHE_KEY, genTask.data)
     }
   }, [genTask?.status, genTask?.runId, genTask?.data])
@@ -194,7 +198,8 @@ export default function IntradayBriefingPanel({
         onSuccess: res => setPageStateCache(INTRADAY_CACHE_KEY, res),
       })
       setBriefing(data)
-      setSelectedDate(data.tradeDate)
+      const isToday = data.liveComputed || data.tradeDate === todayBeijingDate()
+      setSelectedDate(isToday ? '' : data.tradeDate)
       onNotify?.(`已刷新 ${data.tradeDate} 盘中实时作战简报（09:00 至今共 ${data.newNewsCount} 条高价值新讯）`)
     } catch (err) {
       onError?.(err instanceof Error ? err.message : '生成盘中实时简报失败')
@@ -305,15 +310,20 @@ export default function IntradayBriefingPanel({
           {briefing && briefing.recentHistory.length > 0 && (
             <HistoryDatePicker
               label="历史回看"
-              value={selectedDate || briefing.tradeDate}
+              value={selectedDate}
               onChange={next => {
                 setSelectedDate(next)
-                void loadBriefing(next)
+                void loadBriefing(next || undefined)
               }}
               availableDates={briefing.recentHistory.map(slot => ({
                 date: slot.tradeDate,
                 summary: `新讯 ${slot.newsCount} / 催化 ${slot.catalystUpCount} / 预警 ${slot.overheatWarnCount}`,
               }))}
+              emptyLabel="今日实时"
+              selectedSuffix="盘中归档"
+              liveOptionLabel="今日实时"
+              liveToday={true}
+              liveTodaySummary="今日盘中实时态势（09:00 → 15:00 动态滚动）"
               ariaLabel="切换历史盘中归档日期"
             />
           )}

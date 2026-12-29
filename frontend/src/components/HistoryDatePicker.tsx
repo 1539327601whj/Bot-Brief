@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import {
+  computeHistoryNavState,
+  resolveCalendarCellAction,
+  resolveStepNextTarget,
+  resolveStepPrevTarget,
+} from '../utils/historyDatePickerNav'
 import './HistoryDatePicker.css'
 
 export interface HistoryDateMeta {
@@ -26,6 +32,10 @@ export interface HistoryDatePickerProps {
   selectedSuffix?: string
   /** 日历底部是否提供「今日实时 / 全部」快捷复位按钮 */
   liveOptionLabel?: string
+  /** 是否将「今天（北京时间）」始终视为可点击的实时日期（即使今天尚未落库归档也能从历史日直点今天返回） */
+  liveToday?: boolean
+  /** 悬停「今天」格子（且今天尚未归档）时展示的说明文案 */
+  liveTodaySummary?: string
   /** 是否允许点击无数据的日期，默认 false（禁用无数据日防止误点空白） */
   allowEmptyDayClick?: boolean
   /** 是否在触发器左右显示「上一有数据日 / 下一有数据日」快翻按钮，默认 true */
@@ -122,6 +132,8 @@ export default function HistoryDatePicker({
   emptyLabel = '选择日期',
   selectedSuffix,
   liveOptionLabel,
+  liveToday = false,
+  liveTodaySummary = '今日实时数据（点击返回今天）',
   allowEmptyDayClick = false,
   showStepButtons = true,
   align = 'right',
@@ -130,6 +142,7 @@ export default function HistoryDatePicker({
   disabled = false,
 }: HistoryDatePickerProps) {
   const todayIso = useMemo(() => getTodayBeijingIso(), [])
+  const liveBackLabel = liveOptionLabel || (liveToday ? '回到今天' : undefined)
 
   // 归一化可用日期映射（升序排列，便于直接取最早/最新/上一日/下一日）
   const { metaMap, sortedAsc, yearCounts, monthCountsByYear } = useMemo(() => {
@@ -166,10 +179,17 @@ export default function HistoryDatePicker({
 
   const earliestDate = sortedAsc.length > 0 ? sortedAsc[0] : ''
   const latestDate = sortedAsc.length > 0 ? sortedAsc[sortedAsc.length - 1] : ''
+  const todayHasArchive = metaMap.has(todayIso)
+  const isLiveTodaySelected = liveToday && (value === '' || value === todayIso)
 
   const initialAnchor = useMemo(() => {
-    return parseYm(value) ?? parseYm(latestDate) ?? parseYm(todayIso) ?? { year: 2026, month: 12 }
-  }, [value, latestDate, todayIso])
+    return (
+      parseYm(value) ??
+      (liveToday ? parseYm(todayIso) : null) ??
+      parseYm(latestDate) ??
+      parseYm(todayIso) ?? { year: 2026, month: 12 }
+    )
+  }, [value, liveToday, latestDate, todayIso])
 
   const [open, setOpen] = useState(false)
   const [viewYear, setViewYear] = useState<number>(initialAnchor.year)
@@ -202,7 +222,11 @@ export default function HistoryDatePicker({
 
   const openPopover = () => {
     if (disabled) return
-    const anchor = parseYm(value) ?? parseYm(latestDate) ?? parseYm(todayIso)
+    const anchor =
+      parseYm(value) ??
+      (liveToday ? parseYm(todayIso) : null) ??
+      parseYm(latestDate) ??
+      parseYm(todayIso)
     if (anchor) {
       setViewYear(anchor.year)
       setViewMonth(anchor.month)
@@ -282,60 +306,55 @@ export default function HistoryDatePicker({
     setOpen(false)
   }
 
-  // 上一有数据日 / 下一有数据日快翻
-  const currentIdx = value ? sortedAsc.indexOf(value) : -1
-  const canStepPrev =
-    sortedAsc.length > 0 &&
-    (value === '' ? true : currentIdx > 0 || (currentIdx === -1 && sortedAsc[0] < value))
-  const canStepNext =
-    sortedAsc.length > 0 &&
-    (value !== '' &&
-      (currentIdx >= 0
-        ? currentIdx < sortedAsc.length - 1 || Boolean(liveOptionLabel)
-        : sortedAsc[sortedAsc.length - 1] > value || Boolean(liveOptionLabel)))
+  const pickLiveToday = () => {
+    // 统一用空字符串触发父级切回「今日实时 / 最新默认态」；日历视图锚定回今天所在年月
+    onChange('')
+    const ym = parseYm(todayIso)
+    if (ym) {
+      setViewYear(ym.year)
+      setViewMonth(ym.month)
+    }
+    setOpen(false)
+  }
+
+  // 上一有数据日 / 下一有数据日快翻（开启 liveToday 时，最新历史归档日再往右可直达今日实时，今日实时往左可直达最新历史归档日）
+  const navInput = {
+    value,
+    sortedAsc,
+    todayIso,
+    liveToday,
+    hasLiveBackOption: Boolean(liveBackLabel),
+  }
+  const { effectiveValue, canStepPrev, canStepNext } = computeHistoryNavState(navInput)
+  const currentIdx = effectiveValue ? sortedAsc.indexOf(effectiveValue) : -1
 
   const handleStepPrev = () => {
-    if (!canStepPrev || disabled) return
-    if (!value) {
-      pickDate(latestDate)
-      return
-    }
-    if (currentIdx > 0) {
-      pickDate(sortedAsc[currentIdx - 1])
-      return
-    }
-    for (let i = sortedAsc.length - 1; i >= 0; i--) {
-      if (sortedAsc[i] < value) {
-        pickDate(sortedAsc[i])
-        return
-      }
-    }
+    if (disabled) return
+    const target = resolveStepPrevTarget(navInput)
+    if (target) pickDate(target)
   }
 
   const handleStepNext = () => {
-    if (!canStepNext || disabled) return
-    if (currentIdx >= 0) {
-      if (currentIdx < sortedAsc.length - 1) {
-        pickDate(sortedAsc[currentIdx + 1])
-      } else if (liveOptionLabel) {
-        onChange('')
-      }
-      return
+    if (disabled) return
+    const target = resolveStepNextTarget(navInput)
+    if (target === null) return
+    if (target === '') {
+      pickLiveToday()
+    } else {
+      pickDate(target)
     }
-    for (let i = 0; i < sortedAsc.length; i++) {
-      if (sortedAsc[i] > value) {
-        pickDate(sortedAsc[i])
-        return
-      }
-    }
-    if (liveOptionLabel) onChange('')
   }
 
-  const previewDate = hoverDate || (value && metaMap.has(value) ? value : '')
-  const previewMeta = previewDate ? metaMap.get(previewDate) : undefined
+  const previewDate =
+    hoverDate ||
+    (value && metaMap.has(value) ? value : liveToday && isLiveTodaySelected ? todayIso : '')
+  const previewMeta: HistoryDateMeta | undefined = previewDate
+    ? metaMap.get(previewDate) ??
+      (liveToday && previewDate === todayIso ? { date: todayIso, summary: liveTodaySummary } : undefined)
+    : undefined
 
   const triggerText = value
-    ? selectedSuffix
+    ? selectedSuffix && !(liveToday && value === todayIso && !todayHasArchive)
       ? `${value} ${selectedSuffix}`
       : value
     : emptyLabel
@@ -448,14 +467,24 @@ export default function HistoryDatePicker({
         ))}
       </div>
 
-      {/* 日期网格：清晰区分有信息日与无信息日 */}
+      {/* 日期网格：清晰区分有信息日、今日实时与无信息日 */}
       <div className="hdp-grid" role="grid">
         {cells.map(cell => {
           const meta = metaMap.get(cell.iso)
           const hasData = Boolean(meta)
-          const isSelected = Boolean(value && value === cell.iso)
           const isToday = cell.iso === todayIso
-          const clickable = hasData || allowEmptyDayClick
+          const isLiveTodayCell = isToday && liveToday
+          const isSelected = Boolean(
+            (value && value === cell.iso) || (isLiveTodayCell && isLiveTodaySelected),
+          )
+          const cellAction = resolveCalendarCellAction({
+            cellIso: cell.iso,
+            hasArchiveData: hasData,
+            todayIso,
+            liveToday,
+            allowEmptyDayClick,
+          })
+          const clickable = cellAction !== null
 
           return (
             <button
@@ -467,7 +496,7 @@ export default function HistoryDatePicker({
               className={[
                 'hdp-day',
                 cell.inCurrentMonth ? '' : 'is-outside',
-                hasData ? 'has-data' : 'no-data',
+                hasData ? 'has-data' : isLiveTodayCell ? 'is-live-today' : 'no-data',
                 isToday ? 'is-today' : '',
                 isSelected ? 'is-selected' : '',
               ]
@@ -476,20 +505,29 @@ export default function HistoryDatePicker({
               title={
                 hasData
                   ? `${cell.iso}${meta?.summary ? ` · ${meta.summary}` : ' · 有历史数据'}`
-                  : `${cell.iso} · 暂无记录`
+                  : isLiveTodayCell
+                    ? `${cell.iso} · ${liveTodaySummary}`
+                    : `${cell.iso} · 暂无记录`
               }
               onMouseEnter={() => {
-                if (hasData) setHoverDate(cell.iso)
+                if (hasData || isLiveTodayCell) setHoverDate(cell.iso)
               }}
               onMouseLeave={() => {
                 if (hoverDate === cell.iso) setHoverDate('')
               }}
               onClick={() => {
-                if (clickable) pickDate(cell.iso)
+                if (cellAction === 'live') {
+                  pickLiveToday()
+                } else if (cellAction === 'date') {
+                  pickDate(cell.iso)
+                }
               }}
             >
               <span className="hdp-day-num tabular-nums">{cell.day}</span>
-              <span className={`hdp-day-dot ${hasData ? 'is-on' : ''}`} aria-hidden="true" />
+              <span
+                className={`hdp-day-dot ${hasData ? 'is-on' : isLiveTodayCell ? 'is-live' : ''}`}
+                aria-hidden="true"
+              />
             </button>
           )
         })}
@@ -516,11 +554,11 @@ export default function HistoryDatePicker({
         )}
       </div>
 
-      {/* 底部快捷跳转：最早一天 / 最新一天 / （可选）今日实时或清除 */}
+      {/* 底部快捷跳转：最早一天 / 最新一天 / （可选）回到今天或清除 */}
       <div className="hdp-footer">
         <button
           type="button"
-          className={`hdp-foot-btn ${earliestDate && value === earliestDate ? 'is-current' : ''}`}
+          className={`hdp-foot-btn ${earliestDate && effectiveValue === earliestDate ? 'is-current' : ''}`}
           disabled={!earliestDate}
           onClick={() => earliestDate && pickDate(earliestDate)}
           title={earliestDate ? `跳到最早有数据的一天：${earliestDate}` : '暂无历史记录'}
@@ -529,24 +567,21 @@ export default function HistoryDatePicker({
         </button>
         <button
           type="button"
-          className={`hdp-foot-btn ${latestDate && value === latestDate ? 'is-current' : ''}`}
+          className={`hdp-foot-btn ${latestDate && effectiveValue === latestDate ? 'is-current' : ''}`}
           disabled={!latestDate}
-          onClick={() => latestDate && pickDate(latestDate)}
-          title={latestDate ? `跳到最新有数据的一天：${latestDate}` : '暂无历史记录'}
+          onClick={() => latestDate && (liveToday && latestDate === todayIso ? pickLiveToday() : pickDate(latestDate))}
+          title={latestDate ? `跳到最新已归档的一天：${latestDate}` : '暂无历史记录'}
         >
-          ⏭ 最新一天
+          {liveToday && !todayHasArchive ? '⏭ 最新归档' : '⏭ 最新一天'}
         </button>
-        {liveOptionLabel && (
+        {liveBackLabel && (
           <button
             type="button"
-            className={`hdp-foot-btn is-live ${value === '' ? 'is-current' : ''}`}
-            onClick={() => {
-              onChange('')
-              setOpen(false)
-            }}
-            title={`切换回${liveOptionLabel}`}
+            className={`hdp-foot-btn is-live ${(liveToday ? isLiveTodaySelected : value === '') ? 'is-current' : ''}`}
+            onClick={pickLiveToday}
+            title={`切换回${liveBackLabel}`}
           >
-            {liveOptionLabel}
+            {liveBackLabel}
           </button>
         )}
       </div>
@@ -618,8 +653,8 @@ export default function HistoryDatePicker({
             disabled={disabled || !canStepNext}
             onClick={handleStepNext}
             title={
-              value && currentIdx === sortedAsc.length - 1 && liveOptionLabel
-                ? `返回${liveOptionLabel}`
+              effectiveValue && currentIdx === sortedAsc.length - 1 && liveBackLabel
+                ? `返回${liveBackLabel}`
                 : '后一个有数据的日期'
             }
             aria-label="后一个有数据的日期"

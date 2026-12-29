@@ -121,11 +121,14 @@ export default function PreMarketBriefingPanel({
   const loadBriefing = useCallback(async (date?: string) => {
     setLoading(true)
     try {
-      const res = await fetchPreMarketBriefing(date || undefined)
+      const today = todayBeijingDate()
+      const queryDate = date && date !== today ? date : undefined
+      const res = await fetchPreMarketBriefing(queryDate)
       if (res.code === 200 && res.data) {
         setBriefing(res.data)
-        setSelectedDate(res.data.tradeDate)
-        if (!date) setPageStateCache(PRE_MARKET_CACHE_KEY, res.data)
+        const isToday = !queryDate && res.data.tradeDate === today
+        setSelectedDate(isToday ? '' : res.data.tradeDate)
+        if (!queryDate) setPageStateCache(PRE_MARKET_CACHE_KEY, res.data)
       }
     } catch {
       // 首次无归档不阻断市场观察主看板
@@ -142,7 +145,7 @@ export default function PreMarketBriefingPanel({
     if (genTask?.status === 'success' && genTask.data && genTask.runId !== lastAppliedRunId.current) {
       lastAppliedRunId.current = genTask.runId
       setBriefing(genTask.data)
-      setSelectedDate(genTask.data.tradeDate)
+      setSelectedDate(genTask.data.tradeDate === todayBeijingDate() ? '' : genTask.data.tradeDate)
       setPageStateCache(PRE_MARKET_CACHE_KEY, genTask.data)
       setExpanded(true)
     }
@@ -168,7 +171,7 @@ export default function PreMarketBriefingPanel({
         onSuccess: res => setPageStateCache(PRE_MARKET_CACHE_KEY, res),
       })
       setBriefing(data)
-      setSelectedDate(data.tradeDate)
+      setSelectedDate(data.tradeDate === todayBeijingDate() ? '' : data.tradeDate)
       setExpanded(true)
       onNotify?.(`已生成 ${data.tradeDate} 盘前 ETF 作战简报（隔夜 ${data.headlineEvents.length} 条要闻）`)
     } catch (err) {
@@ -281,15 +284,20 @@ export default function PreMarketBriefingPanel({
           {briefing && briefing.recentHistory.length > 0 && (
             <HistoryDatePicker
               label="历史回看"
-              value={selectedDate || briefing.tradeDate}
+              value={selectedDate}
               onChange={d => {
                 setSelectedDate(d)
-                void loadBriefing(d)
+                void loadBriefing(d || undefined)
               }}
               availableDates={briefing.recentHistory.map(h => ({
                 date: h.tradeDate,
                 summary: `共振 ${h.resonanceCount} / 短 ${h.shortCount} / 长 ${h.longCount}${h.auctionChecked ? ' · 已竞价' : ''}`,
               }))}
+              emptyLabel="今日实时"
+              selectedSuffix="盘前归档"
+              liveOptionLabel="今日实时"
+              liveToday={true}
+              liveTodaySummary="返回今日最新盘前作战简报"
               ariaLabel="切换历史盘前简报日期"
             />
           )}

@@ -39,6 +39,15 @@ function priceText(v: number | null | undefined) {
   return v >= 100 ? v.toFixed(2) : v.toFixed(3)
 }
 
+function todayBeijingDate(): string {
+  const now = new Date()
+  const bj = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60_000)
+  const y = bj.getFullYear()
+  const m = String(bj.getMonth() + 1).padStart(2, '0')
+  const d = String(bj.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
 function defaultClientSession(): BriefingSessionType {
   const now = new Date()
   const mins = now.getHours() * 60 + now.getMinutes()
@@ -59,7 +68,7 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
   })
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     if (briefingTask?.status === 'success' && briefingTask.data?.tradeDate) {
-      return briefingTask.data.tradeDate
+      return briefingTask.data.tradeDate === todayBeijingDate() ? '' : briefingTask.data.tradeDate
     }
     return ''
   })
@@ -75,10 +84,14 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
   const loadSlot = useCallback(async (sess?: BriefingSessionType, date?: string) => {
     setLoading(true)
     try {
-      const data = await fetchPortfolioBriefing(sess, date || undefined)
+      const today = todayBeijingDate()
+      const queryDate = date && date !== today ? date : undefined
+      const data = await fetchPortfolioBriefing(sess, queryDate)
       setReport(data)
       if (data.sessionType) setSession(data.sessionType)
-      if (data.tradeDate) setSelectedDate(data.tradeDate)
+      if (data.tradeDate) {
+        setSelectedDate(!queryDate && data.tradeDate === today ? '' : data.tradeDate)
+      }
     } catch {
       // 首次无归档时不打断整页展示
     } finally {
@@ -96,7 +109,11 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
       lastAppliedRunId.current = briefingTask.runId
       setReport(briefingTask.data)
       if (briefingTask.data.sessionType) setSession(briefingTask.data.sessionType)
-      if (briefingTask.data.tradeDate) setSelectedDate(briefingTask.data.tradeDate)
+      if (briefingTask.data.tradeDate) {
+        setSelectedDate(
+          briefingTask.data.tradeDate === todayBeijingDate() ? '' : briefingTask.data.tradeDate,
+        )
+      }
     }
   }, [briefingTask?.status, briefingTask?.runId, briefingTask?.data])
 
@@ -106,7 +123,13 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
   }
 
   async function handleSelectHistoryDate(d: string) {
-    if (!d) return
+    if (!d) {
+      const nextSess = defaultClientSession()
+      setSelectedDate('')
+      setSession(nextSess)
+      await loadSlot(nextSess, undefined)
+      return
+    }
     const daySlots = (report?.recentHistory ?? []).filter(h => h.tradeDate === d)
     const matchedCurrent = daySlots.find(h => h.sessionType === session)
     const nextSession = matchedCurrent?.sessionType ?? daySlots[0]?.sessionType ?? session
@@ -134,7 +157,7 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
           `已完成「${res.sessionLabel}」：匹配 ${res.headlineEvents.length} 条要闻，筛选 ${res.etfPicks.length} 只未持有观察 ETF`,
       })
       setReport(data)
-      setSelectedDate(data.tradeDate)
+      setSelectedDate(data.tradeDate === todayBeijingDate() ? '' : data.tradeDate)
       onNotify(
         `已完成「${data.sessionLabel}」研判：匹配 ${data.headlineEvents.length} 条重磅事件，精选 ${data.etfPicks.length} 只未持有观察 ETF`,
       )
@@ -189,6 +212,11 @@ export default function PortfolioBriefingSection({ hasHoldings, readOnly, onNoti
                 date: h.tradeDate,
                 summary: `${h.sessionLabel.replace(/（.*?）/, '')}${h.aiGenerated ? ' (AI)' : ''}`,
               }))}
+              emptyLabel="今日实时"
+              selectedSuffix="研判归档"
+              liveOptionLabel="今日实时"
+              liveToday={true}
+              liveTodaySummary="返回今日最新时段研判"
               ariaLabel="切换历史研判归档"
             />
           )}
