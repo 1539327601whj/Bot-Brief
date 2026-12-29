@@ -8,7 +8,15 @@ IMAGE_REPOSITORY="${IMAGE_REPOSITORY:-bot-brief-frontend}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 TARGET_SHA="${TARGET_SHA:-${GITHUB_SHA:-}}"
 if [ -n "$TARGET_SHA" ]; then
+  TARGET_SHA="$(printf '%s' "$TARGET_SHA" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  if ! [[ "$TARGET_SHA" =~ ^[0-9a-f]{12,40}$ ]]; then
+    echo "ERROR: Invalid TARGET_SHA: '$TARGET_SHA'"
+    exit 1
+  fi
   short_sha="$(printf '%s' "$TARGET_SHA" | cut -c1-12)"
+elif [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
+  echo "ERROR: TARGET_SHA or GITHUB_SHA is required in automated deployments."
+  exit 1
 elif git -C "$ROOT" rev-parse --short=12 HEAD >/dev/null 2>&1; then
   short_sha="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
 else
@@ -109,6 +117,16 @@ for _ in $(seq 1 20); do
   fi
   sleep 2
 done
+
+if [ "$healthy" = "true" ]; then
+  expected_frontend_id="$(docker image inspect --format '{{.Id}}' "$image_tag")"
+  frontend_running="$(docker inspect -f '{{.State.Running}}' bot-brief-frontend 2>/dev/null || true)"
+  frontend_image_id="$(docker inspect -f '{{.Image}}' bot-brief-frontend 2>/dev/null || true)"
+  if [ "$frontend_running" != "true" ] || [ "$frontend_image_id" != "$expected_frontend_id" ]; then
+    echo "Frontend container running or image version check failed (running=$frontend_running)"
+    healthy=false
+  fi
+fi
 
 if [ "$healthy" != "true" ]; then
   echo "Frontend health check failed"

@@ -8,7 +8,17 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/Bot-Brief}"
 IMAGE_REPOSITORY="${IMAGE_REPOSITORY:-bot-brief-backend}"
 POLLER_REPOSITORY="${POLLER_REPOSITORY:-bot-brief-poller}"
-DEPLOY_SCOPE="${DEPLOY_SCOPE:-all}"
+if [ "${GITHUB_ACTIONS:-false}" = "true" ] || [ "${REQUIRE_EXPLICIT_SCOPE:-false}" = "true" ]; then
+  if [ -z "${DEPLOY_SCOPE:-}" ]; then
+    echo "ERROR: DEPLOY_SCOPE must be explicitly set (all, backend, or automation) in automated deployments."
+    exit 1
+  fi
+elif [ -n "${DEPLOY_SCOPE+x}" ] && [ -z "$DEPLOY_SCOPE" ]; then
+  echo "ERROR: DEPLOY_SCOPE must not be empty (expected all, backend, or automation)."
+  exit 1
+else
+  DEPLOY_SCOPE="${DEPLOY_SCOPE:-all}"
+fi
 ENV_FILE="$DEPLOY_DIR/.env.deploy"
 COMPOSE_ENV_FILE="$ENV_FILE"
 readable_env_copy=""
@@ -41,7 +51,15 @@ esac
 
 TARGET_SHA="${TARGET_SHA:-${GITHUB_SHA:-}}"
 if [ -n "$TARGET_SHA" ]; then
+  TARGET_SHA="$(printf '%s' "$TARGET_SHA" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  if ! [[ "$TARGET_SHA" =~ ^[0-9a-f]{12,40}$ ]]; then
+    echo "ERROR: Invalid TARGET_SHA: '$TARGET_SHA'"
+    exit 1
+  fi
   short_sha="$(printf '%s' "$TARGET_SHA" | cut -c1-12)"
+elif [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
+  echo "ERROR: TARGET_SHA or GITHUB_SHA is required in automated deployments."
+  exit 1
 elif git -C "$ROOT" rev-parse --short=12 HEAD >/dev/null 2>&1; then
   short_sha="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
 else
@@ -243,6 +261,14 @@ if [ "$deploy_backend" = "true" ]; then
   if [ "$backend_ok" != "true" ]; then
     echo "Backend health check failed"
     healthy=false
+  else
+    expected_backend_id="$(docker image inspect --format '{{.Id}}' "$image_tag")"
+    backend_running="$(docker inspect -f '{{.State.Running}}' bot-brief-backend 2>/dev/null || true)"
+    backend_image_id="$(docker inspect -f '{{.Image}}' bot-brief-backend 2>/dev/null || true)"
+    if [ "$backend_running" != "true" ] || [ "$backend_image_id" != "$expected_backend_id" ]; then
+      echo "Backend container running or image version check failed (running=$backend_running)"
+      healthy=false
+    fi
   fi
 fi
 

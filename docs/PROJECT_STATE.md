@@ -4,6 +4,13 @@
 
 ## 当前阶段
 
+2026-12-29 · 完成全项目可靠性治理 **B1：自动部署可靠性、版本先后校验与分模块状态追踪**：
+- **独立可测的发布规划与状态脚本**：新增 [scripts/deploy_plan.py](scripts/deploy_plan.py)（纯 Python 标准库 `plan` / `record` / `finalize` / `inspect` 四子命令），支持按 `frontend` / `backend` / `automation` 三端分别记录实际运行 `deployed_sha`、`synced_sha`、容器镜像与 `warehouse_included` 至 `/opt/Bot-Brief/.deploy-state.json`，平滑迁移并向后兼容 `.last-deployed-sha`（原子落盘、损坏文件直接中止）。
+- **版本先后门禁与差异完整性保护**：自动部署通过 GitHub Compare API 对每个模块的基线 SHA 校验提交关系——`behind`（旧提交 CI 晚于新提交完成）安全跳过、`diverged` 或 Compare API 失败（无法确认先后关系）直接中止（不再盲退单提交列表）；`ahead` 且命中 GitHub Compare 300 文件上限 / `files` 缺失时保守全量发布；完整提取 `filename` 与 `previous_filename` 覆盖跨目录重命名；将 `scripts/deploy_plan.py` 自身变更纳入全量触发路径与 `market-data-tests.yml` `paths` 门禁。
+- **封闭空 `backend_scope` 误发风险与保留人工回滚**：重构 `.github/workflows/deploy-on-server.yml` 移除 `!cancelled()` 与 `!= 'none'` 漏洞，全部发布步骤改为 `success()` + 前序步骤状态 + `decision == 'deploy'` + `backend_scope` 白名单强门禁（前端失败即中止后端发布，各模块成功后独立落盘版本状态，手工单模块发布绝不推进其他模块及 `.last-deployed-sha`）；`workflow_dispatch` 新增可选 40 位精确 `ref` 参数以支持显式人工回滚；同步加固 `scripts/release-backend.sh`（CI / `REQUIRE_EXPLICIT_SCOPE=true` 禁止空 `DEPLOY_SCOPE`、增补后端运行镜像 ID 核验）、`scripts/release-frontend.sh`（增补前端运行镜像 ID 核验）、`scripts/checkout-via-proxy.sh`（强制 40 位 SHA 校验）以及应急手动入口 `deploy-backend.yml` / `deploy-frontend.yml` 的分模块状态同步。
+- **未改事项（有意保持不变）**：未触碰股票/ETF 业务代码、前端/后端业务逻辑、SQL 迁移与定时任务；B2–B6 留待后续独立批次逐批验证部署。
+- **验证**：新增 `automation/tests/test_deploy_plan.py`（**26/26 PASS**，离线覆盖全部异常/重命名/300 文件截断/旧提交跳过/部分失败恢复/手动单模块/工作流契约场景），全套 Python 单元测试 **604/604 PASS**；Git Bash 实测 3 个 Shell 脚本 `bash -n` 语法全过且 6 组空/非法 `DEPLOY_SCOPE` / `TARGET_SHA` 负向用例全部安全拦截退出。
+
 2026-12-29 · 完成「市场行情（`/market-quotes`）11 同质板块分类、多交易日板块轮动热力矩阵与历史日历复盘」全栈升级：
 - **后端 11 同质板块与去重赛道引擎（零 DDL 变更、零新增外部爬取）**：
   - `MarketQuotesEtfCatalog` 保持既有 8 大分类向下兼容，新增 11 个同质轮动板块（将「海外与商品债」拆细为 `港股与中概`、`美日欧海外`、`黄金与商品`、`债券与固收`，消除异质资产涨跌相互抵消）及 `trackKey()` / `trackName()` 同指数赛道去重键（138 只旗舰 ETF → 108 条独立赛道）。

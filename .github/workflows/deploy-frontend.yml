@@ -41,6 +41,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          full_sha="$(git rev-parse HEAD)"
           short_sha="$(git rev-parse --short=12 HEAD)"
           image_tag="${IMAGE_REPOSITORY}:${short_sha}"
           archive="frontend-static-${short_sha}.tar.gz"
@@ -56,6 +57,7 @@ jobs:
           echo "tag=$image_tag" >> "$GITHUB_OUTPUT"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
           echo "sha=$short_sha" >> "$GITHUB_OUTPUT"
+          echo "full_sha=$full_sha" >> "$GITHUB_OUTPUT"
           echo "Static release $(numfmt --to=iec "$(stat -c '%s' "$RUNNER_TEMP/$archive")")"
 
       - name: Configure deployment SSH
@@ -110,6 +112,7 @@ jobs:
           cp "$archive_path" "$bundle/"
           cp "$RUNNER_TEMP/$ARCHIVE.sha256" "$bundle/"
           cp docker-compose.yml "$bundle/"
+          cp scripts/deploy_plan.py "$bundle/"
 
           for attempt in 1 2; do
             echo "Uploading frontend static release over SSH ($attempt/2)"
@@ -141,12 +144,13 @@ jobs:
           IMAGE_TAG: ${{ steps.image.outputs.tag }}
           ARCHIVE: ${{ steps.image.outputs.archive }}
           RELEASE_SHA: ${{ steps.image.outputs.sha }}
+          FULL_SHA: ${{ steps.image.outputs.full_sha }}
         shell: bash
         run: |
           set -euo pipefail
           ssh_opts=(-i "$HOME/.ssh/deploy_key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
           ssh "${ssh_opts[@]}" "$SERVER_USER@$SERVER_IP" \
-            "DEPLOY_DIR='$DEPLOY_DIR' IMAGE_TAG='$IMAGE_TAG' ARCHIVE='$ARCHIVE' RELEASE_SHA='$RELEASE_SHA' bash -s" <<'REMOTE'
+            "DEPLOY_DIR='$DEPLOY_DIR' IMAGE_TAG='$IMAGE_TAG' ARCHIVE='$ARCHIVE' RELEASE_SHA='$RELEASE_SHA' FULL_SHA='$FULL_SHA' bash -s" <<'REMOTE'
           set -euo pipefail
           release_dir="$DEPLOY_DIR/.deploy/frontend-$RELEASE_SHA"
           cd "$release_dir"
@@ -250,6 +254,18 @@ jobs:
               docker image rm "$old_image" >/dev/null 2>&1 || true
             fi
           done < <(docker image ls bot-brief-frontend --format '{{.Repository}}:{{.Tag}}' | grep -E '^bot-brief-frontend:[0-9a-f]{12,}$' || true)
+          if [ -f "$release_dir/deploy_plan.py" ] && command -v python3 >/dev/null 2>&1; then
+            python3 "$release_dir/deploy_plan.py" record \
+              --deploy-dir "$DEPLOY_DIR" \
+              --modules frontend \
+              --target-sha "$FULL_SHA" \
+              --frontend-image "$IMAGE_TAG" \
+              --source "deploy-frontend-ssh"
+            python3 "$release_dir/deploy_plan.py" finalize \
+              --deploy-dir "$DEPLOY_DIR" \
+              --target-sha "$FULL_SHA" \
+              --sync-unaffected ""
+          fi
           rm -rf "$release_dir"
           docker image prune -f
           echo "Frontend deployed successfully: $IMAGE_TAG"

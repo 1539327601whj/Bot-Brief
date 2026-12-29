@@ -14,6 +14,11 @@ on:
           - backend
           - automation
           - all
+      ref:
+        description: '可选：指定要部署或人工回滚的 40 位精确提交 SHA（留空则使用当前分支最新提交）'
+        type: string
+        required: false
+        default: ''
   workflow_run:
     workflows:
       - '市场数据链路测试'
@@ -39,18 +44,30 @@ jobs:
       - name: Resolve target revision
         id: rev
         shell: bash
+        env:
+          INPUT_REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
           if [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
             target_sha="${{ github.event.workflow_run.head_sha }}"
+          elif [ -n "${INPUT_REF:-}" ]; then
+            target_sha="$INPUT_REF"
           else
-            target_sha="${GITHUB_SHA}"
+            target_sha="${GITHUB_SHA:-}"
           fi
-          test -n "$target_sha"
+          target_sha="$(printf '%s' "$target_sha" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if ! [[ "$target_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: Invalid or missing target 40-char commit SHA: '$target_sha'"
+            exit 1
+          fi
           echo "sha=$target_sha" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${target_sha:0:12}" >> "$GITHUB_OUTPUT"
           echo "Target SHA: $target_sha"
 
       - name: Checkout via GitHub proxy
+        id: checkout
+        if: success() && steps.rev.outcome == 'success' && steps.rev.outputs.sha != ''
+        shell: bash
         env:
           TARGET_SHA: ${{ steps.rev.outputs.sha }}
           GITHUB_SHA: ${{ steps.rev.outputs.sha }}
@@ -81,119 +98,54 @@ jobs:
             rm -rf "$tmp"
             bootstrapped=true
           fi
-          sed -i 's/\r$//' scripts/*.sh 2>/dev/null || true
+          sed -i 's/\r$//' scripts/*.sh scripts/*.py 2>/dev/null || true
           chmod +x scripts/checkout-via-proxy.sh
           if [ "${bootstrapped:-false}" != "true" ]; then
             ./scripts/checkout-via-proxy.sh
-            sed -i 's/\r$//' scripts/*.sh 2>/dev/null || true
+            sed -i 's/\r$//' scripts/*.sh scripts/*.py 2>/dev/null || true
           fi
+          test -f scripts/deploy_plan.py
+          test -f scripts/release-frontend.sh
+          test -f scripts/release-backend.sh
+          test -f docker-compose.yml
+          echo "ok=true" >> "$GITHUB_OUTPUT"
 
       - name: Decide deploy targets
         id: targets
+        if: >-
+          success() &&
+          steps.rev.outcome == 'success' &&
+          steps.checkout.outcome == 'success' &&
+          steps.checkout.outputs.ok == 'true'
+        shell: bash
         env:
           DEPLOY_DIR: /opt/Bot-Brief
           DEPLOY_TARGET: ${{ inputs.target }}
           TARGET_SHA: ${{ steps.rev.outputs.sha }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import pathlib
-          import urllib.request
-
-          event = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
-          name = os.environ.get("GITHUB_EVENT_NAME")
-          target_sha = os.environ["TARGET_SHA"]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          token = os.environ["GITHUB_TOKEN"]
-          deploy_dir = pathlib.Path(os.environ.get("DEPLOY_DIR", "/opt/Bot-Brief"))
-          last_sha_file = deploy_dir / ".last-deployed-sha"
-
-          frontend = backend = automation = False
-
-          def gh_get_json(url: str):
-              req = urllib.request.Request(
-                  url,
-                  headers={
-                      "Accept": "application/vnd.github+json",
-                      "Authorization": f"Bearer {token}",
-                      "User-Agent": "bot-brief-deploy",
-                  },
-              )
-              with urllib.request.urlopen(req, timeout=20) as resp:
-                  return json.load(resp)
-
-          if name == "workflow_dispatch":
-              target = os.environ.get("DEPLOY_TARGET") or (event.get("inputs") or {}).get("target") or "all"
-              frontend = target in ("frontend", "all")
-              backend = target in ("backend", "all")
-              automation = target in ("automation", "all")
-          else:
-              files = set()
-              last_sha = ""
-              if last_sha_file.exists():
-                  last_sha = last_sha_file.read_text(encoding="utf-8").strip()
-
-              if last_sha and last_sha != target_sha:
-                  try:
-                      payload = gh_get_json(f"https://api.github.com/repos/{repo}/compare/{last_sha}...{target_sha}")
-                      files.update(
-                          item["filename"] for item in payload.get("files") or [] if item.get("filename")
-                      )
-                      print(f"Compared {last_sha[:12]}...{target_sha[:12]}: {len(files)} files")
-                  except Exception as exc:
-                      print(f"Compare API fallback to single commit: {exc}")
-
-              if not files:
-                  try:
-                      payload = gh_get_json(f"https://api.github.com/repos/{repo}/commits/{target_sha}")
-                      files.update(
-                          item["filename"] for item in payload.get("files") or [] if item.get("filename")
-                      )
-                      print(f"Single commit {target_sha[:12]}: {len(files)} files")
-                  except Exception as exc:
-                      print(f"Could not list commit files via API: {exc}")
-
-              def hit(*prefixes):
-                  for path in files:
-                      for prefix in prefixes:
-                          if path == prefix or path.startswith(prefix.rstrip("/") + "/"):
-                              return True
-                  return False
-
-              shared = (
-                  "docker-compose.yml",
-                  "scripts/checkout-via-proxy.sh",
-                  ".github/workflows/deploy-on-server.yml",
-              )
-              frontend = hit("frontend", "scripts/release-frontend.sh", *shared)
-              backend = hit("backend", "scripts/release-backend.sh", *shared)
-              automation = hit("automation", "scripts/release-backend.sh", *shared)
-              if not files:
-                  frontend = backend = automation = True
-
-          if backend and automation:
-              backend_scope = "all"
-          elif backend:
-              backend_scope = "backend"
-          elif automation:
-              backend_scope = "automation"
-          else:
-              backend_scope = "none"
-
-          output = os.environ["GITHUB_OUTPUT"]
-          with open(output, "a", encoding="utf-8") as handle:
-              handle.write(f"frontend={'true' if frontend else 'false'}\n")
-              handle.write(f"backend={'true' if backend else 'false'}\n")
-              handle.write(f"automation={'true' if automation else 'false'}\n")
-              handle.write(f"backend_scope={backend_scope}\n")
-          print(f"frontend={frontend} backend={backend} automation={automation} scope={backend_scope}")
-          PY
+          set -euo pipefail
+          python3 scripts/deploy_plan.py plan \
+            --deploy-dir "$DEPLOY_DIR" \
+            --event-name "$GITHUB_EVENT_NAME" \
+            --target-sha "$TARGET_SHA" \
+            --deploy-target "${DEPLOY_TARGET:-}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --token "$GITHUB_TOKEN" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Release frontend on this machine
-        if: steps.targets.outputs.frontend == 'true'
+        id: release_frontend
+        if: >-
+          success() &&
+          steps.rev.outcome == 'success' &&
+          steps.checkout.outcome == 'success' &&
+          steps.checkout.outputs.ok == 'true' &&
+          steps.targets.outcome == 'success' &&
+          steps.targets.outputs.decision == 'deploy' &&
+          steps.targets.outputs.frontend == 'true'
         timeout-minutes: 20
+        shell: bash
         env:
           DEPLOY_DIR: /opt/Bot-Brief
           TARGET_SHA: ${{ steps.rev.outputs.sha }}
@@ -202,26 +154,94 @@ jobs:
           set -euo pipefail
           chmod +x scripts/release-frontend.sh
           ./scripts/release-frontend.sh
+          running_fe_image="$(docker inspect --format '{{.Config.Image}}' bot-brief-frontend 2>/dev/null || echo "bot-brief-frontend:${TARGET_SHA:0:12}")"
+          python3 scripts/deploy_plan.py record \
+            --deploy-dir "$DEPLOY_DIR" \
+            --modules frontend \
+            --target-sha "$TARGET_SHA" \
+            --frontend-image "$running_fe_image" \
+            --source "deploy-on-server:${GITHUB_EVENT_NAME}"
 
+      # 若前端发布失败，基于 success() 强门禁自动中止后端发布，避免在未知失败状态下继续变更线上服务；
+      # 若前端无需发布（skipped），success() 仍为 true，正常执行后端/自动化发布。
       - name: Release backend / automation on this machine
-        if: ${{ !cancelled() && steps.targets.outputs.backend_scope != 'none' }}
+        id: release_backend
+        if: >-
+          success() &&
+          steps.rev.outcome == 'success' &&
+          steps.checkout.outcome == 'success' &&
+          steps.checkout.outputs.ok == 'true' &&
+          steps.targets.outcome == 'success' &&
+          steps.targets.outputs.decision == 'deploy' &&
+          (steps.targets.outputs.backend_scope == 'all' ||
+           steps.targets.outputs.backend_scope == 'backend' ||
+           steps.targets.outputs.backend_scope == 'automation')
         timeout-minutes: 45
+        shell: bash
         env:
           DEPLOY_DIR: /opt/Bot-Brief
           DEPLOY_SCOPE: ${{ steps.targets.outputs.backend_scope }}
+          REQUIRE_EXPLICIT_SCOPE: 'true'
           TARGET_SHA: ${{ steps.rev.outputs.sha }}
           GITHUB_SHA: ${{ steps.rev.outputs.sha }}
         run: |
           set -euo pipefail
           chmod +x scripts/release-backend.sh
           ./scripts/release-backend.sh
+          record_modules=""
+          extra_args=()
+          if [ "$DEPLOY_SCOPE" = "all" ] || [ "$DEPLOY_SCOPE" = "backend" ]; then
+            record_modules="backend"
+            be_image="$(docker inspect --format '{{.Config.Image}}' bot-brief-backend 2>/dev/null || echo "bot-brief-backend:${TARGET_SHA:0:12}")"
+            extra_args+=(--backend-image "$be_image")
+          fi
+          if [ "$DEPLOY_SCOPE" = "all" ] || [ "$DEPLOY_SCOPE" = "automation" ]; then
+            record_modules="${record_modules:+$record_modules,}automation"
+            au_image="$(docker inspect --format '{{.Config.Image}}' bot-brief-poller 2>/dev/null || echo "bot-brief-poller:${TARGET_SHA:0:12}")"
+            wh_running="$(docker inspect -f '{{.State.Running}}' bot-brief-warehouse 2>/dev/null || true)"
+            wh_flag="false"
+            if [ "$wh_running" = "true" ]; then
+              wh_flag="true"
+            fi
+            extra_args+=(--automation-image "$au_image" --warehouse-included "$wh_flag")
+          fi
+          python3 scripts/deploy_plan.py record \
+            --deploy-dir "$DEPLOY_DIR" \
+            --modules "$record_modules" \
+            --target-sha "$TARGET_SHA" \
+            --source "deploy-on-server:${GITHUB_EVENT_NAME}" \
+            "${extra_args[@]}"
 
-      - name: Record deployed revision
-        if: success()
+      - name: Finalize deployed revision state
+        id: finalize
+        if: >-
+          success() &&
+          steps.rev.outcome == 'success' &&
+          steps.checkout.outcome == 'success' &&
+          steps.targets.outcome == 'success' &&
+          (steps.targets.outputs.decision == 'deploy' || steps.targets.outputs.decision == 'noop')
+        shell: bash
         env:
           DEPLOY_DIR: /opt/Bot-Brief
           TARGET_SHA: ${{ steps.rev.outputs.sha }}
+          SYNC_UNAFFECTED: ${{ steps.targets.outputs.sync_unaffected_modules }}
         run: |
           set -euo pipefail
-          printf '%s\n' "$TARGET_SHA" > "$DEPLOY_DIR/.last-deployed-sha"
-          echo "Recorded deployed SHA: $TARGET_SHA"
+          python3 scripts/deploy_plan.py finalize \
+            --deploy-dir "$DEPLOY_DIR" \
+            --target-sha "$TARGET_SHA" \
+            --sync-unaffected "${SYNC_UNAFFECTED:-}"
+
+      - name: Report skipped deployment
+        if: >-
+          success() &&
+          steps.targets.outcome == 'success' &&
+          steps.targets.outputs.decision == 'skip'
+        shell: bash
+        env:
+          DEPLOY_DIR: /opt/Bot-Brief
+          SKIP_REASON: ${{ steps.targets.outputs.reason }}
+        run: |
+          set -euo pipefail
+          echo "Deployment safely skipped (reason=${SKIP_REASON}). Current live state:"
+          python3 scripts/deploy_plan.py inspect --deploy-dir "$DEPLOY_DIR"

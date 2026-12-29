@@ -34,6 +34,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          full_sha="$(git rev-parse HEAD)"
           short_sha="$(git rev-parse --short=12 HEAD)"
           archive="backend-source-${short_sha}.tar.gz"
           tar -czf "$RUNNER_TEMP/$archive" \
@@ -50,10 +51,12 @@ jobs:
             automation/warehouse \
             automation/agents \
             automation/scripts \
+            scripts/deploy_plan.py \
             docker-compose.yml
           (cd "$RUNNER_TEMP" && sha256sum "$archive" > "$archive.sha256")
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
           echo "sha=$short_sha" >> "$GITHUB_OUTPUT"
+          echo "full_sha=$full_sha" >> "$GITHUB_OUTPUT"
 
       - name: Configure deployment SSH
         env:
@@ -160,12 +163,13 @@ jobs:
           POLLER_TAG: bot-brief-poller:${{ steps.release.outputs.sha }}
           ARCHIVE: ${{ steps.release.outputs.archive }}
           RELEASE_SHA: ${{ steps.release.outputs.sha }}
+          FULL_SHA: ${{ steps.release.outputs.full_sha }}
         shell: bash
         run: |
           set -euo pipefail
           ssh_opts=(-i "$HOME/.ssh/deploy_key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
           ssh "${ssh_opts[@]}" "$SERVER_USER@$SERVER_IP" \
-            "DEPLOY_DIR='$DEPLOY_DIR' IMAGE_TAG='$IMAGE_TAG' POLLER_TAG='$POLLER_TAG' ARCHIVE='$ARCHIVE' RELEASE_SHA='$RELEASE_SHA' bash -s" <<'REMOTE'
+            "DEPLOY_DIR='$DEPLOY_DIR' IMAGE_TAG='$IMAGE_TAG' POLLER_TAG='$POLLER_TAG' ARCHIVE='$ARCHIVE' RELEASE_SHA='$RELEASE_SHA' FULL_SHA='$FULL_SHA' bash -s" <<'REMOTE'
           set -euo pipefail
           release_dir="$DEPLOY_DIR/.deploy/backend-$RELEASE_SHA"
           cd "$release_dir"
@@ -305,6 +309,24 @@ jobs:
               docker image rm "$old_image" >/dev/null 2>&1 || true
             fi
           done < <(docker image ls bot-brief-poller --format '{{.Repository}}:{{.Tag}}' | grep -E '^bot-brief-poller:[0-9a-f]{12,}$' || true)
+          if [ -f "$release_dir/scripts/deploy_plan.py" ] && command -v python3 >/dev/null 2>&1; then
+            wh_flag="false"
+            if [ "$(printf '%s' "$warehouse_schema_ready" | tr -d '\r\n')" = "1" ]; then
+              wh_flag="true"
+            fi
+            python3 "$release_dir/scripts/deploy_plan.py" record \
+              --deploy-dir "$DEPLOY_DIR" \
+              --modules backend,automation \
+              --target-sha "$FULL_SHA" \
+              --backend-image "$IMAGE_TAG" \
+              --automation-image "$POLLER_TAG" \
+              --warehouse-included "$wh_flag" \
+              --source "deploy-backend-ssh"
+            python3 "$release_dir/scripts/deploy_plan.py" finalize \
+              --deploy-dir "$DEPLOY_DIR" \
+              --target-sha "$FULL_SHA" \
+              --sync-unaffected ""
+          fi
           rm -rf "$release_dir"
           docker image prune -f
           echo "Backend deployed successfully: $IMAGE_TAG"

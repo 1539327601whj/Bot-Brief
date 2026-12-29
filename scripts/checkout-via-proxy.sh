@@ -5,7 +5,11 @@ set -euo pipefail
 test -n "${GITHUB_WORKSPACE:-}" || { echo "GITHUB_WORKSPACE is required"; exit 1; }
 test -n "${GITHUB_REPOSITORY:-}" || { echo "GITHUB_REPOSITORY is required"; exit 1; }
 TARGET_SHA="${TARGET_SHA:-${GITHUB_SHA:-}}"
-test -n "$TARGET_SHA" || { echo "TARGET_SHA or GITHUB_SHA is required"; exit 1; }
+TARGET_SHA="$(printf '%s' "$TARGET_SHA" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+if ! [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "ERROR: Valid 40-char TARGET_SHA or GITHUB_SHA is required (got '$TARGET_SHA')"
+  exit 1
+fi
 
 mkdir -p "$GITHUB_WORKSPACE"
 cd "$GITHUB_WORKSPACE"
@@ -55,5 +59,6 @@ test -n "$extracted"
 find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 cp -a "$extracted"/. "$GITHUB_WORKSPACE/"
 test -f docker-compose.yml
+test -f scripts/deploy_plan.py
 test -d frontend
 test -d backend
