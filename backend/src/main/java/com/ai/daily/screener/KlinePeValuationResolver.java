@@ -24,6 +24,7 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -123,6 +124,8 @@ public class KlinePeValuationResolver {
     private final CnindexValuationClient cnindexValuationClient;
     @Nullable
     private final NikkeiValuationClient nikkeiValuationClient;
+    @Nullable
+    private final EtfResearch etfResearch;
 
     @Autowired
     public KlinePeValuationResolver(
@@ -135,7 +138,8 @@ public class KlinePeValuationResolver {
             @Nullable EtfObservationStore etfObservationStore,
             @Nullable StockValuationClient stockValuationClient,
             @Nullable CnindexValuationClient cnindexValuationClient,
-            @Nullable NikkeiValuationClient nikkeiValuationClient) {
+            @Nullable NikkeiValuationClient nikkeiValuationClient,
+            @Nullable EtfResearch etfResearch) {
         this.indexFundPool = indexFundPool;
         this.valuationHistoryService = valuationHistoryService;
         this.warehouseRepository = warehouseRepository;
@@ -146,6 +150,24 @@ public class KlinePeValuationResolver {
         this.stockValuationClient = stockValuationClient;
         this.cnindexValuationClient = cnindexValuationClient;
         this.nikkeiValuationClient = nikkeiValuationClient;
+        this.etfResearch = etfResearch;
+    }
+
+    /** 兼容既有 10 参构造器（历史单测零修改）。 */
+    public KlinePeValuationResolver(
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            WarehouseRepository warehouseRepository,
+            OffPoolIndexClient offPoolIndexClient,
+            ScreenerCache screenerCache,
+            @Nullable FundProfileClient fundProfileClient,
+            @Nullable EtfObservationStore etfObservationStore,
+            @Nullable StockValuationClient stockValuationClient,
+            @Nullable CnindexValuationClient cnindexValuationClient,
+            @Nullable NikkeiValuationClient nikkeiValuationClient) {
+        this(indexFundPool, valuationHistoryService, warehouseRepository,
+                offPoolIndexClient, screenerCache, fundProfileClient, etfObservationStore,
+                stockValuationClient, cnindexValuationClient, nikkeiValuationClient, null);
     }
 
     /** 兼容既有 7 参构造器（历史单测零修改）。 */
@@ -159,7 +181,7 @@ public class KlinePeValuationResolver {
             @Nullable EtfObservationStore etfObservationStore) {
         this(indexFundPool, valuationHistoryService, warehouseRepository,
                 offPoolIndexClient, screenerCache, fundProfileClient, etfObservationStore,
-                null, null, null);
+                null, null, null, null);
     }
 
     /** 兼容既有 5 参构造器（历史单测零修改）。 */
@@ -170,7 +192,7 @@ public class KlinePeValuationResolver {
             OffPoolIndexClient offPoolIndexClient,
             ScreenerCache screenerCache) {
         this(indexFundPool, valuationHistoryService, warehouseRepository,
-                offPoolIndexClient, screenerCache, null, null, null, null, null);
+                offPoolIndexClient, screenerCache, null, null, null, null, null, null);
     }
 
     private record CachedLiveSeries(
@@ -191,6 +213,7 @@ public class KlinePeValuationResolver {
     private record CachedCnindexCatalog(Map<String, CnindexValuationClient.IndexValuation> byCode, LocalDateTime at) {}
 
     private final Map<String, CachedLiveSeries> liveSeriesCache = new ConcurrentHashMap<>();
+    private final Map<String, CachedLiveSeries> livePbSeriesCache = new ConcurrentHashMap<>();
     private final Map<String, CachedTargetInfo> etfTargetCache = new ConcurrentHashMap<>();
     private final Map<String, CachedCsindexLookup> csindexNameCache = new ConcurrentHashMap<>();
     private final Map<String, LocalDateTime> stockAttemptAt = new ConcurrentHashMap<>();
@@ -360,7 +383,7 @@ public class KlinePeValuationResolver {
     }
 
     /**
-     * 解析 A 股个股 / 场内 ETF / A 股指数的 PE(TTM) 多周期估值与分位。
+     * 解析 A 股个股 / 场内 ETF / A 股指数的 PE(TTM) 多周期估值与分位，并同步补齐 PB / PB分位 / ROE 与行业估值主锚。
      */
     public PeValuationSummary resolveForInstrument(
             InstrumentCode instrument,
@@ -372,13 +395,16 @@ public class KlinePeValuationResolver {
         LocalDate today = LocalDate.now(SHANGHAI);
         try {
             if (instrument.isStock()) {
-                return resolveStock(instrument, liveQuote, today);
+                return resolveStock(instrument, meta, liveQuote, today);
             }
             if (instrument.isEtf()) {
-                return resolveEtf(instrument, meta, liveQuote, today);
+                MarketQuotesEtfCatalog.Entry catalogEntry = MarketQuotesEtfCatalog.byCode(instrument.rawCode());
+                PeValuationSummary base = resolveEtf(instrument, meta, liveQuote, today);
+                return enrichIndexOrEtfValuation(base, instrument, catalogEntry, meta, liveQuote, today);
             }
             if (instrument.isIndex()) {
-                return resolveIndex(instrument, today);
+                PeValuationSummary base = resolveIndex(instrument, today);
+                return enrichIndexOrEtfValuation(base, instrument, null, meta, liveQuote, today);
             }
             return GlobalBenchmarkKlineRules.peUnavailable("当前标的类别暂无市盈率 PE 口径。");
         } catch (Exception e) {
@@ -388,19 +414,25 @@ public class KlinePeValuationResolver {
     }
 
     /**
-     * 解析全球 12 项跨市场指标的 PE(TTM) 多周期估值（仅精确匹配同指数口径，绝不张冠李戴）。
+     * 解析全球 12 项跨市场指标的 PE(TTM) 多周期估值（仅精确匹配同指数口径，绝不张冠李戴），并补齐 PB / ROE 与估值主锚。
      */
     public PeValuationSummary resolveForGlobalSymbol(String symbol) {
         if (symbol == null || symbol.isBlank()) {
             return GlobalBenchmarkKlineRules.peUnavailable("当前全球指标暂无 PE 口径。");
         }
         String sym = symbol.trim();
+        LocalDate today = LocalDate.now(SHANGHAI);
+        PeValuationSummary base = resolveGlobalBase(sym, today);
+        return enrichGlobalValuation(base, sym);
+    }
+
+    private PeValuationSummary resolveGlobalBase(String sym, LocalDate today) {
         String poolIndexCode = GLOBAL_TO_POOL_INDEX.get(sym);
         if (poolIndexCode != null) {
             IndexFundPool.Fund fund = indexFundPool.byIndexCode(poolIndexCode);
             if (fund != null && fund.hasValuation()) {
                 try {
-                    return resolvePoolFund(fund, LocalDate.now(SHANGHAI));
+                    return resolvePoolFund(fund, today);
                 } catch (Exception e) {
                     log.warn("解析全球指标 PE 估值降级 symbol={}: {}", sym, e.getMessage());
                 }
@@ -416,7 +448,7 @@ public class KlinePeValuationResolver {
             }
         }
         if ("znb_NKY".equals(sym)) {
-            PeValuationSummary nk = resolveNikkeiPe("东京日经225", LocalDate.now(SHANGHAI));
+            PeValuationSummary nk = resolveNikkeiPe("东京日经225", today);
             if (nk != null && nk.available()) {
                 return nk;
             }
@@ -444,6 +476,7 @@ public class KlinePeValuationResolver {
 
     private PeValuationSummary resolveStock(
             InstrumentCode instrument,
+            @Nullable WarehouseRows.Instrument meta,
             @Nullable MarketDataClient.EtfQuote liveQuote,
             LocalDate today) {
         List<WarehouseRows.ValuationPoint> rows = new ArrayList<>();
@@ -459,6 +492,15 @@ public class KlinePeValuationResolver {
 
         // 本地数仓缺失或滞后 >7 天时，温和按需拉取东财估值分析（datacenter-web 单次请求取 8~10 年）并持久化落库
         rows = backfillStockValuationIfNeeded(instrument, rows, today);
+
+        PeValuationSummary base = buildStockPeSummary(rows, liveQuote, today);
+        return enrichStockValuation(base, instrument, meta, liveQuote, rows, today);
+    }
+
+    private PeValuationSummary buildStockPeSummary(
+            List<WarehouseRows.ValuationPoint> rows,
+            @Nullable MarketDataClient.EtfQuote liveQuote,
+            LocalDate today) {
 
         List<RollingPercentile.Point> points = new ArrayList<>(rows.size());
         WarehouseRows.ValuationPoint latestRow = null;
@@ -1509,9 +1551,464 @@ public class KlinePeValuationResolver {
         return value.isEmpty() ? null : value;
     }
 
-    private static String firstNonBlank(String a, String b) {
-        if (a != null && !a.isBlank()) return a;
-        if (b != null && !b.isBlank()) return b;
+    // ------------------------------------------------------------------
+    // PB / PB分位 / ROE 与行业估值主锚补齐（严守同源纪律，绝不混源、绝不造假 0）
+    // ------------------------------------------------------------------
+
+    record StockRoePick(BigDecimal roe, String sourceLabel, LocalDate reportDate) {}
+
+    private PeValuationSummary enrichStockValuation(
+            PeValuationSummary base,
+            InstrumentCode instrument,
+            @Nullable WarehouseRows.Instrument meta,
+            @Nullable MarketDataClient.EtfQuote liveQuote,
+            List<WarehouseRows.ValuationPoint> rows,
+            LocalDate today) {
+        String displayName = firstNonBlank(
+                liveQuote == null ? null : liveQuote.name(),
+                meta == null ? null : meta.name());
+        ValuationAnchorRules.Anchor anchor = ValuationAnchorRules.classifyForInstrument(
+                instrument, null, meta, displayName, null);
+        if (ValuationAnchorRules.ANCHOR_NON_EQUITY.equals(anchor.code())) {
+            return base.withPbRoeAndAnchor(
+                    anchor.code(), anchor.label(), anchor.note(),
+                    null, null, null, null, null, List.of(),
+                    null, null, null,
+                    null, null, null);
+        }
+
+        List<RollingPercentile.Point> pbPoints = new ArrayList<>();
+        if (rows != null) {
+            for (WarehouseRows.ValuationPoint r : rows) {
+                if (r != null && r.tradeDate() != null && r.pbMrq() != null
+                        && r.pbMrq().signum() > 0 && r.pbMrq().compareTo(OffPoolIndexClient.PB_MAX) <= 0) {
+                    pbPoints.add(new RollingPercentile.Point(r.tradeDate(), r.pbMrq()));
+                }
+            }
+        }
+
+        BigDecimal currentPb = null;
+        String pbAsOfDate = null;
+        BigDecimal pbPercentile = null;
+        String pbPercentileLabel = null;
+        String pbSourceLabel = null;
+        List<GlobalBenchmarkKlineDTO.PeHorizonWindow> pbWindows = List.of();
+
+        if (pbPoints.size() >= 2) {
+            pbWindows = GlobalBenchmarkKlineRules.buildHorizonWindows(pbPoints, detectFrequency(pbPoints));
+            RollingPercentile.Point lastPb = pbPoints.get(pbPoints.size() - 1);
+            currentPb = lastPb.value().setScale(2, RoundingMode.HALF_UP);
+            pbAsOfDate = lastPb.date().toString();
+            GlobalBenchmarkKlineDTO.PeHorizonWindow anchorPbWin = ValuationAnchorRules.pickAnchorWindow(pbWindows);
+            if (anchorPbWin != null && anchorPbWin.percentile() != null) {
+                pbPercentile = anchorPbWin.percentile();
+                pbPercentileLabel = ValuationAnchorRules.windowPercentileLabel(anchorPbWin);
+            }
+            pbSourceLabel = "东财估值分析（本地数仓）";
+        } else if (pbPoints.size() == 1) {
+            RollingPercentile.Point only = pbPoints.get(0);
+            currentPb = only.value().setScale(2, RoundingMode.HALF_UP);
+            pbAsOfDate = only.date().toString();
+            pbSourceLabel = "东财估值分析";
+        } else if (liveQuote != null && liveQuote.pb() != null && liveQuote.pb().signum() > 0
+                && liveQuote.pb().compareTo(OffPoolIndexClient.PB_MAX) <= 0) {
+            currentPb = liveQuote.pb().setScale(2, RoundingMode.HALF_UP);
+            pbAsOfDate = liveQuote.quoteTime() != null
+                    ? liveQuote.quoteTime().toLocalDate().toString()
+                    : today.toString();
+            pbSourceLabel = "腾讯实时行情";
+        }
+
+        BigDecimal currentRoe = null;
+        String roeSourceLabel = null;
+        String roeReportDate = null;
+        if (warehouseRepository != null && instrument.rawCode() != null && !instrument.rawCode().isBlank()) {
+            try {
+                List<WarehouseRows.FinancialReport> reports =
+                        warehouseRepository.financialsAvailableAsOf(instrument.rawCode().trim(), today, 8);
+                StockRoePick pick = selectStockRoe(reports);
+                if (pick != null) {
+                    currentRoe = pick.roe();
+                    roeSourceLabel = pick.sourceLabel();
+                    roeReportDate = pick.reportDate().toString();
+                }
+            } catch (Exception e) {
+                log.debug("读取本地个股财报 ROE 跳过 code={}: {}", instrument.rawCode(), e.getMessage());
+            }
+        }
+
+        GlobalBenchmarkKlineDTO.PeHorizonWindow peAnchorWin = ValuationAnchorRules.pickAnchorWindow(base.windows());
+        BigDecimal pePct = peAnchorWin == null ? null : peAnchorWin.percentile();
+        ValuationAnchorRules.CrossSignal signal = ValuationAnchorRules.evaluateCrossSignal(
+                anchor.code(), base.available(), pePct, currentPb, pbPercentile, currentRoe);
+
+        return base.withPbRoeAndAnchor(
+                anchor.code(), anchor.label(), anchor.note(),
+                currentPb, pbAsOfDate, pbPercentile, pbPercentileLabel, pbSourceLabel, pbWindows,
+                currentRoe, roeSourceLabel, roeReportDate,
+                signal == null ? null : signal.code(),
+                signal == null ? null : signal.label(),
+                signal == null ? null : signal.note());
+    }
+
+    /**
+     * 从按报告期倒序排列的本地个股财报中选择最不易季节性失真的 ROE 口径：
+     * 优先年报；次选三季报/中报年化；若最新仅为一季报且 15 个月内存在年报，优先采用完整年报 ROE。
+     */
+    @Nullable
+    static StockRoePick selectStockRoe(@Nullable List<WarehouseRows.FinancialReport> reportsDesc) {
+        if (reportsDesc == null || reportsDesc.isEmpty()) return null;
+        List<WarehouseRows.FinancialReport> valid = new ArrayList<>();
+        for (WarehouseRows.FinancialReport r : reportsDesc) {
+            if (r != null && r.reportDate() != null && r.roe() != null) {
+                valid.add(r);
+            }
+        }
+        if (valid.isEmpty()) return null;
+        WarehouseRows.FinancialReport latest = valid.get(0);
+        int month = latest.reportDate().getMonthValue();
+        if (month == 12) {
+            return new StockRoePick(latest.roe().setScale(2, RoundingMode.HALF_UP),
+                    "东财财报(年报)", latest.reportDate());
+        }
+        if (month == 9) {
+            BigDecimal ann = latest.roe().multiply(BigDecimal.valueOf(4))
+                    .divide(BigDecimal.valueOf(3), 2, RoundingMode.HALF_UP);
+            return new StockRoePick(ann, "东财财报(三季报年化)", latest.reportDate());
+        }
+        if (month == 6) {
+            BigDecimal ann = latest.roe().multiply(BigDecimal.valueOf(2))
+                    .setScale(2, RoundingMode.HALF_UP);
+            return new StockRoePick(ann, "东财财报(中报年化)", latest.reportDate());
+        }
+        if (month == 3) {
+            for (WarehouseRows.FinancialReport r : valid) {
+                if (r.reportDate().getMonthValue() == 12
+                        && ChronoUnit.MONTHS.between(r.reportDate(), latest.reportDate()) <= 15) {
+                    return new StockRoePick(r.roe().setScale(2, RoundingMode.HALF_UP),
+                            "东财财报(年报)", r.reportDate());
+                }
+            }
+            BigDecimal ann = latest.roe().multiply(BigDecimal.valueOf(4))
+                    .setScale(2, RoundingMode.HALF_UP);
+            return new StockRoePick(ann, "东财财报(一季报年化)", latest.reportDate());
+        }
+        return new StockRoePick(latest.roe().setScale(2, RoundingMode.HALF_UP),
+                "东财财报", latest.reportDate());
+    }
+
+    private PeValuationSummary enrichIndexOrEtfValuation(
+            PeValuationSummary base,
+            InstrumentCode instrument,
+            @Nullable MarketQuotesEtfCatalog.Entry catalogEntry,
+            @Nullable WarehouseRows.Instrument meta,
+            @Nullable MarketDataClient.EtfQuote liveQuote,
+            LocalDate today) {
+        String displayName = firstNonBlank(
+                liveQuote == null ? null : liveQuote.name(),
+                catalogEntry == null ? null : catalogEntry.name(),
+                meta == null ? null : meta.name());
+        ValuationAnchorRules.Anchor anchor = ValuationAnchorRules.classifyForInstrument(
+                instrument, catalogEntry, meta, displayName, base.targetIndexName());
+        if (ValuationAnchorRules.ANCHOR_NON_EQUITY.equals(anchor.code())) {
+            return base.withPbRoeAndAnchor(
+                    anchor.code(), anchor.label(), anchor.note(),
+                    null, null, null, null, null, List.of(),
+                    null, null, null,
+                    null, null, null);
+        }
+
+        Set<String> candidateCodes = new LinkedHashSet<>();
+        addNonBlankUpper(candidateCodes, base.targetIndexCode());
+        if (catalogEntry != null) {
+            addNonBlankUpper(candidateCodes, catalogEntry.peIndexCode());
+        }
+        if (meta != null) {
+            addNonBlankUpper(candidateCodes, normalizeTrackingIndex(meta.trackingIndexCode()));
+        }
+        if (instrument.isIndex()) {
+            addNonBlankUpper(candidateCodes, instrument.rawCode());
+        }
+        if (instrument.isEtf()) {
+            IndexFundPool.Fund poolFund = indexFundPool.byEtfCode(instrument.rawCode());
+            if (poolFund != null) {
+                addNonBlankUpper(candidateCodes, poolFund.indexCode());
+                addNonBlankUpper(candidateCodes, poolFund.danjuanCode());
+                addNonBlankUpper(candidateCodes, poolFund.csindexCode());
+            }
+        }
+
+        boolean isCnindex = CnindexValuationClient.SOURCE_CNINDEX.equals(base.source())
+                || (catalogEntry != null && MarketQuotesEtfCatalog.PE_CNINDEX.equals(catalogEntry.peSource()));
+
+        return applyIndexPbRoeAndAnchor(base, anchor, candidateCodes, isCnindex, today);
+    }
+
+    private PeValuationSummary enrichGlobalValuation(PeValuationSummary base, String symbol) {
+        ValuationAnchorRules.Anchor anchor = ValuationAnchorRules.classifyForGlobalSymbol(symbol);
+        if (ValuationAnchorRules.ANCHOR_NON_EQUITY.equals(anchor.code())) {
+            return base.withPbRoeAndAnchor(
+                    anchor.code(), anchor.label(), anchor.note(),
+                    null, null, null, null, null, List.of(),
+                    null, null, null,
+                    null, null, null);
+        }
+        Set<String> candidateCodes = new LinkedHashSet<>();
+        addNonBlankUpper(candidateCodes, base.targetIndexCode());
+        String poolCode = GLOBAL_TO_POOL_INDEX.get(symbol);
+        addNonBlankUpper(candidateCodes, poolCode);
+        if ("hkHSI".equals(symbol)) {
+            candidateCodes.add("HKHSI");
+        }
+        return applyIndexPbRoeAndAnchor(base, anchor, candidateCodes, false, LocalDate.now(SHANGHAI));
+    }
+
+    private PeValuationSummary applyIndexPbRoeAndAnchor(
+            PeValuationSummary base,
+            ValuationAnchorRules.Anchor anchor,
+            Set<String> candidateCodes,
+            boolean isCnindex,
+            LocalDate today) {
+        BigDecimal currentPb = null;
+        String pbAsOfDate = null;
+        BigDecimal pbPercentile = null;
+        String pbPercentileLabel = null;
+        String pbSourceLabel = null;
+        List<GlobalBenchmarkKlineDTO.PeHorizonWindow> pbWindows = List.of();
+        BigDecimal currentRoe = null;
+        String roeSourceLabel = null;
+        String roeReportDate = null;
+
+        // 1) 蛋卷 63 核心指数全量缓存匹配（单次 6h 缓存零额外外呼；命中后可按需缓存拉取 10 年周频 PB 历史）
+        DanjuanCatalogEntry dj = matchDanjuanCatalogByCode(candidateCodes);
+        if (dj != null) {
+            CachedLiveSeries pbHist = fetchDanjuanPbHistoryCached(dj.indexCode());
+            if (pbHist != null && pbHist.ok() && pbHist.points().size() >= 2) {
+                pbWindows = GlobalBenchmarkKlineRules.buildHorizonWindows(pbHist.points(), "weekly");
+                RollingPercentile.Point lastPb = pbHist.points().get(pbHist.points().size() - 1);
+                currentPb = lastPb.value().setScale(2, RoundingMode.HALF_UP);
+                pbAsOfDate = lastPb.date().toString();
+                GlobalBenchmarkKlineDTO.PeHorizonWindow anchorPbWin = ValuationAnchorRules.pickAnchorWindow(pbWindows);
+                if (anchorPbWin != null && anchorPbWin.percentile() != null) {
+                    pbPercentile = anchorPbWin.percentile();
+                    pbPercentileLabel = ValuationAnchorRules.windowPercentileLabel(anchorPbWin);
+                    pbSourceLabel = "蛋卷估值（周频历史）";
+                } else if (dj.pbPercentile() != null) {
+                    pbPercentile = dj.pbPercentile().setScale(1, RoundingMode.HALF_UP);
+                    pbPercentileLabel = "蛋卷历史分位";
+                    pbSourceLabel = "蛋卷估值";
+                } else {
+                    pbSourceLabel = "蛋卷估值";
+                }
+            } else if (dj.pb() != null && dj.pb().signum() > 0) {
+                currentPb = dj.pb().setScale(2, RoundingMode.HALF_UP);
+                pbAsOfDate = dj.asOfDate() == null ? null : dj.asOfDate().toString();
+                if (dj.pbPercentile() != null) {
+                    pbPercentile = dj.pbPercentile().setScale(1, RoundingMode.HALF_UP);
+                    pbPercentileLabel = "蛋卷历史分位";
+                }
+                pbSourceLabel = "蛋卷估值";
+            }
+            if (dj.roe() != null) {
+                currentRoe = dj.roe().setScale(2, RoundingMode.HALF_UP);
+                roeSourceLabel = "蛋卷估值";
+                roeReportDate = dj.asOfDate() == null ? null : dj.asOfDate().toString();
+            }
+        }
+
+        // 2) 国证指数官网 PB（含已落库按日累计历史）
+        if (currentPb == null && isCnindex) {
+            String cniCode = firstSixCharCode(candidateCodes);
+            if (cniCode != null) {
+                Map<String, CnindexValuationClient.IndexValuation> cniMap = fetchCnindexCatalogCached();
+                CnindexValuationClient.IndexValuation val = cniMap.get(cniCode);
+                TreeMap<LocalDate, BigDecimal> mergedPb = new TreeMap<>();
+                for (RollingPercentile.Point p : loadWarehousePbPoints(
+                        "INDEX:CNI" + cniCode, CnindexValuationClient.WAREHOUSE_SOURCE_CNINDEX, today.minusYears(11))) {
+                    mergedPb.put(p.date(), p.value());
+                }
+                if (val != null && val.pb() != null && val.pb().signum() > 0
+                        && val.pb().compareTo(OffPoolIndexClient.PB_MAX) <= 0) {
+                    LocalDate obsDate = val.tradeDate() != null ? val.tradeDate() : today;
+                    mergedPb.put(obsDate, val.pb());
+                }
+                if (mergedPb.size() >= 20) {
+                    List<RollingPercentile.Point> asc = toSortedPoints(mergedPb);
+                    long spanDays = ChronoUnit.DAYS.between(asc.get(0).date(), asc.get(asc.size() - 1).date());
+                    if (spanDays >= 180) {
+                        pbWindows = GlobalBenchmarkKlineRules.buildHorizonWindows(asc, "daily");
+                        GlobalBenchmarkKlineDTO.PeHorizonWindow anchorPbWin =
+                                ValuationAnchorRules.pickAnchorWindow(pbWindows);
+                        if (anchorPbWin != null && anchorPbWin.percentile() != null) {
+                            pbPercentile = anchorPbWin.percentile();
+                            pbPercentileLabel = ValuationAnchorRules.windowPercentileLabel(anchorPbWin);
+                        }
+                    }
+                }
+                if (!mergedPb.isEmpty()) {
+                    Map.Entry<LocalDate, BigDecimal> last = mergedPb.lastEntry();
+                    currentPb = last.getValue().setScale(2, RoundingMode.HALF_UP);
+                    pbAsOfDate = last.getKey().toString();
+                    pbSourceLabel = pbPercentile != null ? "国证官网（累计历史）" : "国证官网";
+                }
+            }
+        }
+
+        // 3) 蛋卷未覆盖 ROE 时，零外呼回退本地成分股加权 ROE（来自 md_index_constituent + md_financial_report）
+        if (currentRoe == null && etfResearch != null && !candidateCodes.isEmpty()) {
+            try {
+                List<String> queryKeys = new ArrayList<>(candidateCodes);
+                Map<String, EtfResearch.Earnings> earningsMap = etfResearch.earnings(queryKeys, today);
+                if (earningsMap != null) {
+                    for (String k : queryKeys) {
+                        EtfResearch.Earnings ea = earningsMap.get(k);
+                        if (ea != null && ea.weightedRoe() != null) {
+                            currentRoe = ea.weightedRoe().setScale(2, RoundingMode.HALF_UP);
+                            roeReportDate = ea.reportDate() == null ? null : ea.reportDate().toString();
+                            roeSourceLabel = ea.roeSampleWeight() != null
+                                    ? String.format(Locale.ROOT, "成分股加权(覆盖%.0f%%)", ea.roeSampleWeight().doubleValue())
+                                    : "成分股加权ROE";
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("读取本地成分股加权 ROE 跳过 codes={}: {}", candidateCodes, e.getMessage());
+            }
+        }
+
+        GlobalBenchmarkKlineDTO.PeHorizonWindow peAnchorWin = ValuationAnchorRules.pickAnchorWindow(base.windows());
+        BigDecimal pePct = peAnchorWin == null ? null : peAnchorWin.percentile();
+        ValuationAnchorRules.CrossSignal signal = ValuationAnchorRules.evaluateCrossSignal(
+                anchor.code(), base.available(), pePct, currentPb, pbPercentile, currentRoe);
+
+        return base.withPbRoeAndAnchor(
+                anchor.code(), anchor.label(), anchor.note(),
+                currentPb, pbAsOfDate, pbPercentile, pbPercentileLabel, pbSourceLabel, pbWindows,
+                currentRoe, roeSourceLabel, roeReportDate,
+                signal == null ? null : signal.code(),
+                signal == null ? null : signal.label(),
+                signal == null ? null : signal.note());
+    }
+
+    @Nullable
+    private DanjuanCatalogEntry matchDanjuanCatalogByCode(Set<String> candidateCodes) {
+        if (candidateCodes == null || candidateCodes.isEmpty()) return null;
+        List<DanjuanCatalogEntry> catalog = fetchDanjuanCatalogCached();
+        if (catalog.isEmpty()) return null;
+
+        // 1) 精确代码匹配（如 SH000300 / SZ399975 / CSIH30269 / NDX / SP500 / HKHSI）
+        for (String code : candidateCodes) {
+            for (DanjuanCatalogEntry entry : catalog) {
+                if (code.equalsIgnoreCase(entry.indexCode())) {
+                    return entry;
+                }
+            }
+        }
+        // 2) 仅对标准 6 位指数代码去前缀匹配（如 000300 <-> SH000300、399975 <-> SZ399975、H30269 <-> CSIH30269）
+        for (String code : candidateCodes) {
+            String bare = stripStandardIndexPrefix(code);
+            if (bare == null) continue;
+            for (DanjuanCatalogEntry entry : catalog) {
+                String entryBare = stripStandardIndexPrefix(entry.indexCode());
+                if (bare.equals(entryBare)) {
+                    return entry;
+                }
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    static String stripStandardIndexPrefix(@Nullable String code) {
+        if (code == null || code.isBlank()) return null;
+        String u = code.trim().toUpperCase(Locale.ROOT);
+        if (u.startsWith("CSI")) {
+            u = u.substring(3);
+        } else if ((u.startsWith("SH") || u.startsWith("SZ")) && u.length() == 8) {
+            u = u.substring(2);
+        }
+        return u.matches("(?:\\d{6}|H\\d{5})") ? u : null;
+    }
+
+    @Nullable
+    private static String firstSixCharCode(Set<String> codes) {
+        for (String c : codes) {
+            String bare = stripStandardIndexPrefix(c);
+            if (bare != null) return bare;
+        }
+        return null;
+    }
+
+    private static void addNonBlankUpper(Set<String> target, @Nullable String value) {
+        if (value != null && !value.isBlank()) {
+            target.add(value.trim().toUpperCase(Locale.ROOT));
+        }
+    }
+
+    private List<RollingPercentile.Point> loadWarehousePbPoints(String instrumentKey, String source, LocalDate from) {
+        if (warehouseRepository == null) return List.of();
+        try {
+            List<WarehouseRows.ValuationPoint> rows = warehouseRepository.valuationSeries(instrumentKey, source, from);
+            if (rows == null || rows.isEmpty()) return List.of();
+            List<RollingPercentile.Point> out = new ArrayList<>(rows.size());
+            for (WarehouseRows.ValuationPoint r : rows) {
+                if (r != null && r.tradeDate() != null && r.pbMrq() != null
+                        && r.pbMrq().signum() > 0 && r.pbMrq().compareTo(OffPoolIndexClient.PB_MAX) <= 0) {
+                    out.add(new RollingPercentile.Point(r.tradeDate(), r.pbMrq()));
+                }
+            }
+            return out;
+        } catch (Exception e) {
+            log.debug("读取本地 md_valuation_daily PB 失败 key={} source={}: {}", instrumentKey, source, e.getMessage());
+            return List.of();
+        }
+    }
+
+    @Nullable
+    private CachedLiveSeries fetchDanjuanPbHistoryCached(String danjuanCode) {
+        if (offPoolIndexClient == null || danjuanCode == null || danjuanCode.isBlank()) return null;
+        String key = danjuanCode.trim().toUpperCase(Locale.ROOT);
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        CachedLiveSeries hit = livePbSeriesCache.get(key);
+        if (hit != null) {
+            long ttl = hit.ok() ? LIVE_CACHE_OK_MINUTES : LIVE_CACHE_FAIL_MINUTES;
+            if (Duration.between(hit.at(), now).toMinutes() < ttl) {
+                return hit;
+            }
+        }
+        if (screenerCache != null && screenerCache.inCooldown(IndexFundPool.SOURCE_DANJUAN)) {
+            return hit;
+        }
+        try {
+            OffPoolIndexClient.Result res = offPoolIndexClient.fetchDanjuanPbHistory(key);
+            CachedLiveSeries entry = (res != null && res.ok() && res.hasHistory())
+                    ? new CachedLiveSeries(List.copyOf(res.points()),
+                            IndexFundPool.SOURCE_DANJUAN, "蛋卷估值（周频历史）", "weekly", now, true)
+                    : new CachedLiveSeries(List.of(),
+                            IndexFundPool.SOURCE_DANJUAN, "蛋卷估值", "weekly", now, false);
+            if (livePbSeriesCache.size() >= LIVE_CACHE_MAX) {
+                livePbSeriesCache.clear();
+            }
+            livePbSeriesCache.put(key, entry);
+            return entry;
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            if (screenerCache != null) {
+                screenerCache.enterCooldown(IndexFundPool.SOURCE_DANJUAN);
+            }
+            log.warn("拉取蛋卷 PB 历史触发冷却 code={}", key);
+            return hit;
+        } catch (Exception e) {
+            log.debug("拉取蛋卷 PB 历史跳过 code={}: {}", key, e.getMessage());
+            return hit;
+        }
+    }
+
+    private static String firstNonBlank(String... values) {
+        if (values == null) return null;
+        for (String v : values) {
+            if (v != null && !v.isBlank()) return v;
+        }
         return null;
     }
 }

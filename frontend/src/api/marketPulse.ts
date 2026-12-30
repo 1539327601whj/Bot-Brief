@@ -452,6 +452,16 @@ export interface PeHorizonWindow {
   actualSpanYears: number | null
 }
 
+export type ValuationAnchorCode = 'PB_ROE' | 'PE_ROE' | 'PE_GROWTH' | 'NON_EQUITY'
+
+export type PePbSignalCode =
+  | 'PE_HIGH_PB_LOW'
+  | 'PE_LOW_PB_HIGH'
+  | 'LOW_PB_LOW_ROE'
+  | 'PB_ONLY_LOW_LOSS'
+  | 'BOTH_LOW_SOLID_ROE'
+  | 'BOTH_HIGH'
+
 export interface PeValuationSummary {
   available: boolean
   hasHistory: boolean
@@ -469,6 +479,21 @@ export interface PeValuationSummary {
   historyToDate: string | null
   note: string | null
   windows: PeHorizonWindow[]
+  valuationAnchorCode?: ValuationAnchorCode | string | null
+  valuationAnchorLabel?: string | null
+  valuationAnchorNote?: string | null
+  currentPb?: number | null
+  pbAsOfDate?: string | null
+  pbPercentile?: number | null
+  pbPercentileLabel?: string | null
+  pbSourceLabel?: string | null
+  pbWindows?: PeHorizonWindow[] | null
+  currentRoe?: number | null
+  roeSourceLabel?: string | null
+  roeReportDate?: string | null
+  pePbSignalCode?: PePbSignalCode | string | null
+  pePbSignalLabel?: string | null
+  pePbSignalNote?: string | null
 }
 
 export interface GlobalBenchmarkKlineView {

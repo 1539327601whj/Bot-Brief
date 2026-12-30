@@ -553,4 +553,117 @@ class KlinePeValuationResolverTest {
         );
         assertThat(OffPoolIndexClient.pickBestCsindexMatch("中证国防指数", unrelated)).isEmpty();
     }
+
+    @Test
+    void enrichesStockAndEtfWithPbWindowsRoeValuationAnchorAndDivergenceSignal() {
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        MarketValuationHistoryService valSvc = mock(MarketValuationHistoryService.class);
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        OffPoolIndexClient offPool = mock(OffPoolIndexClient.class);
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        EtfResearch etfResearch = mock(EtfResearch.class);
+
+        KlinePeValuationResolver resolver = new KlinePeValuationResolver(
+                pool, valSvc, repo, offPool, cache, null, null, null, null, null, etfResearch);
+        LocalDate today = LocalDate.now();
+
+        // 1) 券商ETF（512880 -> SZ399975）：PE 来自中证且处于高位（90%+），PB 来自蛋卷周频历史处于低位（<20%）
+        //    -> 主锚 PB_ROE + pbWindows 完整 + ROE + PE高·PB低 背离提示
+        List<MarketValuationHistory> secPeDb = new ArrayList<>();
+        int idx = 0;
+        for (LocalDate d = today.minusYears(10).minusMonths(3); !d.isAfter(today); d = d.plusDays(4)) {
+            MarketValuationHistory h = new MarketValuationHistory();
+            h.setIndexCode("SZ399975");
+            h.setTradeDate(d);
+            h.setPeTtm(BigDecimal.valueOf(14.0 + (idx % 120) * 0.1));
+            secPeDb.add(h);
+            idx++;
+        }
+        secPeDb.get(secPeDb.size() - 1).setPeTtm(new BigDecimal("35.00"));
+        when(valSvc.historyBetween(eq("SZ399975"), eq(IndexFundPool.METHOD_CSINDEX_ROLLING_10Y), any(), any()))
+                .thenReturn(secPeDb);
+
+        when(offPool.fetchDanjuanCatalog()).thenReturn(List.of(
+                new OffPoolIndexClient.DanjuanCatalogEntry(
+                        "SZ399975", "证券公司",
+                        new BigDecimal("1.12"), new BigDecimal("8.5"),
+                        new BigDecimal("9.29"), new BigDecimal("2.43"), today)
+        ));
+        List<RollingPercentile.Point> secPbHist = new ArrayList<>();
+        int pbIdx = 0;
+        for (LocalDate d = today.minusYears(10).minusDays(7); !d.isAfter(today); d = d.plusWeeks(1)) {
+            secPbHist.add(new RollingPercentile.Point(d, BigDecimal.valueOf(1.20 + (pbIdx % 100) * 0.01)));
+            pbIdx++;
+        }
+        secPbHist.set(secPbHist.size() - 1, new RollingPercentile.Point(today, new BigDecimal("1.12")));
+        when(offPool.fetchDanjuanPbHistory("SZ399975")).thenReturn(OffPoolIndexClient.Result.ok(
+                IndexFundPool.SOURCE_DANJUAN, "蛋卷口径", IndexFundPool.METHOD_DANJUAN,
+                "证券公司", new BigDecimal("1.12"), new BigDecimal("1.0"), today, secPbHist));
+
+        PeValuationSummary broker = resolver.resolveForInstrument(InstrumentCode.etf("512880", "SH"), null, null);
+        assertThat(broker.valuationAnchorCode()).isEqualTo(ValuationAnchorRules.ANCHOR_PB_ROE);
+        assertThat(broker.valuationAnchorLabel()).isEqualTo("主看 PB+ROE");
+        assertThat(broker.currentPb()).isEqualByComparingTo("1.12");
+        assertThat(broker.pbWindows()).hasSize(4);
+        assertThat(broker.pbPercentile()).isLessThan(new BigDecimal("10.0"));
+        assertThat(broker.currentRoe()).isEqualByComparingTo("9.29");
+        assertThat(broker.pePbSignalCode()).isEqualTo(ValuationAnchorRules.SIGNAL_PE_HIGH_PB_LOW);
+        assertThat(broker.pePbSignalLabel()).isEqualTo("PE高·PB低");
+
+        // 2) 亏损周期个股：最新无正值 PE，但本地 md_valuation_daily 有 8 年 PB 历史 + 财报低 ROE -> 依然返回 pbWindows 与 低PB·低ROE 提示
+        List<WarehouseRows.ValuationPoint> lossCycleRows = new ArrayList<>();
+        int sIdx = 0;
+        for (LocalDate d = today.minusYears(8); !d.isAfter(today); d = d.plusDays(4)) {
+            lossCycleRows.add(new WarehouseRows.ValuationPoint(
+                    "STOCK:600019", d,
+                    d.isAfter(today.minusDays(90)) ? null : new BigDecimal("15.0"),
+                    BigDecimal.valueOf(0.85 + (sIdx % 80) * 0.01),
+                    null, null, null, null, CodeLookupService.SOURCE_VALUEANALYSIS, LocalDateTime.now()));
+            sIdx++;
+        }
+        lossCycleRows.set(lossCycleRows.size() - 1, new WarehouseRows.ValuationPoint(
+                "STOCK:600019", today, null, new BigDecimal("0.72"),
+                null, null, null, null, CodeLookupService.SOURCE_VALUEANALYSIS, LocalDateTime.now()));
+        when(repo.valuationSeries(eq("STOCK:600019"), eq(CodeLookupService.SOURCE_VALUEANALYSIS), any()))
+                .thenReturn(lossCycleRows);
+        when(repo.financialsAvailableAsOf(eq("600019"), any(), eq(8))).thenReturn(List.of(
+                new WarehouseRows.FinancialReport(
+                        "600019", LocalDate.of(2025, 12, 31), "A", LocalDate.of(2026, 3, 28), LocalDate.of(2026, 3, 28),
+                        null, null, null, null, new BigDecimal("3.80"), null, null, null,
+                        null, null, null, null, null, null, null, null, null, "eastmoney-f10", LocalDateTime.now())
+        ));
+        WarehouseRows.Instrument steelMeta = new WarehouseRows.Instrument(
+                "STOCK:600019", "STOCK", "SH", "600019", "宝钢股份", null,
+                "钢铁", null, null, null, "ACTIVE", "eastmoney", LocalDateTime.now());
+
+        PeValuationSummary steel = resolver.resolveForInstrument(InstrumentCode.stock("600019", "SH"), steelMeta, null);
+        assertThat(steel.available()).isFalse();
+        assertThat(steel.valuationAnchorCode()).isEqualTo(ValuationAnchorRules.ANCHOR_PB_ROE);
+        assertThat(steel.currentPb()).isEqualByComparingTo("0.72");
+        assertThat(steel.pbWindows()).hasSize(4);
+        assertThat(steel.pbPercentile()).isLessThan(new BigDecimal("10.0"));
+        assertThat(steel.currentRoe()).isEqualByComparingTo("3.80");
+        assertThat(steel.roeSourceLabel()).isEqualTo("东财财报(年报)");
+        assertThat(steel.pePbSignalCode()).isEqualTo(ValuationAnchorRules.SIGNAL_LOW_PB_LOW_ROE);
+
+        // 3) 蛋卷未覆盖的 ETF（如 159865 养殖ETF -> 930707）通过本地 EtfResearch 零外呼回退成分股加权 ROE
+        when(etfResearch.earnings(any(), any())).thenReturn(Map.of(
+                "930707", new EtfResearch.Earnings(
+                        "SUPPORTED", today.minusDays(5), LocalDate.of(2026, 9, 30),
+                        10, new BigDecimal("72.0"), new BigDecimal("85.0"),
+                        new BigDecimal("8.0"), new BigDecimal("12.0"), new BigDecimal("70.0"),
+                        "ok", null, new BigDecimal("11.45"), new BigDecimal("72.0"))
+        ));
+        PeValuationSummary pig = resolver.resolveForInstrument(InstrumentCode.etf("159865", "SZ"), null, null);
+        assertThat(pig.valuationAnchorCode()).isEqualTo(ValuationAnchorRules.ANCHOR_PB_ROE);
+        assertThat(pig.currentRoe()).isEqualByComparingTo("11.45");
+        assertThat(pig.roeSourceLabel()).contains("成分股加权");
+
+        // 4) 黄金 ETF 归类 NON_EQUITY，不返回 PB/ROE/交叉信号
+        PeValuationSummary gold = resolver.resolveForInstrument(InstrumentCode.etf("518880", "SH"), null, null);
+        assertThat(gold.valuationAnchorCode()).isEqualTo(ValuationAnchorRules.ANCHOR_NON_EQUITY);
+        assertThat(gold.currentPb()).isNull();
+        assertThat(gold.currentRoe()).isNull();
+        assertThat(gold.pePbSignalCode()).isNull();
+    }
 }

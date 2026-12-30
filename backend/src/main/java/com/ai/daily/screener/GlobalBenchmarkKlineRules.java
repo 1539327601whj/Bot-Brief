@@ -759,6 +759,25 @@ public final class GlobalBenchmarkKlineRules {
                 emptyPeWindows());
     }
 
+    /**
+     * 基于单一来源、升序正值估值序列（PE 或 PB 均可复用），精确计算近 1/3/5/10 年历史分位、中位与区间窗口。
+     */
+    public static List<PeHorizonWindow> buildHorizonWindows(
+            List<RollingPercentile.Point> rawPoints, String frequency) {
+        List<RollingPercentile.Point> clean = deduplicateAndCleanPe(rawPoints);
+        if (clean.size() < 2) {
+            return List.of();
+        }
+        LocalDate firstDate = clean.get(0).date();
+        LocalDate latestDate = clean.get(clean.size() - 1).date();
+        boolean weekly = "weekly".equalsIgnoreCase(frequency);
+        List<PeHorizonWindow> windows = new ArrayList<>(PE_HORIZONS.length);
+        for (int years : PE_HORIZONS) {
+            windows.add(computePeWindow(clean, firstDate, latestDate, years, weekly));
+        }
+        return List.copyOf(windows);
+    }
+
     private static List<PeHorizonWindow> emptyPeWindows() {
         List<PeHorizonWindow> out = new ArrayList<>(PE_HORIZONS.length);
         for (int y : PE_HORIZONS) {

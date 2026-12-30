@@ -145,7 +145,7 @@ public final class GlobalBenchmarkKlineDTO {
             boolean hasHistory,             // 是否有可用于多周期分位计算的 PE 历史序列
             BigDecimal currentPe,           // 当前最新 PE(TTM)
             String asOfDate,                // 最新 PE 观测日期 (yyyy-MM-dd)
-            String valuationZone,           // LOW / MID / HIGH / UNKNOWN
+            String valuationZone,           // LOW / MID / HIGH / DIVERGE / UNKNOWN
             String valuationLabel,          // 估值偏低 / 估值适中 / 估值偏高 / 暂无PE
             String targetIndexCode,         // 跟踪指数代码（ETF/指数有值，个股为 null）
             String targetIndexName,         // 跟踪指数名称（如 中证500）
@@ -156,8 +156,77 @@ public final class GlobalBenchmarkKlineDTO {
             String historyFromDate,         // 历史最早观测日
             String historyToDate,           // 历史最晚观测日
             String note,                    // 口径或缺失说明
-            List<PeHorizonWindow> windows   // 固定 4 档：1年 / 3年 / 5年 / 10年
-    ) {}
+            List<PeHorizonWindow> windows,  // 固定 4 档：1年 / 3年 / 5年 / 10年
+            String valuationAnchorCode,     // 行业估值主锚：PB_ROE / PE_ROE / PE_GROWTH / NON_EQUITY
+            String valuationAnchorLabel,    // 主看 PB+ROE / PE+ROE 并重 / 主看 PE/成长 / 非权益资产
+            String valuationAnchorNote,     // 行业估值主锚客观说明
+            BigDecimal currentPb,           // 当前 PB(MRQ/指数口径)，缺失为 null
+            String pbAsOfDate,              // PB 最新观测日 (yyyy-MM-dd)
+            BigDecimal pbPercentile,        // 主口径 PB 历史分位 (0.0~100.0)，缺失为 null
+            String pbPercentileLabel,       // 如：10年分位 / 5年分位 / 蛋卷历史分位
+            String pbSourceLabel,           // PB 来源口径展示名
+            List<PeHorizonWindow> pbWindows,// 1/3/5/10 年 PB 分位窗口（有完整 PB 历史时返回，否则空表）
+            BigDecimal currentRoe,          // 当前 ROE(%)，如 10.38 表示 10.38%，缺失为 null
+            String roeSourceLabel,          // ROE 来源口径展示名（如：蛋卷估值 / 东财财报(年报) / 成分股加权ROE）
+            String roeReportDate,           // ROE 财报期或估值观测日 (yyyy-MM-dd)
+            String pePbSignalCode,          // PE×PB×ROE 交叉检验代码（无触发时 null）
+            String pePbSignalLabel,         // 如：PE高·PB低 / 低PB·低ROE / PE/PB双低·ROE稳健
+            String pePbSignalNote           // 客观交叉检验说明
+    ) {
+        /** 兼容既有 16 参构造器。 */
+        public PeValuationSummary(
+                boolean available,
+                boolean hasHistory,
+                BigDecimal currentPe,
+                String asOfDate,
+                String valuationZone,
+                String valuationLabel,
+                String targetIndexCode,
+                String targetIndexName,
+                String source,
+                String sourceLabel,
+                String frequency,
+                int historyCount,
+                String historyFromDate,
+                String historyToDate,
+                String note,
+                List<PeHorizonWindow> windows) {
+            this(available, hasHistory, currentPe, asOfDate, valuationZone, valuationLabel,
+                    targetIndexCode, targetIndexName, source, sourceLabel, frequency,
+                    historyCount, historyFromDate, historyToDate, note, windows,
+                    null, null, null,
+                    null, null, null, null, null, List.of(),
+                    null, null, null,
+                    null, null, null);
+        }
+
+        public PeValuationSummary withPbRoeAndAnchor(
+                String valuationAnchorCode,
+                String valuationAnchorLabel,
+                String valuationAnchorNote,
+                BigDecimal currentPb,
+                String pbAsOfDate,
+                BigDecimal pbPercentile,
+                String pbPercentileLabel,
+                String pbSourceLabel,
+                List<PeHorizonWindow> pbWindows,
+                BigDecimal currentRoe,
+                String roeSourceLabel,
+                String roeReportDate,
+                String pePbSignalCode,
+                String pePbSignalLabel,
+                String pePbSignalNote) {
+            return new PeValuationSummary(
+                    available, hasHistory, currentPe, asOfDate, valuationZone, valuationLabel,
+                    targetIndexCode, targetIndexName, source, sourceLabel, frequency,
+                    historyCount, historyFromDate, historyToDate, note, windows,
+                    valuationAnchorCode, valuationAnchorLabel, valuationAnchorNote,
+                    currentPb, pbAsOfDate, pbPercentile, pbPercentileLabel, pbSourceLabel,
+                    pbWindows == null ? List.of() : List.copyOf(pbWindows),
+                    currentRoe, roeSourceLabel, roeReportDate,
+                    pePbSignalCode, pePbSignalLabel, pePbSignalNote);
+        }
+    }
 
     public record GlobalBenchmarkKlineView(
             String symbol,

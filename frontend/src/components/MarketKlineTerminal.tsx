@@ -17,7 +17,6 @@ import { CanvasRenderer } from 'echarts/renderers'
 import {
   syncAllGlobalBenchmarks,
   type GlobalBenchmarkKlineView,
-  type PeHorizonWindow,
 } from '../api/marketPulse'
 import {
   fetchUniversalKline,
@@ -74,6 +73,18 @@ import {
   updateMaPeriod,
   type MaConfigItem,
 } from '../utils/klineMaConfig'
+import {
+  buildAnchorSummaryTooltip,
+  formatRoePct,
+  formatValuationNum,
+  formatValuationWindowTooltip,
+  hasValidHorizonWindows,
+  pePbSignalTone,
+  resolveValuationBarMode,
+  roeQualityBadge,
+  valuationAnchorTone,
+  type ValuationBarMetric,
+} from '../utils/klineValuationView'
 import { safeGetJson, safeSetItem } from '../utils/safeStorage'
 import './MarketKlineTerminal.css'
 
@@ -214,17 +225,6 @@ function peZoneTone(zone: string | undefined): string {
 function formatPe(val: number | null | undefined, digits = 2): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '--'
   return val.toFixed(digits)
-}
-
-function formatPeWindowTooltip(currentPe: number | null | undefined, w: PeHorizonWindow): string {
-  if (w.percentile == null) {
-    const span = w.actualSpanYears != null ? `（当前仅覆盖约 ${w.actualSpanYears} 年）` : ''
-    return `${w.label} PE(TTM)：历史跨度或样本不足${span}`
-  }
-  const spanNote = w.covered
-    ? `自 ${w.fromDate ?? '--'} 起`
-    : `实际约 ${w.actualSpanYears ?? '--'} 年，自 ${w.fromDate ?? '--'} 起`
-  return `${w.label} PE(TTM)：当前 ${formatPe(currentPe)} · 分位 ${w.percentile.toFixed(1)}% · 中位 ${formatPe(w.medianPe)} · 均值 ${formatPe(w.avgPe)} · 区间 ${formatPe(w.minPe)} ~ ${formatPe(w.maxPe)}（${w.sampleCount} 期，${spanNote}）`
 }
 
 function isChinaIntradayNow(): boolean {
@@ -424,6 +424,7 @@ export default function MarketKlineTerminal({
   const [showCostLine, setShowCostLine] = useState(true)
   const [showStrikeLine, setShowStrikeLine] = useState(true)
   const [showPeBand, setShowPeBand] = useState(false)
+  const [valBarMetric, setValBarMetric] = useState<ValuationBarMetric>('pe')
   const [localStrikeByCode, setLocalStrikeByCode] = useState<Record<string, number>>({})
   const [savingStrike, setSavingStrike] = useState(false)
   const [disabledAlertPrompt, setDisabledAlertPrompt] = useState<{
@@ -681,6 +682,10 @@ export default function MarketKlineTerminal({
     setHoverPrice(null)
     setPinnedAnchor(null)
   }, [bars.length, activeKey, timeframe])
+
+  useEffect(() => {
+    setValBarMetric('pe')
+  }, [activeKey])
 
   const scale = guessPriceScale(activeItem, data)
   const costPrice = activeItem?.costPrice != null && activeItem.costPrice > 0 ? activeItem.costPrice : null
@@ -1899,6 +1904,15 @@ export default function MarketKlineTerminal({
 
   const diag = data?.diagnosis
   const peVal = data?.peValuation ?? null
+  const hasPeHistory = Boolean(
+    peVal?.available && peVal.hasHistory && hasValidHorizonWindows(peVal.windows),
+  )
+  const hasPbHistory = hasValidHorizonWindows(peVal?.pbWindows)
+  const valBarMode = resolveValuationBarMode(peVal, valBarMetric)
+  const activeValWindows = valBarMode === 'pb' ? (peVal?.pbWindows ?? []) : (peVal?.windows ?? [])
+  const isNonEquityValuation = peVal?.valuationAnchorCode === 'NON_EQUITY'
+  const roeBadge = roeQualityBadge(peVal?.currentRoe)
+  const anchorTooltip = peVal ? buildAnchorSummaryTooltip(peVal) : undefined
   const headPrice = data?.latestPrice ?? activeItem?.price
   const headPct = data?.latestPctChange ?? activeItem?.pctChange
   const headTime = data?.liveQuoteTime || ''
@@ -2920,46 +2934,134 @@ export default function MarketKlineTerminal({
           )}
         </div>
 
-        {/* 底部 PE(TTM) 多周期估值条带（近 1 年 / 3 年 / 5 年 / 10 年 PE 与所处分位） */}
-        {peVal && peVal.available && peVal.hasHistory && (
-          <div className="mp-kterm-pebar" aria-label="PE 估值多周期与历史分位">
-            <div className="mp-kterm-pecell is-anchor" title={peVal.note || undefined}>
+        {/* 底部多周期估值条带（PE / PB 原位切换 + 行业估值主锚 + PB / ROE 紧凑透出，不挤压主图高度） */}
+        {peVal && (valBarMode === 'pe' || valBarMode === 'pb') && (
+          <div className="mp-kterm-pebar" aria-label="多周期估值与历史分位">
+            <div className="mp-kterm-pecell is-anchor" title={anchorTooltip}>
               <div className="mp-kterm-petop">
-                <span className="mp-kterm-statlabel">当前 PE(TTM)</span>
-                {peVal.targetIndexName && (
-                  <span className="mp-kterm-peindex">跟踪 {peVal.targetIndexName}</span>
+                <span className="mp-kterm-statlabel">
+                  {valBarMode === 'pb' ? '当前 PB' : '当前 PE(TTM)'}
+                </span>
+                <div className="mp-kterm-petop-right">
+                  {hasPeHistory && hasPbHistory && (
+                    <span className="mp-kterm-val-switch" role="tablist" aria-label="切换 PE 或 PB 多周期分位">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={valBarMode === 'pe'}
+                        className={`mp-kterm-val-swbtn ${valBarMode === 'pe' ? 'is-active' : ''}`}
+                        onClick={() => setValBarMetric('pe')}
+                      >
+                        PE
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={valBarMode === 'pb'}
+                        className={`mp-kterm-val-swbtn ${valBarMode === 'pb' ? 'is-active' : ''}`}
+                        onClick={() => setValBarMetric('pb')}
+                      >
+                        PB
+                      </button>
+                    </span>
+                  )}
+                  {peVal.valuationAnchorLabel ? (
+                    <span
+                      className={`mp-kterm-anchor-pill ${valuationAnchorTone(peVal.valuationAnchorCode)}`}
+                      title={peVal.valuationAnchorNote || undefined}
+                    >
+                      {peVal.valuationAnchorLabel}
+                    </span>
+                  ) : (
+                    peVal.targetIndexName && (
+                      <span className="mp-kterm-peindex">跟踪 {peVal.targetIndexName}</span>
+                    )
+                  )}
+                </div>
+              </div>
+
+              <div className="mp-kterm-peanchor-main">
+                {valBarMode === 'pb' ? (
+                  <>
+                    <strong className="mp-kterm-peanchor-num">
+                      {formatValuationNum(peVal.currentPb)}
+                    </strong>
+                    <span className={`mp-kterm-pezone ${pePercentileTone(peVal.pbPercentile)}`}>
+                      {peVal.pbPercentile != null
+                        ? `${peVal.pbPercentileLabel || 'PB分位'} ${peVal.pbPercentile.toFixed(1)}%`
+                        : 'PB参考'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <strong className="mp-kterm-peanchor-num">{formatPe(peVal.currentPe)}</strong>
+                    <span className={`mp-kterm-pezone ${peZoneTone(peVal.valuationZone)}`}>
+                      {peVal.valuationLabel}
+                    </span>
+                  </>
+                )}
+                {peVal.pePbSignalLabel && (
+                  <span
+                    className={`mp-kterm-signal-pill ${pePbSignalTone(peVal.pePbSignalCode)}`}
+                    title={peVal.pePbSignalNote || undefined}
+                  >
+                    {peVal.pePbSignalLabel}
+                  </span>
                 )}
               </div>
-              <div className="mp-kterm-peanchor-main">
-                <strong className="mp-kterm-peanchor-num">{formatPe(peVal.currentPe)}</strong>
-                <span className={`mp-kterm-pezone ${peZoneTone(peVal.valuationZone)}`}>
-                  {peVal.valuationLabel}
-                </span>
-              </div>
+
               <span className="mp-kterm-pesub">
-                {peVal.sourceLabel || '同源估值'}
-                {peVal.asOfDate ? ` · ${peVal.asOfDate}` : ''}
+                {valBarMode === 'pb' ? (
+                  <>
+                    {peVal.available && peVal.currentPe != null
+                      ? `PE ${formatPe(peVal.currentPe)} (${peVal.valuationLabel})`
+                      : 'PE 暂无/亏损'}
+                    {peVal.currentRoe != null ? ` · ROE ${formatRoePct(peVal.currentRoe)}` : ''}
+                    {peVal.currentRoe == null && peVal.pbSourceLabel ? ` · ${peVal.pbSourceLabel}` : ''}
+                  </>
+                ) : peVal.currentPb != null || peVal.currentRoe != null ? (
+                  <>
+                    {peVal.currentPb != null
+                      ? `PB ${formatValuationNum(peVal.currentPb)}${
+                          peVal.pbPercentile != null ? ` (${peVal.pbPercentile.toFixed(1)}%)` : ''
+                        }`
+                      : 'PB --'}
+                    {peVal.currentRoe != null ? ` · ROE ${formatRoePct(peVal.currentRoe)}` : ''}
+                    {peVal.targetIndexName && peVal.currentRoe == null ? ` · ${peVal.targetIndexName}` : ''}
+                  </>
+                ) : (
+                  <>
+                    {peVal.sourceLabel || '同源估值'}
+                    {peVal.asOfDate ? ` · ${peVal.asOfDate}` : ''}
+                  </>
+                )}
               </span>
             </div>
 
-            {peVal.windows.map(w => {
+            {activeValWindows.map(w => {
               const tone = pePercentileTone(w.percentile)
+              const metricTag = valBarMode === 'pb' ? 'PB' : 'PE'
+              const rangeDigits = valBarMode === 'pb' ? 2 : 1
               return (
                 <div
-                  key={w.years}
+                  key={`${valBarMode}-${w.years}`}
                   className="mp-kterm-pecell"
-                  title={formatPeWindowTooltip(peVal.currentPe, w)}
+                  title={formatValuationWindowTooltip(
+                    valBarMode === 'pb' ? 'PB' : 'PE(TTM)',
+                    valBarMode === 'pb' ? peVal.currentPb : peVal.currentPe,
+                    w,
+                  )}
                 >
                   <div className="mp-kterm-petop">
                     <span className="mp-kterm-statlabel">
-                      {w.label} PE
+                      {w.label} {metricTag}
                       {!w.covered && w.percentile != null && w.actualSpanYears != null && (
                         <em className="mp-kterm-pepartial">仅{w.actualSpanYears}年</em>
                       )}
                     </span>
                     {w.minPe != null && w.maxPe != null && (
                       <span className="mp-kterm-perange">
-                        {formatPe(w.minPe, 1)}~{formatPe(w.maxPe, 1)}
+                        {formatPe(w.minPe, rangeDigits)}~{formatPe(w.maxPe, rangeDigits)}
                       </span>
                     )}
                   </div>
@@ -2968,7 +3070,7 @@ export default function MarketKlineTerminal({
                     <>
                       <div className="mp-kterm-pemain">
                         <strong className={`mp-kterm-pepct ${tone}`}>
-                          PE分位 {w.percentile.toFixed(1)}%
+                          {metricTag}分位 {w.percentile.toFixed(1)}%
                         </strong>
                         <span className="mp-kterm-pemed">中位 {formatPe(w.medianPe)}</span>
                       </div>
@@ -2993,11 +3095,45 @@ export default function MarketKlineTerminal({
           </div>
         )}
 
-        {peVal && (!peVal.available || !peVal.hasHistory) && (
-          <div className="mp-kterm-pebar-notice" aria-label="PE 估值说明">
-            <span className="mp-kterm-pebar-tag">PE(TTM) 估值</span>
+        {peVal && valBarMode === 'notice' && (
+          <div className="mp-kterm-pebar-notice" aria-label="估值口径说明">
+            {peVal.valuationAnchorLabel ? (
+              <span
+                className={`mp-kterm-anchor-pill ${valuationAnchorTone(peVal.valuationAnchorCode)}`}
+                title={peVal.valuationAnchorNote || undefined}
+              >
+                {peVal.valuationAnchorLabel}
+              </span>
+            ) : (
+              <span className="mp-kterm-pebar-tag">PE(TTM) 估值</span>
+            )}
             {peVal.available && peVal.currentPe != null && (
-              <strong className="mp-kterm-pebar-snap">{formatPe(peVal.currentPe)}</strong>
+              <strong className="mp-kterm-pebar-snap">PE {formatPe(peVal.currentPe)}</strong>
+            )}
+            {!isNonEquityValuation && peVal.currentPb != null && (
+              <strong
+                className="mp-kterm-pebar-snap"
+                title={peVal.pbSourceLabel ? `${peVal.pbSourceLabel}${peVal.pbAsOfDate ? ` · ${peVal.pbAsOfDate}` : ''}` : undefined}
+              >
+                PB {formatValuationNum(peVal.currentPb)}
+                {peVal.pbPercentile != null ? ` (${peVal.pbPercentile.toFixed(1)}%)` : ''}
+              </strong>
+            )}
+            {!isNonEquityValuation && peVal.currentRoe != null && (
+              <strong
+                className="mp-kterm-pebar-snap"
+                title={peVal.roeSourceLabel ? `${peVal.roeSourceLabel}${peVal.roeReportDate ? ` · ${peVal.roeReportDate}` : ''}` : undefined}
+              >
+                ROE {formatRoePct(peVal.currentRoe)}
+              </strong>
+            )}
+            {peVal.pePbSignalLabel && (
+              <span
+                className={`mp-kterm-signal-pill ${pePbSignalTone(peVal.pePbSignalCode)}`}
+                title={peVal.pePbSignalNote || undefined}
+              >
+                {peVal.pePbSignalLabel}
+              </span>
             )}
             <span className="mp-kterm-pebar-msg">
               {peVal.note || '当前标的暂无 1/3/5/10 年历史 PE 口径，下方已保留多周期价格分位参考。'}
@@ -3114,6 +3250,83 @@ export default function MarketKlineTerminal({
             <div className="mp-kterm-cost-card">
               <span>我的持仓成本价</span>
               <strong>{formatPrice(costPrice, scale)}</strong>
+            </div>
+          )}
+
+          {peVal && peVal.valuationAnchorLabel && (
+            <div className="mp-kterm-br-section">
+              <div className="mp-kterm-br-pehead">
+                <span className="mp-kterm-br-label">估值主锚 · PB 与 ROE</span>
+                <span
+                  className={`mp-kterm-anchor-pill ${valuationAnchorTone(peVal.valuationAnchorCode)}`}
+                >
+                  {peVal.valuationAnchorLabel}
+                </span>
+              </div>
+              {peVal.valuationAnchorNote && (
+                <p className="mp-kterm-br-penote">{peVal.valuationAnchorNote}</p>
+              )}
+
+              {!isNonEquityValuation && (
+                <div className="mp-kterm-br-pbroe-grid">
+                  <div className="mp-kterm-br-metric-card">
+                    <span className="mp-kterm-br-metric-lbl">市净率 PB</span>
+                    <strong className="mp-kterm-br-metric-val">
+                      {formatValuationNum(peVal.currentPb)}
+                    </strong>
+                    {peVal.pbPercentile != null ? (
+                      <>
+                        <div className="mp-kterm-br-metric-sub">
+                          <span className={pePercentileTone(peVal.pbPercentile)}>
+                            {peVal.pbPercentileLabel || '历史分位'} {peVal.pbPercentile.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="mp-kterm-pctbar-track">
+                          <div
+                            className={`mp-kterm-pctbar-fill ${pePercentileTone(peVal.pbPercentile)}`}
+                            style={{ width: `${Math.max(2, Math.min(100, peVal.pbPercentile))}%` }}
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <span className="mp-kterm-br-metric-sub">
+                        {peVal.currentPb != null ? '历史分位待累计' : '暂无免费 PB 源'}
+                      </span>
+                    )}
+                    <span className="mp-kterm-br-metric-src">
+                      {peVal.pbSourceLabel || '口径缺失留空'}
+                      {peVal.pbAsOfDate ? ` · ${peVal.pbAsOfDate}` : ''}
+                    </span>
+                  </div>
+
+                  <div className="mp-kterm-br-metric-card">
+                    <span className="mp-kterm-br-metric-lbl">净资产收益率 ROE</span>
+                    <strong className="mp-kterm-br-metric-val">
+                      {formatRoePct(peVal.currentRoe, 2)}
+                    </strong>
+                    {roeBadge ? (
+                      <span className={`mp-kterm-roe-badge ${roeBadge.tone}`}>
+                        {roeBadge.label}
+                      </span>
+                    ) : (
+                      <span className="mp-kterm-br-metric-sub">暂无免费 ROE 源</span>
+                    )}
+                    <span className="mp-kterm-br-metric-src">
+                      {peVal.roeSourceLabel || '口径缺失留空'}
+                      {peVal.roeReportDate ? ` · ${peVal.roeReportDate}` : ''}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {peVal.pePbSignalLabel && peVal.pePbSignalNote && (
+                <div
+                  className={`mp-kterm-br-signal-box ${pePbSignalTone(peVal.pePbSignalCode)}`}
+                >
+                  <strong>PE×PB×ROE 交叉检验 · {peVal.pePbSignalLabel}</strong>
+                  <p>{peVal.pePbSignalNote}</p>
+                </div>
+              )}
             </div>
           )}
 
@@ -3240,6 +3453,12 @@ export default function MarketKlineTerminal({
           <div className={`mp-kterm-br-box ${diag.inverseChinaRisk ? 'is-inverse' : ''}`}>
             <div className="mp-kterm-br-label">客观结构解读</div>
             <p>{diag.summary}</p>
+            {peVal?.pePbSignalLabel && peVal.pePbSignalNote && (
+              <p className={`mp-kterm-br-signal-inline ${pePbSignalTone(peVal.pePbSignalCode)}`}>
+                <strong>估值交叉提示（{peVal.pePbSignalLabel}）：</strong>
+                {peVal.pePbSignalNote}
+              </p>
+            )}
             <p className="mp-kterm-br-note">{diag.directionNote}</p>
           </div>
 

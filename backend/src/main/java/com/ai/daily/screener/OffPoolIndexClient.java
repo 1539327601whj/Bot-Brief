@@ -73,6 +73,9 @@ public class OffPoolIndexClient {
     /** PE 的合理上限，与后端入库校验同值。超出范围按坏数据丢掉，不参与分位。 */
     static final BigDecimal PE_MAX = new BigDecimal("300");
 
+    /** PB 的合理上限。超出范围按坏数据丢掉，不参与分位。 */
+    static final BigDecimal PB_MAX = new BigDecimal("500");
+
     // ------------------------------------------------------------------
     // 蛋卷
     // ------------------------------------------------------------------
@@ -86,6 +89,10 @@ public class OffPoolIndexClient {
      */
     static final String DANJUAN_HISTORY_URL =
             "https://danjuanfunds.com/djapi/index_eva/pe_history/";
+
+    /** 蛋卷的 PB 历史（**周频**快照，信封为 {@code data.index_eva_pb_growths}）。 */
+    static final String DANJUAN_PB_HISTORY_URL =
+            "https://danjuanfunds.com/djapi/index_eva/pb_history/";
 
     private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter ISO_DAY = DateTimeFormatter.ofPattern("yyyy-MM-dd");
@@ -371,6 +378,70 @@ public class OffPoolIndexClient {
     }
 
     /**
+     * 蛋卷某个指数的 **PB 历史**（周频快照，实测 300~517 点覆盖约 6~10 年）。
+     */
+    public Result fetchDanjuanPbHistory(String indexCode) {
+        String code = indexCode == null ? "" : indexCode.trim();
+        String url = DANJUAN_PB_HISTORY_URL + code + "?day=all";
+        try {
+            Map<String, Object> body =
+                    MarketDataClient.fetchJson(restTemplate, URI.create(url), DANJUAN_REFERER);
+            String resultCode = body == null ? null : String.valueOf(body.getOrDefault("result_code", "0"));
+            if (body == null || (!"0".equals(resultCode) && !"200".equals(resultCode))) {
+                return Result.failed(IndexFundPool.SOURCE_DANJUAN, OffPoolIndexResolver.LABEL_DANJUAN,
+                        "蛋卷 PB 历史业务错误（result_code=" + resultCode + "）");
+            }
+            List<RollingPercentile.Point> points = danjuanPbHistoryPoints(body.get("data"));
+            if (points.size() <= 1) {
+                return Result.failed(IndexFundPool.SOURCE_DANJUAN, OffPoolIndexResolver.LABEL_DANJUAN,
+                        "蛋卷没有 " + code + " 的 PB 历史");
+            }
+            RollingPercentile.Point last = points.get(points.size() - 1);
+            return Result.ok(IndexFundPool.SOURCE_DANJUAN, OffPoolIndexResolver.LABEL_DANJUAN,
+                    IndexFundPool.METHOD_DANJUAN, null,
+                    last.value(), RollingPercentile.latest(points).orElse(null), last.date(), points);
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            log.warn("蛋卷 PB 历史不可达 code={}：{}", code, MarketDataClient.shortReason(e));
+            return Result.failed(IndexFundPool.SOURCE_DANJUAN, OffPoolIndexResolver.LABEL_DANJUAN,
+                    "蛋卷 PB 历史不可达（" + MarketDataClient.shortReason(e) + "）");
+        }
+    }
+
+    /** {@code data.index_eva_pb_growths} → 升序正值 PB 序列。 */
+    @SuppressWarnings("unchecked")
+    static List<RollingPercentile.Point> danjuanPbHistoryPoints(Object data) {
+        if (!(data instanceof Map<?, ?> dm)) {
+            return List.of();
+        }
+        Object raw = ((Map<String, Object>) dm).get("index_eva_pb_growths");
+        if (!(raw instanceof List<?> list)) {
+            return List.of();
+        }
+        LocalDate today = LocalDate.now(BEIJING);
+        Map<LocalDate, BigDecimal> byDate = new LinkedHashMap<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> m)) {
+                continue;
+            }
+            Map<String, Object> row = (Map<String, Object>) m;
+            LocalDate day = danjuanDay(row);
+            BigDecimal pb = MarketDataClient.dec(row.get("pb"));
+            if (day == null || pb == null || pb.signum() <= 0 || pb.compareTo(PB_MAX) > 0
+                    || day.isAfter(today)) {
+                continue;
+            }
+            byDate.put(day, pb);
+        }
+        List<RollingPercentile.Point> points = new ArrayList<>();
+        byDate.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(e -> points.add(new RollingPercentile.Point(e.getKey(), e.getValue())));
+        return points;
+    }
+
+    /**
      * {@code data.items} 按 {@code index_code} 大写归集。一次请求回**全部指数**，
      * 所以池外指数扩容几乎不额外花钱——但也正因为一次回全部，**不要**按指数逐个调它。
      */
@@ -433,8 +504,19 @@ public class OffPoolIndexClient {
 
     /** 蛋卷的 {@code pe_percentile} 是 0–1 的比值，要用得乘 100。超出这个范围视为缺失。 */
     static BigDecimal danjuanPercentile(Map<String, Object> item) {
-        BigDecimal raw = MarketDataClient.dec(item.get("pe_percentile"));
-        if (raw == null || raw.signum() < 0 || raw.compareTo(BigDecimal.ONE) > 0) {
+        return danjuanRatioPercent(item.get("pe_percentile"), false);
+    }
+
+    /** 蛋卷 0–1 比例字段转百分比（0~100）；{@code allowNegative} 为 true 时支持负值 ROE，且 0 视为缺失哨兵。 */
+    static BigDecimal danjuanRatioPercent(Object rawObj, boolean allowNegative) {
+        BigDecimal raw = MarketDataClient.dec(rawObj);
+        if (raw == null) return null;
+        if (allowNegative) {
+            if (raw.compareTo(BigDecimal.ZERO) == 0) return null;
+            if (raw.abs().compareTo(new BigDecimal("3")) > 0) return null;
+            return raw.multiply(BigDecimal.valueOf(100));
+        }
+        if (raw.signum() < 0 || raw.compareTo(BigDecimal.ONE) > 0) {
             return null;
         }
         return raw.multiply(BigDecimal.valueOf(100));
@@ -446,7 +528,20 @@ public class OffPoolIndexClient {
 
     public record CsindexMatch(String indexCode, String indexName) {}
 
-    public record DanjuanCatalogEntry(String indexCode, String name) {}
+    public record DanjuanCatalogEntry(
+            String indexCode,
+            String name,
+            BigDecimal pb,
+            BigDecimal pbPercentile,
+            BigDecimal roe,
+            BigDecimal dividendYield,
+            LocalDate asOfDate
+    ) {
+        /** 兼容既有 2 参构造器。 */
+        public DanjuanCatalogEntry(String indexCode, String name) {
+            this(indexCode, name, null, null, null, null, null);
+        }
+    }
 
     /**
      * 按官方跟踪指数名称在中证官网检索已发产品的股票指数代码（如「中证畜牧养殖指数」→ {@code 930707}）。
@@ -629,17 +724,28 @@ public class OffPoolIndexClient {
         return Optional.ofNullable(best);
     }
 
-    /** 拉取蛋卷全量指数目录（单次请求覆盖全部 63 个指数，供池外匹配缓存复用）。 */
+    /** 拉取蛋卷全量指数目录（单次请求覆盖全部 63 个指数及其 PB / PB分位 / ROE / 股息率，供池外匹配与 PB/ROE 缓存复用）。 */
     public List<DanjuanCatalogEntry> fetchDanjuanCatalog() {
         Map<String, Object> body =
                 MarketDataClient.fetchJson(restTemplate, URI.create(DANJUAN_URL), DANJUAN_REFERER);
+        return parseDanjuanCatalog(body);
+    }
+
+    /** 解析蛋卷 {@code index_eva/dj} 响应为全量目录条目（纯函数可单测）。 */
+    static List<DanjuanCatalogEntry> parseDanjuanCatalog(Map<String, Object> body) {
         Map<String, Map<String, Object>> items = danjuanItems(body);
         List<DanjuanCatalogEntry> out = new ArrayList<>(items.size());
         for (Map.Entry<String, Map<String, Object>> e : items.entrySet()) {
-            String name = text(e.getValue().get("name"));
-            if (name != null) {
-                out.add(new DanjuanCatalogEntry(e.getKey(), name));
-            }
+            Map<String, Object> item = e.getValue();
+            String name = text(item.get("name"));
+            if (name == null) continue;
+            BigDecimal pbRaw = MarketDataClient.dec(item.get("pb"));
+            BigDecimal pb = (pbRaw != null && pbRaw.signum() > 0 && pbRaw.compareTo(PB_MAX) <= 0) ? pbRaw : null;
+            BigDecimal pbPct = danjuanRatioPercent(item.get("pb_percentile"), false);
+            BigDecimal roe = danjuanRatioPercent(item.get("roe"), true);
+            BigDecimal yield = danjuanRatioPercent(item.get("yeild"), false);
+            LocalDate day = danjuanDay(item);
+            out.add(new DanjuanCatalogEntry(e.getKey(), name, pb, pbPct, roe, yield, day));
         }
         return List.copyOf(out);
     }
