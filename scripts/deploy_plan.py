@@ -15,12 +15,15 @@
 from __future__ import annotations
 
 import argparse
+import gzip
+import http.client
 import json
 import os
 import pathlib
 import re
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -173,42 +176,88 @@ def parse_compare_payload(payload: Mapping[str, Any]) -> CompareResult:
     )
 
 
-def build_github_compare_fetcher(repo: str, token: str, timeout: int = 20) -> CompareFetcher:
+def build_github_compare_fetcher(
+    repo: str,
+    token: str,
+    timeout: int = 30,
+    *,
+    max_attempts: int = 3,
+    retry_delay: float = 1.5,
+) -> CompareFetcher:
     if not repo or "/" not in repo:
         raise DeployPlanError(f"Invalid GITHUB_REPOSITORY: {repo!r}")
     if not token or not token.strip():
         raise DeployPlanError("GITHUB_TOKEN is required to compare commits via GitHub API")
 
+    attempts = max(1, int(max_attempts))
+
     def _fetch(base_sha: str, head_sha: str) -> CompareResult:
         url = f"https://api.github.com/repos/{repo}/compare/{base_sha}...{head_sha}"
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token.strip()}",
-                "User-Agent": "bot-brief-deploy-plan",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                payload = json.load(resp)
-        except urllib.error.HTTPError as exc:
-            body = ""
+        last_exc: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "Accept-Encoding": "gzip",
+                    "Connection": "close",
+                    "Authorization": f"Bearer {token.strip()}",
+                    "User-Agent": "bot-brief-deploy-plan",
+                },
+            )
             try:
-                body = exc.read(300).decode("utf-8", errors="replace").strip()
-            except Exception:
-                pass
-            raise DeployPlanError(
-                f"GitHub Compare API HTTP {exc.code} for {base_sha[:12]}...{head_sha[:12]}: {body}"
-            ) from exc
-        except Exception as exc:
-            raise DeployPlanError(
-                f"GitHub Compare API failed for {base_sha[:12]}...{head_sha[:12]}: {exc}"
-            ) from exc
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    raw = resp.read()
+                    encoding = (resp.headers.get("Content-Encoding") or "").lower()
+                    if encoding == "gzip":
+                        raw = gzip.decompress(raw)
+                    payload = json.loads(raw.decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise DeployPlanError(
+                        f"Unexpected Compare API JSON payload type: {type(payload).__name__}"
+                    )
+                return parse_compare_payload(payload)
+            except urllib.error.HTTPError as exc:
+                body = ""
+                try:
+                    raw_err = exc.read(300)
+                    if (exc.headers.get("Content-Encoding") or "").lower() == "gzip":
+                        raw_err = gzip.decompress(raw_err)
+                    body = raw_err.decode("utf-8", errors="replace").strip()
+                except Exception:
+                    pass
+                # 4xx（鉴权/404/参数错误）直接失败不重试；仅 5xx 临时故障重试
+                if exc.code < 500 or attempt >= attempts:
+                    raise DeployPlanError(
+                        f"GitHub Compare API HTTP {exc.code} for {base_sha[:12]}...{head_sha[:12]}: {body}"
+                    ) from exc
+                last_exc = exc
+            except DeployPlanError:
+                raise
+            except (
+                http.client.IncompleteRead,
+                http.client.HTTPException,
+                urllib.error.URLError,
+                TimeoutError,
+                OSError,
+                json.JSONDecodeError,
+            ) as exc:
+                last_exc = exc
+                if attempt >= attempts:
+                    raise DeployPlanError(
+                        f"GitHub Compare API failed for {base_sha[:12]}...{head_sha[:12]}: {exc}"
+                    ) from exc
+            except Exception as exc:
+                raise DeployPlanError(
+                    f"GitHub Compare API failed for {base_sha[:12]}...{head_sha[:12]}: {exc}"
+                ) from exc
 
-        if not isinstance(payload, dict):
-            raise DeployPlanError(f"Unexpected Compare API JSON payload type: {type(payload).__name__}")
-        return parse_compare_payload(payload)
+            if retry_delay > 0:
+                time.sleep(retry_delay * attempt)
+
+        raise DeployPlanError(
+            f"GitHub Compare API failed for {base_sha[:12]}...{head_sha[:12]}: {last_exc}"
+        )
 
     return _fetch
 

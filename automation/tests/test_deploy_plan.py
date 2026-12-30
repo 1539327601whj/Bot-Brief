@@ -642,5 +642,80 @@ class DeployWorkflowContractTests(unittest.TestCase):
         self.assertIn("DEPLOY_SCOPE must be explicitly set", text)
 
 
+class CompareFetcherResilienceTests(unittest.TestCase):
+    """核验 GitHub Compare API 启用 gzip 解压与断流重试（修复腾讯云大响应 IncompleteRead）。"""
+
+    def test_compare_fetcher_decompresses_gzip_and_retries_incomplete_read(self):
+        import gzip
+        import http.client
+        from unittest import mock
+
+        payload = {
+            "status": "ahead",
+            "ahead_by": 2,
+            "behind_by": 0,
+            "total_commits": 2,
+            "files": [{"filename": "frontend/src/App.tsx"}],
+        }
+        gz_bytes = gzip.compress(json.dumps(payload).encode("utf-8"))
+
+        class FakeResp:
+            def __init__(self, body: bytes):
+                self._body = body
+                self.headers = {"Content-Encoding": "gzip"}
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        seen_headers = []
+        calls = {"n": 0}
+
+        def fake_urlopen(req, timeout=30):
+            calls["n"] += 1
+            seen_headers.append(dict(req.header_items()))
+            if calls["n"] == 1:
+                raise http.client.IncompleteRead(b"partial", 1024)
+            return FakeResp(gz_bytes)
+
+        with mock.patch.object(deploy_plan.urllib.request, "urlopen", side_effect=fake_urlopen):
+            fetcher = deploy_plan.build_github_compare_fetcher(
+                "owner/repo", "tok", timeout=10, max_attempts=3, retry_delay=0
+            )
+            res = fetcher(SHA_1, SHA_2)
+
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(res.status, "ahead")
+        self.assertEqual(res.files, ("frontend/src/App.tsx",))
+        self.assertEqual(seen_headers[0].get("Accept-encoding"), "gzip")
+
+    def test_compare_fetcher_does_not_retry_4xx(self):
+        import io
+        import urllib.error
+        from unittest import mock
+
+        calls = {"n": 0}
+
+        def fake_urlopen(req, timeout=30):
+            calls["n"] += 1
+            raise urllib.error.HTTPError(
+                req.full_url, 404, "Not Found", {}, io.BytesIO(b"not found")
+            )
+
+        with mock.patch.object(deploy_plan.urllib.request, "urlopen", side_effect=fake_urlopen):
+            fetcher = deploy_plan.build_github_compare_fetcher(
+                "owner/repo", "tok", timeout=10, max_attempts=3, retry_delay=0
+            )
+            with self.assertRaises(deploy_plan.DeployPlanError):
+                fetcher(SHA_1, SHA_2)
+
+        self.assertEqual(calls["n"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
