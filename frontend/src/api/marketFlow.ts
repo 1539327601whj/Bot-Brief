@@ -226,6 +226,16 @@ export async function fetchMarketFlowDashboard(days = 120): Promise<LedgerDashbo
   return res.data.data
 }
 
+export async function fetchMarketFlowOverview(days = 120): Promise<MarketOverview> {
+  const res = await api.get<{ code: number; message: string; data: MarketOverview }>('/market-flow/market', {
+    params: { days },
+  })
+  if (res.data.code !== 200 || !res.data.data) {
+    throw new Error(res.data.message || '读取成交量区间数据失败')
+  }
+  return res.data.data
+}
+
 export async function fetchEtfFlowHistory(code: string, days = 90): Promise<EtfFlowHistoryView> {
   const res = await api.get<{ code: number; message: string; data: EtfFlowHistoryView }>(
     `/market-flow/etf/${encodeURIComponent(code)}/history`,

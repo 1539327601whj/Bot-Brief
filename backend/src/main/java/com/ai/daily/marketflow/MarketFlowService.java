@@ -140,40 +140,32 @@ public class MarketFlowService {
     // =========================================================================
 
     public LedgerDashboard dashboard(int requestedDays) {
-        boolean fullHistory = requestedDays <= 0;
-        int displayDays = fullHistory ? MAX_DISPLAY_DAYS : Math.max(20, Math.min(requestedDays, MAX_DISPLAY_DAYS));
-        // 多读 30 天以保证 20 日均线与 1 年历史分位准确
-        int fetchLimit = fullHistory ? MAX_DISPLAY_DAYS : Math.min(MAX_DISPLAY_DAYS, Math.max(280, displayDays + 30));
+        int displayDays = resolveDisplayDays(requestedDays);
+        int fetchLimit = resolveFetchLimit(requestedDays, displayDays);
         List<MarketFlowRow> allMarketRows = repository.findRecentMarketDays(fetchLimit);
 
         LocalDate today = LocalDate.now(CN);
-        LocalDate seriesStartDate = allMarketRows.isEmpty()
-                ? today.minusDays(400)
-                : allMarketRows.get(Math.max(0, allMarketRows.size() - displayDays)).tradeDate();
-        LocalDate sectorFrom = seriesStartDate.isBefore(today.minusDays(400)) ? seriesStartDate : today.minusDays(400);
+        LocalDate seriesStartDate = resolveSeriesStartDate(allMarketRows, displayDays, today);
+        LocalDate crowdingFrom = today.minusDays(400);
 
         List<EtfShareFlowRow> recentEtfRows = repository.findEtfShareFlowsSince(today.minusDays(90));
         EtfFlowOverview etfOverview = buildEtfFlowOverview(recentEtfRows);
 
         List<SectorFlowRecord> industryRows = repository.findSectorFlowsSince(
-                MarketFlowRules.SCOPE_A_INDUSTRY, sectorFrom);
+                MarketFlowRules.SCOPE_A_INDUSTRY, crowdingFrom);
         SectorCrowdingOverview industryOverview = buildSectorCrowding(
                 MarketFlowRules.SCOPE_A_INDUSTRY, "A股细分行业（本地预取快照）", industryRows);
 
         List<SectorFlowRecord> etfCatRows = repository.findSectorFlowsSince(
-                MarketFlowRules.SCOPE_ETF_CATEGORY, today.minusDays(400));
+                MarketFlowRules.SCOPE_ETF_CATEGORY, crowdingFrom);
         SectorCrowdingOverview etfCatOverview = buildSectorCrowding(
                 MarketFlowRules.SCOPE_ETF_CATEGORY, "核心 ETF 资产赛道（本地日线）", etfCatRows);
 
-        // 零外呼补齐联动指标：宽基 ETF 每日汇总净申赎、沪深300/中证1000 收盘点位、Top5 行业成交集中度
-        Map<LocalDate, BigDecimal> broadEtfFlowByDate = repository.findDailyEtfNetFlowSum(broadEtfCodes(), seriesStartDate);
-        Map<LocalDate, BigDecimal> hs300ByDate = new HashMap<>();
-        Map<LocalDate, BigDecimal> csi1000ByDate = new HashMap<>();
-        loadIndexCloses(seriesStartDate, hs300ByDate, csi1000ByDate);
-        Map<LocalDate, BigDecimal> top5IndShareByDate = computeTopNIndustryShareByDate(industryRows, 5);
-
-        MarketOverview marketOverview = buildMarketOverview(
-                allMarketRows, displayDays, broadEtfFlowByDate, hs300ByDate, csi1000ByDate, top5IndShareByDate);
+        // 若区间未早于 400 天，直接复用已查出的行业记录计算 Top5 集中度；否则走两列轻量查询避免拉大对象
+        Map<LocalDate, BigDecimal> top5IndShareByDate = seriesStartDate.isBefore(crowdingFrom)
+                ? repository.findTopNIndustryShareByDate(seriesStartDate, 5)
+                : computeTopNIndustryShareByDate(industryRows, 5);
+        MarketOverview marketOverview = assembleMarketOverview(allMarketRows, displayDays, seriesStartDate, top5IndShareByDate);
 
         List<String> notes = new ArrayList<>();
         if (allMarketRows.isEmpty()) {
@@ -212,6 +204,51 @@ public class MarketFlowService {
                 status,
                 MarketFlowRules.DISCLAIMER
         );
+    }
+
+    /**
+     * 轻量只读查询全市场成交量与资金总账时间序列（供前端切换近 60 日 / 3 年 / 5 年 / 全部区间复用，
+     * 跳过与区间无关的 90 天 ETF 份额全表聚合与行业拥挤度计算，100% 零外呼）。
+     */
+    public MarketOverview marketOverview(int requestedDays) {
+        int displayDays = resolveDisplayDays(requestedDays);
+        int fetchLimit = resolveFetchLimit(requestedDays, displayDays);
+        List<MarketFlowRow> allMarketRows = repository.findRecentMarketDays(fetchLimit);
+        LocalDate today = LocalDate.now(CN);
+        LocalDate seriesStartDate = resolveSeriesStartDate(allMarketRows, displayDays, today);
+        Map<LocalDate, BigDecimal> top5IndShareByDate = repository.findTopNIndustryShareByDate(seriesStartDate, 5);
+        return assembleMarketOverview(allMarketRows, displayDays, seriesStartDate, top5IndShareByDate);
+    }
+
+    private int resolveDisplayDays(int requestedDays) {
+        boolean fullHistory = requestedDays <= 0;
+        return fullHistory ? MAX_DISPLAY_DAYS : Math.max(20, Math.min(requestedDays, MAX_DISPLAY_DAYS));
+    }
+
+    private int resolveFetchLimit(int requestedDays, int displayDays) {
+        boolean fullHistory = requestedDays <= 0;
+        // 多读 30 天以保证 20 日均线与 1 年历史分位准确
+        return fullHistory ? MAX_DISPLAY_DAYS : Math.min(MAX_DISPLAY_DAYS, Math.max(280, displayDays + 30));
+    }
+
+    private LocalDate resolveSeriesStartDate(List<MarketFlowRow> allMarketRows, int displayDays, LocalDate today) {
+        return allMarketRows.isEmpty()
+                ? today.minusDays(400)
+                : allMarketRows.get(Math.max(0, allMarketRows.size() - displayDays)).tradeDate();
+    }
+
+    private MarketOverview assembleMarketOverview(
+            List<MarketFlowRow> allMarketRows,
+            int displayDays,
+            LocalDate seriesStartDate,
+            Map<LocalDate, BigDecimal> top5IndShareByDate) {
+        // 零外呼补齐联动指标：宽基 ETF 每日汇总净申赎、沪深300/中证1000 收盘点位、Top5 行业成交集中度
+        Map<LocalDate, BigDecimal> broadEtfFlowByDate = repository.findDailyEtfNetFlowSum(broadEtfCodes(), seriesStartDate);
+        Map<LocalDate, BigDecimal> hs300ByDate = new HashMap<>();
+        Map<LocalDate, BigDecimal> csi1000ByDate = new HashMap<>();
+        loadIndexCloses(seriesStartDate, hs300ByDate, csi1000ByDate);
+        return buildMarketOverview(
+                allMarketRows, displayDays, broadEtfFlowByDate, hs300ByDate, csi1000ByDate, top5IndShareByDate);
     }
 
     public EtfFlowHistoryView etfHistory(String rawCode, int days) {

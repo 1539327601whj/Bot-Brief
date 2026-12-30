@@ -64,6 +64,41 @@ class MarketFlowServiceAndControllerTest {
     }
 
     @Test
+    void marketEndpointRespectsPermissionsAndSkipsEtfAndSectorQueries() {
+        MarketFlowService mockService = mock(MarketFlowService.class);
+        MarketOverview stubMarket = new MarketOverview(
+                "2021-09-17", "2026-12-30", null, null, null, null, null, null, null, null, 1250,
+                "COOL", "缩量偏冷", null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null,
+                null, null, null, null, null, List.of(), List.of()
+        );
+        when(mockService.marketOverview(1250)).thenReturn(stubMarket);
+        MarketFlowController controller = new MarketFlowController(mockService);
+
+        setAuth("USER", "NORMAL");
+        assertThat(controller.marketOverview(1250).getCode()).isEqualTo(403);
+
+        setAuth("USER", "DEMO");
+        Result<MarketOverview> demoRes = controller.marketOverview(1250);
+        assertThat(demoRes.getCode()).isEqualTo(200);
+        assertThat(demoRes.getData().turnoverHistoryDays()).isEqualTo(1250);
+
+        // 验证轻量 marketOverview 绝不触发 90 天 ETF 份额全表查询与行业拥挤度聚合查询
+        MarketFlowRepository repo = mock(MarketFlowRepository.class);
+        when(repo.findRecentMarketDays(anyInt())).thenReturn(List.of());
+        when(repo.findDailyEtfNetFlowSum(org.mockito.ArgumentMatchers.anyCollection(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Map.of());
+        when(repo.findTopNIndustryShareByDate(org.mockito.ArgumentMatchers.any(), anyInt()))
+                .thenReturn(java.util.Map.of());
+
+        MarketFlowService realService = new MarketFlowService(repo, null, null, null);
+        MarketOverview emptyOverview = realService.marketOverview(1250);
+        assertThat(emptyOverview.series()).isEmpty();
+        verify(repo, never()).findEtfShareFlowsSince(org.mockito.ArgumentMatchers.any());
+        verify(repo, never()).findSectorFlowsSince(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
     void buildsEtfOverviewAndSectorCrowdingAccurately() {
         MarketFlowService service = new MarketFlowService(null, null, null, null);
 

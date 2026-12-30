@@ -757,6 +757,43 @@ public class MarketFlowRepository {
     }
 
     /**
+     * 轻量只读查询指定起始日至今各交易日的行业成交占比（仅查两列），供切换长区间时快速计算 TopN 行业集中度。
+     */
+    public Map<LocalDate, BigDecimal> findTopNIndustryShareByDate(LocalDate fromDate, int topN) {
+        Map<LocalDate, BigDecimal> out = new HashMap<>();
+        if (topN <= 0) return out;
+        LocalDate safeFrom = fromDate == null ? LocalDate.of(2010, 1, 1) : fromDate;
+        Map<LocalDate, List<BigDecimal>> byDate = new HashMap<>();
+        try {
+            jdbc.query("""
+                    SELECT trade_date, amount_share_pct
+                    FROM market_sector_flow_daily
+                    WHERE scope = ? AND trade_date >= ? AND amount_share_pct IS NOT NULL AND amount_share_pct > 0
+                    """, rs -> {
+                LocalDate d = rs.getObject("trade_date", LocalDate.class);
+                BigDecimal share = rs.getBigDecimal("amount_share_pct");
+                if (d != null && share != null && share.signum() > 0) {
+                    byDate.computeIfAbsent(d, k -> new ArrayList<>()).add(share);
+                }
+            }, MarketFlowRules.SCOPE_A_INDUSTRY, Date.valueOf(safeFrom));
+        } catch (Exception e) {
+            log.debug("轻量查询 Top{} 行业成交集中度跳过：{}", topN, e.getMessage());
+            return out;
+        }
+        for (Map.Entry<LocalDate, List<BigDecimal>> e : byDate.entrySet()) {
+            List<BigDecimal> shares = e.getValue();
+            if (shares.size() < topN) continue;
+            shares.sort(java.util.Comparator.reverseOrder());
+            BigDecimal sum = BigDecimal.ZERO;
+            for (int i = 0; i < topN; i++) {
+                sum = sum.add(shares.get(i));
+            }
+            out.put(e.getKey(), sum.setScale(2, java.math.RoundingMode.HALF_UP));
+        }
+        return out;
+    }
+
+    /**
      * 零外呼从本地 {@code screener_universe_stock} 聚合每日东财行业成交额占比与涨跌统计。
      */
     public List<SectorFlowRecord> aggregateIndustryFlowsFromPrefetch(LocalDate fromDate) {

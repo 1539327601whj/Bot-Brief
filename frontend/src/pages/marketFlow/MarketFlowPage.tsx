@@ -8,19 +8,23 @@ import { instrumentDetailPath } from '../../utils/navigation'
 import {
   fetchEtfFlowHistory,
   fetchMarketFlowDashboard,
+  fetchMarketFlowOverview,
   fetchSectorCrowdingTrend,
   syncMarketFlow,
   type EtfFlowHistoryView,
   type EtfFlowItem,
   type LedgerDashboard,
+  type MarketOverview,
   type SectorCrowdingItem,
   type SectorTrendView,
   type SyncReport,
 } from '../../api/marketFlow'
 import {
   buildBroadEtfDivergenceOption,
+  buildMarginLeverageOption,
   buildMarginRatioOption,
   buildPrimaryTurnoverBreadthOption,
+  buildSouthboundFlowOption,
   buildStyleCrowdingOption,
   buildVolumeBjOption,
   type BarColorMode,
@@ -34,6 +38,7 @@ import {
   setPageStateCache,
   useBackgroundTask,
 } from '../../utils/backgroundTasks'
+import { isSessionChangedError } from '../../utils/api'
 import './MarketFlowPage.css'
 
 type ActiveTab = 'turnover' | 'etf' | 'sector' | 'leverage'
@@ -59,6 +64,19 @@ function parseActiveTab(raw: string | null): ActiveTab {
 
 const SYNC_TASK_KEY = 'market-flow:sync'
 const CACHE_KEY = 'market-flow:dashboard'
+const RANGE_CACHE_TTL_MS = 3 * 60 * 1000
+
+interface MarketFlowPageCache {
+  days: number
+  data: LedgerDashboard
+  fetchedAt?: number
+  marketByDays?: Record<number, { market: MarketOverview; fetchedAt: number }>
+}
+
+function isNotFoundHttpError(err: unknown): boolean {
+  const e = err as { response?: { status?: number } }
+  return e?.response?.status === 404
+}
 
 function fmtYi(val: number | null | undefined, digits = 2, signed = false): string {
   if (val == null || Number.isNaN(val)) return '—'
@@ -205,7 +223,7 @@ export default function MarketFlowPage() {
   const isAdmin = user?.role === 'ADMIN'
   const canSeeCodeLookup = isAdmin || user?.accountType === 'DEMO'
 
-  const cached = getPageStateCache<{ days: number; data: LedgerDashboard }>(CACHE_KEY)
+  const cached = getPageStateCache<MarketFlowPageCache>(CACHE_KEY)
   const [days, setDays] = useState<number>(cached?.days ?? 120)
   const [data, setData] = useState<LedgerDashboard | null>(cached?.data ?? null)
   const [loading, setLoading] = useState<boolean>(!cached?.data)
@@ -215,6 +233,11 @@ export default function MarketFlowPage() {
   const [overlayIndex, setOverlayIndex] = useState<OverlayIndexKey>('sh')
   const [barColorMode, setBarColorMode] = useState<BarColorMode>('index')
   const [secondaryMode, setSecondaryMode] = useState<SecondaryChartMode>('leverage')
+  const dataRef = useRef<LedgerDashboard | null>(cached?.data ?? null)
+  const daysRef = useRef<number>(cached?.days ?? 120)
+  const lastHandledSyncAtRef = useRef<number | null>(null)
+  dataRef.current = data
+  daysRef.current = days
 
   const setTab = useCallback(
     (next: ActiveTab) => {
@@ -264,37 +287,129 @@ export default function MarketFlowPage() {
   const etfReqSeqRef = useRef(0)
   const sectorReqSeqRef = useRef(0)
 
-  const loadDashboard = useCallback(async (rangeDays: number) => {
+  const loadDashboard = useCallback(async (rangeDays: number, clearRangeCache = false) => {
     const seq = ++dashReqSeqRef.current
     setLoading(true)
     setError('')
     try {
       const next = await fetchMarketFlowDashboard(rangeDays)
       if (seq !== dashReqSeqRef.current) return
+      const now = Date.now()
+      const prevCache = clearRangeCache ? undefined : getPageStateCache<MarketFlowPageCache>(CACHE_KEY)
+      const marketByDays: Record<number, { market: MarketOverview; fetchedAt: number }> = {
+        ...(prevCache?.marketByDays ?? {}),
+        [rangeDays]: { market: next.market, fetchedAt: now },
+      }
       setData(next)
-      setPageStateCache(CACHE_KEY, { days: rangeDays, data: next })
+      setPageStateCache<MarketFlowPageCache>(CACHE_KEY, {
+        days: rangeDays,
+        data: next,
+        fetchedAt: now,
+        marketByDays,
+      })
       // 如果 A 股行业快照尚为空但 ETF 赛道已有历史，自动切换到 ETF 赛道避免空视图
       if (next.industryCrowding.items.length === 0 && next.etfCategoryCrowding.items.length > 0) {
         setSectorScope('ETF_CATEGORY')
       }
     } catch (e) {
-      if (seq !== dashReqSeqRef.current) return
+      if (seq !== dashReqSeqRef.current || isSessionChangedError(e)) return
       setError(extractErrorInfo(e, '读取成交与资金流账本失败').message)
     } finally {
       if (seq === dashReqSeqRef.current) setLoading(false)
     }
   }, [])
 
-  useEffect(() => {
-    loadDashboard(days)
-  }, [days, loadDashboard])
+  const selectRange = useCallback(
+    async (rangeDays: number) => {
+      setDays(rangeDays)
+      const current = dataRef.current
+      if (!current) {
+        await loadDashboard(rangeDays)
+        return
+      }
+      const now = Date.now()
+      const cacheEntry = getPageStateCache<MarketFlowPageCache>(CACHE_KEY)
+      const hit = cacheEntry?.marketByDays?.[rangeDays]
+      if (hit && now - hit.fetchedAt < RANGE_CACHE_TTL_MS) {
+        // 命中 3 分钟内同会话区间缓存，0ms 瞬切且取消在途旧请求
+        dashReqSeqRef.current++
+        setLoading(false)
+        setError('')
+        const merged: LedgerDashboard = {
+          ...current,
+          market: hit.market,
+          status: {
+            ...current.status,
+            marketDaysCount: Math.max(current.status.marketDaysCount, hit.market.turnoverHistoryDays),
+          },
+        }
+        setData(merged)
+        setPageStateCache<MarketFlowPageCache>(CACHE_KEY, {
+          days: rangeDays,
+          data: merged,
+          fetchedAt: cacheEntry?.fetchedAt ?? now,
+          marketByDays: cacheEntry?.marketByDays,
+        })
+        return
+      }
 
-  // 后台同步完成后自动刷新看板
+      const seq = ++dashReqSeqRef.current
+      setLoading(true)
+      setError('')
+      try {
+        const nextMarket = await fetchMarketFlowOverview(rangeDays)
+        if (seq !== dashReqSeqRef.current) return
+        const latest = dataRef.current ?? current
+        const merged: LedgerDashboard = {
+          ...latest,
+          market: nextMarket,
+          status: {
+            ...latest.status,
+            marketDaysCount: Math.max(latest.status.marketDaysCount, nextMarket.turnoverHistoryDays),
+          },
+        }
+        const latestCache = getPageStateCache<MarketFlowPageCache>(CACHE_KEY)
+        const updatedAt = Date.now()
+        setData(merged)
+        setPageStateCache<MarketFlowPageCache>(CACHE_KEY, {
+          days: rangeDays,
+          data: merged,
+          fetchedAt: latestCache?.fetchedAt ?? updatedAt,
+          marketByDays: {
+            ...(latestCache?.marketByDays ?? {}),
+            [rangeDays]: { market: nextMarket, fetchedAt: updatedAt },
+          },
+        })
+      } catch (e) {
+        if (seq !== dashReqSeqRef.current || isSessionChangedError(e)) return
+        // 兼容滚动发布窗口：若后端尚未上线 /market 端点返回 404，自动无缝回退全量 /dashboard
+        if (isNotFoundHttpError(e)) {
+          await loadDashboard(rangeDays)
+          return
+        }
+        setError(extractErrorInfo(e, '读取成交量区间数据失败').message)
+      } finally {
+        if (seq === dashReqSeqRef.current) setLoading(false)
+      }
+    },
+    [loadDashboard],
+  )
+
   useEffect(() => {
-    if (syncTask?.status === 'success' && syncTask.finishedAt) {
-      loadDashboard(days)
+    loadDashboard(daysRef.current)
+  }, [loadDashboard])
+
+  // 后台同步完成后自动全量刷新看板（记录 finishedAt 避免切区间时重复触发）
+  useEffect(() => {
+    if (
+      syncTask?.status === 'success' &&
+      syncTask.finishedAt &&
+      lastHandledSyncAtRef.current !== syncTask.finishedAt
+    ) {
+      lastHandledSyncAtRef.current = syncTask.finishedAt
+      loadDashboard(daysRef.current, true)
     }
-  }, [syncTask?.status, syncTask?.finishedAt, days, loadDashboard])
+  }, [syncTask?.status, syncTask?.finishedAt, loadDashboard])
 
   const handleSync = (backfill: boolean) => {
     runBackgroundTask<SyncReport>({
@@ -539,134 +654,12 @@ export default function MarketFlowPage() {
   )
 
   const buildMarginOption = useCallback(
-    (c: ChartColors) => {
-      const valid = (marketSeries ?? []).filter(
-        (p) => p.marginBalance != null || p.marginNetBuy != null,
-      )
-      return {
-        tooltip: { trigger: 'axis' as const },
-        legend: {
-          data: ['当日融资净流入(亿)', '两融余额(万亿)'],
-          textStyle: { color: c.muted },
-          top: 0,
-        },
-        grid: { left: 60, right: 64, top: 36, bottom: 52 },
-        dataZoom: [
-          { type: 'inside' as const, start: 0, end: 100 },
-          { type: 'slider' as const, height: 18, bottom: 6 },
-        ],
-        xAxis: {
-          type: 'category' as const,
-          data: valid.map((p) => p.tradeDate),
-          axisLabel: { color: c.muted },
-        },
-        yAxis: [
-          {
-            type: 'value' as const,
-            name: '净流入(亿)',
-            nameTextStyle: { color: c.muted },
-            axisLabel: { color: c.muted },
-            splitLine: { lineStyle: { color: c.border } },
-          },
-          {
-            type: 'value' as const,
-            name: '余额(万亿)',
-            scale: true,
-            nameTextStyle: { color: c.muted },
-            axisLabel: { color: c.muted },
-            splitLine: { show: false },
-          },
-        ],
-        series: [
-          {
-            name: '当日融资净流入(亿)',
-            type: 'bar' as const,
-            barMaxWidth: 14,
-            data: valid.map((p) => ({
-              value: p.marginNetBuy == null ? null : Number((p.marginNetBuy / 1e8).toFixed(2)),
-              itemStyle: { color: (p.marginNetBuy ?? 0) >= 0 ? c.up : c.down },
-            })),
-          },
-          {
-            name: '两融余额(万亿)',
-            type: 'line' as const,
-            yAxisIndex: 1,
-            showSymbol: false,
-            data: valid.map((p) =>
-              p.marginBalance == null ? null : Number((p.marginBalance / 1e12).toFixed(4)),
-            ),
-            lineStyle: { color: c.accent, width: 2 },
-            itemStyle: { color: c.accent },
-          },
-        ],
-      }
-    },
+    (c: ChartColors) => buildMarginLeverageOption(marketSeries ?? [], c),
     [marketSeries],
   )
 
   const buildSouthboundOption = useCallback(
-    (c: ChartColors) => {
-      const valid = (marketSeries ?? []).filter((p) => p.southboundNetInflow != null)
-      return {
-        tooltip: { trigger: 'axis' as const },
-        legend: {
-          data: ['南向合计(亿港元)', '沪市港股通', '深市港股通'],
-          textStyle: { color: c.muted },
-          top: 0,
-        },
-        grid: { left: 60, right: 32, top: 36, bottom: 52 },
-        dataZoom: [
-          { type: 'inside' as const, start: 0, end: 100 },
-          { type: 'slider' as const, height: 18, bottom: 6 },
-        ],
-        xAxis: {
-          type: 'category' as const,
-          data: valid.map((p) => p.tradeDate),
-          axisLabel: { color: c.muted },
-        },
-        yAxis: {
-          type: 'value' as const,
-          name: '亿港元',
-          nameTextStyle: { color: c.muted },
-          axisLabel: { color: c.muted },
-          splitLine: { lineStyle: { color: c.border } },
-        },
-        series: [
-          {
-            name: '南向合计(亿港元)',
-            type: 'bar' as const,
-            barMaxWidth: 14,
-            data: valid.map((p) => ({
-              value:
-                p.southboundNetInflow == null
-                  ? null
-                  : Number((p.southboundNetInflow / 1e8).toFixed(2)),
-              itemStyle: { color: (p.southboundNetInflow ?? 0) >= 0 ? c.up : c.down },
-            })),
-          },
-          {
-            name: '沪市港股通',
-            type: 'line' as const,
-            showSymbol: false,
-            data: valid.map((p) =>
-              p.southboundShNet == null ? null : Number((p.southboundShNet / 1e8).toFixed(2)),
-            ),
-            lineStyle: { color: c.accent, width: 1.5 },
-            itemStyle: { color: c.accent },
-          },
-          {
-            name: '深市港股通',
-            type: 'line' as const,
-            showSymbol: false,
-            data: valid.map((p) =>
-              p.southboundSzNet == null ? null : Number((p.southboundSzNet / 1e8).toFixed(2)),
-            ),
-            lineStyle: { color: c.teal, width: 1.5 },
-            itemStyle: { color: c.teal },
-          },
-        ],
-      }
-    },
+    (c: ChartColors) => buildSouthboundFlowOption(marketSeries ?? [], c),
     [marketSeries],
   )
 
@@ -687,7 +680,7 @@ export default function MarketFlowPage() {
                 key={opt.days}
                 type="button"
                 className={`mf-range-btn ${days === opt.days ? 'is-active' : ''}`}
-                onClick={() => setDays(opt.days)}
+                onClick={() => selectRange(opt.days)}
               >
                 {opt.label}
               </button>
@@ -714,7 +707,7 @@ export default function MarketFlowPage() {
               </button>
             </>
           )}
-          <button type="button" className="mf-btn" onClick={() => loadDashboard(days)} disabled={loading}>
+          <button type="button" className="mf-btn" onClick={() => loadDashboard(days, true)} disabled={loading}>
             刷新视图
           </button>
         </div>
@@ -725,7 +718,7 @@ export default function MarketFlowPage() {
       {error && (
         <div className="mf-error-banner" role="alert">
           <span>{error}</span>
-          <button type="button" className="mf-btn mf-btn-sm" onClick={() => loadDashboard(days)}>
+          <button type="button" className="mf-btn mf-btn-sm" onClick={() => loadDashboard(days, true)}>
             重试
           </button>
         </div>

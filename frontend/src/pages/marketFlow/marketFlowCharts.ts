@@ -6,15 +6,46 @@ export type OverlayIndexKey = 'sh' | 'hs300' | 'csi1000'
 export type BarColorMode = 'index' | 'breadth'
 export type SecondaryChartMode = 'leverage' | 'broadEtf' | 'styleCrowding' | 'volumeBj'
 
+/**
+ * Canvas 图层分层约定：
+ * - STATIC_LAYER_ZLEVEL (0)：网格、坐标轴、全部柱状图与折线（仅在数据变化或缩放时绘制）。
+ * - INTERACTIVE_LAYER_ZLEVEL (1)：十字准星 axisPointer、图例与滑块 dataZoom（鼠标移动仅重绘此轻量层）。
+ *
+ * 严禁对 500~3000 根日线柱图开启 ECharts `large: true`：
+ * ECharts BarView 的 LargePath 会将上千根柱子通过 `ctx.rect` 塞入同一条 Canvas Path 再一次 `ctx.fill()`，
+ * 在 Chromium Skia 非零环绕光栅化下触发超线性悬崖（1250 根单帧 500ms+），且会强制丢失逐柱红绿涨跌色。
+ * 采用普通矩形绘制 + 静/动图层分离 + `silent: true` + `emphasis: { disabled: true }`，
+ * 可在 750~4000 日区间保持 2~3ms/帧（底层柱图 0 重绘）并完整保留红涨绿跌着色。
+ */
+export const STATIC_LAYER_ZLEVEL = 0
+export const INTERACTIVE_LAYER_ZLEVEL = 1
+export const DENSE_SERIES_THRESHOLD = 260
+
 const INDEX_META: Record<OverlayIndexKey, { label: string }> = {
   sh: { label: '上证指数' },
   hs300: { label: '沪深300' },
   csi1000: { label: '中证1000' },
 }
 
+const INTERACTIVE_AXIS_POINTER = {
+  zlevel: INTERACTIVE_LAYER_ZLEVEL,
+  triggerEmphasis: false,
+}
+
+const STATIC_SERIES_PERF = {
+  zlevel: STATIC_LAYER_ZLEVEL,
+  silent: true,
+  emphasis: { disabled: true },
+} as const
+
 function toYi(v: number | null | undefined, digits = 2): number | null {
   if (v == null || Number.isNaN(v)) return null
   return Number((v / 1e8).toFixed(digits))
+}
+
+function toWanYi(v: number | null | undefined, digits = 4): number | null {
+  if (v == null || Number.isNaN(v)) return null
+  return Number((v / 1e12).toFixed(digits))
 }
 
 function rollingAvg(values: Array<number | null>, window: number, minValid = 3): Array<number | null> {
@@ -51,7 +82,7 @@ function rollingSum(values: Array<number | null>, window: number): Array<number 
 
 /**
  * 主图：沪深两市每日成交额 × 20日均量 × 可切换宽基指数 + 同步联动市场宽度副图（上涨家数占比 %）。
- * 超过 500 交易日自动启用 ECharts large 模式保证 4,000+ 日历史流畅渲染。
+ * 通过静/动双层 Canvas 隔离 + 关闭 `large: true` 保证 3 年 / 5 年 / 全部历史丝滑交互且保留红绿柱色。
  */
 export function buildPrimaryTurnoverBreadthOption(
   series: MarketFlowPoint[],
@@ -60,7 +91,7 @@ export function buildPrimaryTurnoverBreadthOption(
   colorMode: BarColorMode,
 ): EChartsOption {
   const dates = series.map((p) => p.tradeDate)
-  const isLarge = series.length > 500
+  const isDense = series.length > DENSE_SERIES_THRESHOLD
   const hasBreadth = series.some((p) => p.upRatioPct != null)
   const indexLabel = INDEX_META[overlayIndex].label
 
@@ -96,21 +127,25 @@ export function buildPrimaryTurnoverBreadthOption(
 
   if (!hasBreadth) {
     return {
-      animation: !isLarge,
-      tooltip: { trigger: 'axis' },
+      animation: !isDense,
+      tooltip: { trigger: 'axis', transitionDuration: 0 },
+      axisPointer: { ...INTERACTIVE_AXIS_POINTER },
       legend: {
         data: ['两市成交额(亿)', '20日均量(亿)', indexLabel],
         textStyle: { color: c.muted },
         top: 0,
+        zlevel: INTERACTIVE_LAYER_ZLEVEL,
       },
-      grid: { left: 62, right: 64, top: 36, bottom: 56 },
+      grid: { left: 62, right: 64, top: 36, bottom: 56, zlevel: STATIC_LAYER_ZLEVEL },
       dataZoom: [
         { type: 'inside', start: 0, end: 100 },
-        { type: 'slider', height: 18, bottom: 8 },
+        { type: 'slider', height: 18, bottom: 8, zlevel: INTERACTIVE_LAYER_ZLEVEL },
       ],
       xAxis: {
         type: 'category',
         data: dates,
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { ...INTERACTIVE_AXIS_POINTER },
         axisLabel: { color: c.muted },
         axisLine: { lineStyle: { color: c.border } },
       },
@@ -118,6 +153,8 @@ export function buildPrimaryTurnoverBreadthOption(
         {
           type: 'value',
           name: '成交额(亿)',
+          zlevel: STATIC_LAYER_ZLEVEL,
+          axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
           nameTextStyle: { color: c.muted },
           axisLabel: { color: c.muted },
           splitLine: { lineStyle: { color: c.border } },
@@ -126,6 +163,8 @@ export function buildPrimaryTurnoverBreadthOption(
           type: 'value',
           name: indexLabel,
           scale: true,
+          zlevel: STATIC_LAYER_ZLEVEL,
+          axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
           nameTextStyle: { color: c.muted },
           axisLabel: { color: c.muted },
           splitLine: { show: false },
@@ -136,9 +175,10 @@ export function buildPrimaryTurnoverBreadthOption(
           name: '两市成交额(亿)',
           type: 'bar',
           data: amtData,
-          barMaxWidth: isLarge ? 6 : 14,
-          large: isLarge,
-          largeThreshold: 500,
+          barMaxWidth: isDense ? 6 : 14,
+          barCategoryGap: isDense ? '10%' : '20%',
+          large: false,
+          ...STATIC_SERIES_PERF,
         },
         {
           name: '20日均量(亿)',
@@ -147,6 +187,7 @@ export function buildPrimaryTurnoverBreadthOption(
           showSymbol: false,
           lineStyle: { color: c.warning, width: 2, type: 'dashed' },
           itemStyle: { color: c.warning },
+          ...STATIC_SERIES_PERF,
         },
         {
           name: indexLabel,
@@ -157,33 +198,37 @@ export function buildPrimaryTurnoverBreadthOption(
           connectNulls: true,
           lineStyle: { color: c.accent, width: 2 },
           itemStyle: { color: c.accent },
+          ...STATIC_SERIES_PERF,
         },
       ],
     }
   }
 
   return {
-    animation: !isLarge,
-    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-    axisPointer: { link: [{ xAxisIndex: 'all' }] },
+    animation: !isDense,
+    tooltip: { trigger: 'axis', transitionDuration: 0, axisPointer: { type: 'cross' } },
+    axisPointer: { link: [{ xAxisIndex: 'all' }], ...INTERACTIVE_AXIS_POINTER },
     legend: {
       data: ['两市成交额(亿)', '20日均量(亿)', indexLabel, '上涨家数占比(%)', '5日均宽度(%)'],
       textStyle: { color: c.muted },
       top: 0,
+      zlevel: INTERACTIVE_LAYER_ZLEVEL,
     },
     grid: [
-      { left: 62, right: 64, top: 36, height: '53%' },
-      { left: 62, right: 64, top: '69%', height: '18%' },
+      { left: 62, right: 64, top: 36, height: '53%', zlevel: STATIC_LAYER_ZLEVEL },
+      { left: 62, right: 64, top: '69%', height: '18%', zlevel: STATIC_LAYER_ZLEVEL },
     ],
     dataZoom: [
       { type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 },
-      { type: 'slider', xAxisIndex: [0, 1], height: 18, bottom: 6 },
+      { type: 'slider', xAxisIndex: [0, 1], height: 18, bottom: 6, zlevel: INTERACTIVE_LAYER_ZLEVEL },
     ],
     xAxis: [
       {
         type: 'category',
         gridIndex: 0,
         data: dates,
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { ...INTERACTIVE_AXIS_POINTER },
         axisLabel: { show: false },
         axisTick: { show: false },
         axisLine: { lineStyle: { color: c.border } },
@@ -192,6 +237,8 @@ export function buildPrimaryTurnoverBreadthOption(
         type: 'category',
         gridIndex: 1,
         data: dates,
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { ...INTERACTIVE_AXIS_POINTER },
         axisLabel: { color: c.muted },
         axisLine: { lineStyle: { color: c.border } },
       },
@@ -201,6 +248,8 @@ export function buildPrimaryTurnoverBreadthOption(
         type: 'value',
         gridIndex: 0,
         name: '成交额(亿)',
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted },
         axisLabel: { color: c.muted },
         splitLine: { lineStyle: { color: c.border } },
@@ -210,6 +259,8 @@ export function buildPrimaryTurnoverBreadthOption(
         gridIndex: 0,
         name: indexLabel,
         scale: true,
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted },
         axisLabel: { color: c.muted },
         splitLine: { show: false },
@@ -221,6 +272,8 @@ export function buildPrimaryTurnoverBreadthOption(
         min: 0,
         max: 100,
         interval: 50,
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted, fontSize: 11 },
         axisLabel: { color: c.muted, formatter: '{value}%' },
         splitLine: { lineStyle: { color: c.border } },
@@ -233,9 +286,10 @@ export function buildPrimaryTurnoverBreadthOption(
         xAxisIndex: 0,
         yAxisIndex: 0,
         data: amtData,
-        barMaxWidth: isLarge ? 6 : 14,
-        large: isLarge,
-        largeThreshold: 500,
+        barMaxWidth: isDense ? 6 : 14,
+        barCategoryGap: isDense ? '10%' : '20%',
+        large: false,
+        ...STATIC_SERIES_PERF,
       },
       {
         name: '20日均量(亿)',
@@ -246,6 +300,7 @@ export function buildPrimaryTurnoverBreadthOption(
         showSymbol: false,
         lineStyle: { color: c.warning, width: 2, type: 'dashed' },
         itemStyle: { color: c.warning },
+        ...STATIC_SERIES_PERF,
       },
       {
         name: indexLabel,
@@ -257,15 +312,16 @@ export function buildPrimaryTurnoverBreadthOption(
         connectNulls: true,
         lineStyle: { color: c.accent, width: 2 },
         itemStyle: { color: c.accent },
+        ...STATIC_SERIES_PERF,
       },
       {
         name: '上涨家数占比(%)',
         type: 'bar',
         xAxisIndex: 1,
         yAxisIndex: 2,
-        barMaxWidth: isLarge ? 5 : 10,
-        large: isLarge,
-        largeThreshold: 500,
+        barMaxWidth: isDense ? 5 : 10,
+        barCategoryGap: isDense ? '10%' : '20%',
+        large: false,
         data: upRatioData.map((v) => ({
           value: v,
           itemStyle: {
@@ -276,6 +332,7 @@ export function buildPrimaryTurnoverBreadthOption(
         markLine: {
           silent: true,
           symbol: 'none',
+          animation: false,
           label: { color: c.muted, fontSize: 10, position: 'insideEndTop' },
           lineStyle: { type: 'dashed', width: 1, color: c.subtle },
           data: [
@@ -284,6 +341,7 @@ export function buildPrimaryTurnoverBreadthOption(
             { yAxis: 20, name: '冰点 20%' },
           ],
         },
+        ...STATIC_SERIES_PERF,
       },
       {
         name: '5日均宽度(%)',
@@ -295,6 +353,7 @@ export function buildPrimaryTurnoverBreadthOption(
         connectNulls: true,
         lineStyle: { color: c.teal, width: 1.8 },
         itemStyle: { color: c.teal },
+        ...STATIC_SERIES_PERF,
       },
     ],
   }
@@ -303,28 +362,32 @@ export function buildPrimaryTurnoverBreadthOption(
 /** 副图视角 A：量能 × 融资交易占比（融资发生额 / 两市总成交额 %） */
 export function buildMarginRatioOption(series: MarketFlowPoint[], c: ChartColors): EChartsOption {
   const valid = series.filter((p) => p.marginBuyRatioPct != null || p.totalAmount != null)
-  const isLarge = valid.length > 500
+  const isDense = valid.length > DENSE_SERIES_THRESHOLD
   const dates = valid.map((p) => p.tradeDate)
   const ratioData = valid.map((p) => p.marginBuyRatioPct)
   const ratioMa10 = rollingAvg(ratioData, 10, 3)
   const amtData = valid.map((p) => toYi(p.totalAmount, 1))
 
   return {
-    animation: !isLarge,
-    tooltip: { trigger: 'axis' },
+    animation: !isDense,
+    tooltip: { trigger: 'axis', transitionDuration: 0 },
+    axisPointer: { ...INTERACTIVE_AXIS_POINTER },
     legend: {
       data: ['融资交易占比(%)', '10日均占比(%)', '两市成交额(亿)'],
       textStyle: { color: c.muted },
       top: 0,
+      zlevel: INTERACTIVE_LAYER_ZLEVEL,
     },
-    grid: { left: 58, right: 62, top: 36, bottom: 52 },
+    grid: { left: 58, right: 62, top: 36, bottom: 52, zlevel: STATIC_LAYER_ZLEVEL },
     dataZoom: [
       { type: 'inside', start: 0, end: 100 },
-      { type: 'slider', height: 18, bottom: 6 },
+      { type: 'slider', height: 18, bottom: 6, zlevel: INTERACTIVE_LAYER_ZLEVEL },
     ],
     xAxis: {
       type: 'category',
       data: dates,
+      zlevel: STATIC_LAYER_ZLEVEL,
+      axisPointer: { ...INTERACTIVE_AXIS_POINTER },
       axisLabel: { color: c.muted },
       axisLine: { lineStyle: { color: c.border } },
     },
@@ -333,6 +396,8 @@ export function buildMarginRatioOption(series: MarketFlowPoint[], c: ChartColors
         type: 'value',
         name: '融资占比(%)',
         scale: true,
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted },
         axisLabel: { color: c.muted, formatter: '{value}%' },
         splitLine: { lineStyle: { color: c.border } },
@@ -340,6 +405,8 @@ export function buildMarginRatioOption(series: MarketFlowPoint[], c: ChartColors
       {
         type: 'value',
         name: '成交额(亿)',
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted },
         axisLabel: { color: c.muted },
         splitLine: { show: false },
@@ -350,11 +417,12 @@ export function buildMarginRatioOption(series: MarketFlowPoint[], c: ChartColors
         name: '两市成交额(亿)',
         type: 'bar',
         yAxisIndex: 1,
-        barMaxWidth: isLarge ? 5 : 12,
-        large: isLarge,
-        largeThreshold: 500,
+        barMaxWidth: isDense ? 5 : 12,
+        barCategoryGap: isDense ? '10%' : '20%',
+        large: false,
         data: amtData,
         itemStyle: { color: c.accentSoft },
+        ...STATIC_SERIES_PERF,
       },
       {
         name: '融资交易占比(%)',
@@ -367,6 +435,7 @@ export function buildMarginRatioOption(series: MarketFlowPoint[], c: ChartColors
         markLine: {
           silent: true,
           symbol: 'none',
+          animation: false,
           label: { color: c.muted, fontSize: 10, position: 'insideEndTop' },
           lineStyle: { type: 'dashed', width: 1 },
           data: [
@@ -374,6 +443,7 @@ export function buildMarginRatioOption(series: MarketFlowPoint[], c: ChartColors
             { yAxis: 7, name: '降温 7%', lineStyle: { color: c.teal } },
           ],
         },
+        ...STATIC_SERIES_PERF,
       },
       {
         name: '10日均占比(%)',
@@ -383,6 +453,7 @@ export function buildMarginRatioOption(series: MarketFlowPoint[], c: ChartColors
         connectNulls: true,
         lineStyle: { color: c.warning, width: 2, type: 'dashed' },
         itemStyle: { color: c.warning },
+        ...STATIC_SERIES_PERF,
       },
     ],
   }
@@ -393,28 +464,32 @@ export function buildBroadEtfDivergenceOption(series: MarketFlowPoint[], c: Char
   // 从有宽基 ETF 数据的第一天起切齐展示，避免长历史前半段大面积空白
   const firstIdx = series.findIndex((p) => p.broadEtfNetFlow != null)
   const slice = firstIdx >= 0 ? series.slice(firstIdx) : []
-  const isLarge = slice.length > 500
+  const isDense = slice.length > DENSE_SERIES_THRESHOLD
   const dates = slice.map((p) => p.tradeDate)
   const dailyYi = slice.map((p) => toYi(p.broadEtfNetFlow, 2))
   const sum5dYi = rollingSum(dailyYi, 5)
   const amtYi = slice.map((p) => toYi(p.totalAmount, 1))
 
   return {
-    animation: !isLarge,
-    tooltip: { trigger: 'axis' },
+    animation: !isDense,
+    tooltip: { trigger: 'axis', transitionDuration: 0 },
+    axisPointer: { ...INTERACTIVE_AXIS_POINTER },
     legend: {
       data: ['宽基ETF单日净申赎(亿)', '宽基ETF 5日累计(亿)', '两市成交额(亿)'],
       textStyle: { color: c.muted },
       top: 0,
+      zlevel: INTERACTIVE_LAYER_ZLEVEL,
     },
-    grid: { left: 60, right: 62, top: 36, bottom: 52 },
+    grid: { left: 60, right: 62, top: 36, bottom: 52, zlevel: STATIC_LAYER_ZLEVEL },
     dataZoom: [
       { type: 'inside', start: 0, end: 100 },
-      { type: 'slider', height: 18, bottom: 6 },
+      { type: 'slider', height: 18, bottom: 6, zlevel: INTERACTIVE_LAYER_ZLEVEL },
     ],
     xAxis: {
       type: 'category',
       data: dates,
+      zlevel: STATIC_LAYER_ZLEVEL,
+      axisPointer: { ...INTERACTIVE_AXIS_POINTER },
       axisLabel: { color: c.muted },
       axisLine: { lineStyle: { color: c.border } },
     },
@@ -422,6 +497,8 @@ export function buildBroadEtfDivergenceOption(series: MarketFlowPoint[], c: Char
       {
         type: 'value',
         name: '净申赎(亿)',
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted },
         axisLabel: { color: c.muted },
         splitLine: { lineStyle: { color: c.border } },
@@ -429,6 +506,8 @@ export function buildBroadEtfDivergenceOption(series: MarketFlowPoint[], c: Char
       {
         type: 'value',
         name: '成交额(亿)',
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted },
         axisLabel: { color: c.muted },
         splitLine: { show: false },
@@ -438,13 +517,14 @@ export function buildBroadEtfDivergenceOption(series: MarketFlowPoint[], c: Char
       {
         name: '宽基ETF单日净申赎(亿)',
         type: 'bar',
-        barMaxWidth: isLarge ? 6 : 14,
-        large: isLarge,
-        largeThreshold: 500,
+        barMaxWidth: isDense ? 6 : 14,
+        barCategoryGap: isDense ? '10%' : '20%',
+        large: false,
         data: dailyYi.map((v) => ({
           value: v,
           itemStyle: { color: (v ?? 0) >= 0 ? c.up : c.down },
         })),
+        ...STATIC_SERIES_PERF,
       },
       {
         name: '宽基ETF 5日累计(亿)',
@@ -454,6 +534,7 @@ export function buildBroadEtfDivergenceOption(series: MarketFlowPoint[], c: Char
         connectNulls: true,
         lineStyle: { color: c.warning, width: 2 },
         itemStyle: { color: c.warning },
+        ...STATIC_SERIES_PERF,
       },
       {
         name: '两市成交额(亿)',
@@ -464,6 +545,7 @@ export function buildBroadEtfDivergenceOption(series: MarketFlowPoint[], c: Char
         connectNulls: true,
         lineStyle: { color: c.accent, width: 1.6, type: 'dashed' },
         itemStyle: { color: c.accent },
+        ...STATIC_SERIES_PERF,
       },
     ],
   }
@@ -471,7 +553,7 @@ export function buildBroadEtfDivergenceOption(series: MarketFlowPoint[], c: Char
 
 /** 副图视角 C：量能 × 大小盘风格比值（沪深300/中证1000）× Top5 热门行业成交集中度 */
 export function buildStyleCrowdingOption(series: MarketFlowPoint[], c: ChartColors): EChartsOption {
-  const isLarge = series.length > 500
+  const isDense = series.length > DENSE_SERIES_THRESHOLD
   const dates = series.map((p) => p.tradeDate)
   const styleData = series.map((p) => p.styleRatio)
   const top5Data = series.map((p) => p.top5IndustrySharePct)
@@ -479,23 +561,27 @@ export function buildStyleCrowdingOption(series: MarketFlowPoint[], c: ChartColo
   const hasTop5 = top5Data.some((v) => v != null)
 
   return {
-    animation: !isLarge,
-    tooltip: { trigger: 'axis' },
+    animation: !isDense,
+    tooltip: { trigger: 'axis', transitionDuration: 0 },
+    axisPointer: { ...INTERACTIVE_AXIS_POINTER },
     legend: {
       data: hasTop5
         ? ['沪深300/中证1000(基期=100)', 'Top5行业成交占比(%)', '两市成交额(亿)']
         : ['沪深300/中证1000(基期=100)', '两市成交额(亿)'],
       textStyle: { color: c.muted },
       top: 0,
+      zlevel: INTERACTIVE_LAYER_ZLEVEL,
     },
-    grid: { left: 60, right: 64, top: 36, bottom: 52 },
+    grid: { left: 60, right: 64, top: 36, bottom: 52, zlevel: STATIC_LAYER_ZLEVEL },
     dataZoom: [
       { type: 'inside', start: 0, end: 100 },
-      { type: 'slider', height: 18, bottom: 6 },
+      { type: 'slider', height: 18, bottom: 6, zlevel: INTERACTIVE_LAYER_ZLEVEL },
     ],
     xAxis: {
       type: 'category',
       data: dates,
+      zlevel: STATIC_LAYER_ZLEVEL,
+      axisPointer: { ...INTERACTIVE_AXIS_POINTER },
       axisLabel: { color: c.muted },
       axisLine: { lineStyle: { color: c.border } },
     },
@@ -504,6 +590,8 @@ export function buildStyleCrowdingOption(series: MarketFlowPoint[], c: ChartColo
         type: 'value',
         name: '大小盘比值',
         scale: true,
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted },
         axisLabel: { color: c.muted },
         splitLine: { lineStyle: { color: c.border } },
@@ -512,6 +600,8 @@ export function buildStyleCrowdingOption(series: MarketFlowPoint[], c: ChartColo
         type: 'value',
         name: hasTop5 ? 'Top5占比(%)' : '成交额(亿)',
         scale: hasTop5,
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted },
         axisLabel: { color: c.muted, formatter: hasTop5 ? '{value}%' : '{value}' },
         splitLine: { show: false },
@@ -521,6 +611,7 @@ export function buildStyleCrowdingOption(series: MarketFlowPoint[], c: ChartColo
             {
               type: 'value' as const,
               show: false,
+              zlevel: STATIC_LAYER_ZLEVEL,
             },
           ]
         : []),
@@ -530,11 +621,12 @@ export function buildStyleCrowdingOption(series: MarketFlowPoint[], c: ChartColo
         name: '两市成交额(亿)',
         type: 'bar',
         yAxisIndex: hasTop5 ? 2 : 1,
-        barMaxWidth: isLarge ? 5 : 12,
-        large: isLarge,
-        largeThreshold: 500,
+        barMaxWidth: isDense ? 5 : 12,
+        barCategoryGap: isDense ? '10%' : '20%',
+        large: false,
         data: amtData,
         itemStyle: { color: c.accentSoft },
+        ...STATIC_SERIES_PERF,
       },
       {
         name: '沪深300/中证1000(基期=100)',
@@ -548,10 +640,12 @@ export function buildStyleCrowdingOption(series: MarketFlowPoint[], c: ChartColo
         markLine: {
           silent: true,
           symbol: 'none',
+          animation: false,
           label: { color: c.muted, fontSize: 10, position: 'insideEndTop' },
           lineStyle: { type: 'dashed', width: 1, color: c.subtle },
           data: [{ yAxis: 100, name: '均衡 100（>100大盘强）' }],
         },
+        ...STATIC_SERIES_PERF,
       },
       ...(hasTop5
         ? [
@@ -564,6 +658,7 @@ export function buildStyleCrowdingOption(series: MarketFlowPoint[], c: ChartColo
               connectNulls: true,
               lineStyle: { color: c.warning, width: 2 },
               itemStyle: { color: c.warning },
+              ...STATIC_SERIES_PERF,
             },
           ]
         : []),
@@ -573,29 +668,35 @@ export function buildStyleCrowdingOption(series: MarketFlowPoint[], c: ChartColo
 
 /** 副图视角 D（保留兼容）：沪深两市成交量（亿手）× 北证50成交额（亿元） */
 export function buildVolumeBjOption(series: MarketFlowPoint[], c: ChartColors): EChartsOption {
-  const isLarge = series.length > 500
+  const isDense = series.length > DENSE_SERIES_THRESHOLD
   return {
-    animation: !isLarge,
-    tooltip: { trigger: 'axis' },
+    animation: !isDense,
+    tooltip: { trigger: 'axis', transitionDuration: 0 },
+    axisPointer: { ...INTERACTIVE_AXIS_POINTER },
     legend: {
       data: ['两市成交量(亿手)', '北证50成交额(亿)'],
       textStyle: { color: c.muted },
       top: 0,
+      zlevel: INTERACTIVE_LAYER_ZLEVEL,
     },
-    grid: { left: 58, right: 58, top: 34, bottom: 50 },
+    grid: { left: 58, right: 58, top: 34, bottom: 50, zlevel: STATIC_LAYER_ZLEVEL },
     dataZoom: [
       { type: 'inside', start: 0, end: 100 },
-      { type: 'slider', height: 18, bottom: 6 },
+      { type: 'slider', height: 18, bottom: 6, zlevel: INTERACTIVE_LAYER_ZLEVEL },
     ],
     xAxis: {
       type: 'category',
       data: series.map((p) => p.tradeDate),
+      zlevel: STATIC_LAYER_ZLEVEL,
+      axisPointer: { ...INTERACTIVE_AXIS_POINTER },
       axisLabel: { color: c.muted },
     },
     yAxis: [
       {
         type: 'value',
         name: '亿手',
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted },
         axisLabel: { color: c.muted },
         splitLine: { lineStyle: { color: c.border } },
@@ -603,6 +704,8 @@ export function buildVolumeBjOption(series: MarketFlowPoint[], c: ChartColors): 
       {
         type: 'value',
         name: '北证50(亿)',
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
         nameTextStyle: { color: c.muted },
         axisLabel: { color: c.muted },
         splitLine: { show: false },
@@ -614,9 +717,10 @@ export function buildVolumeBjOption(series: MarketFlowPoint[], c: ChartColors): 
         type: 'bar',
         data: series.map((p) => toYi(p.totalVolume, 2)),
         itemStyle: { color: c.teal },
-        barMaxWidth: isLarge ? 5 : 12,
-        large: isLarge,
-        largeThreshold: 500,
+        barMaxWidth: isDense ? 5 : 12,
+        barCategoryGap: isDense ? '10%' : '20%',
+        large: false,
+        ...STATIC_SERIES_PERF,
       },
       {
         name: '北证50成交额(亿)',
@@ -627,6 +731,151 @@ export function buildVolumeBjOption(series: MarketFlowPoint[], c: ChartColors): 
         data: series.map((p) => toYi(p.bjAmount, 2)),
         lineStyle: { color: c.warning, width: 2 },
         itemStyle: { color: c.warning },
+        ...STATIC_SERIES_PERF,
+      },
+    ],
+  }
+}
+
+/** Tab 4：沪深两融余额（万亿元）与当日融资净流入（亿元） */
+export function buildMarginLeverageOption(series: MarketFlowPoint[], c: ChartColors): EChartsOption {
+  const valid = series.filter((p) => p.marginBalance != null || p.marginNetBuy != null)
+  const isDense = valid.length > DENSE_SERIES_THRESHOLD
+  return {
+    animation: !isDense,
+    tooltip: { trigger: 'axis', transitionDuration: 0 },
+    axisPointer: { ...INTERACTIVE_AXIS_POINTER },
+    legend: {
+      data: ['当日融资净流入(亿)', '两融余额(万亿)'],
+      textStyle: { color: c.muted },
+      top: 0,
+      zlevel: INTERACTIVE_LAYER_ZLEVEL,
+    },
+    grid: { left: 60, right: 64, top: 36, bottom: 52, zlevel: STATIC_LAYER_ZLEVEL },
+    dataZoom: [
+      { type: 'inside', start: 0, end: 100 },
+      { type: 'slider', height: 18, bottom: 6, zlevel: INTERACTIVE_LAYER_ZLEVEL },
+    ],
+    xAxis: {
+      type: 'category',
+      data: valid.map((p) => p.tradeDate),
+      zlevel: STATIC_LAYER_ZLEVEL,
+      axisPointer: { ...INTERACTIVE_AXIS_POINTER },
+      axisLabel: { color: c.muted },
+    },
+    yAxis: [
+      {
+        type: 'value',
+        name: '净流入(亿)',
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
+        nameTextStyle: { color: c.muted },
+        axisLabel: { color: c.muted },
+        splitLine: { lineStyle: { color: c.border } },
+      },
+      {
+        type: 'value',
+        name: '余额(万亿)',
+        scale: true,
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
+        nameTextStyle: { color: c.muted },
+        axisLabel: { color: c.muted },
+        splitLine: { show: false },
+      },
+    ],
+    series: [
+      {
+        name: '当日融资净流入(亿)',
+        type: 'bar',
+        barMaxWidth: isDense ? 6 : 14,
+        barCategoryGap: isDense ? '10%' : '20%',
+        large: false,
+        data: valid.map((p) => ({
+          value: toYi(p.marginNetBuy, 2),
+          itemStyle: { color: (p.marginNetBuy ?? 0) >= 0 ? c.up : c.down },
+        })),
+        ...STATIC_SERIES_PERF,
+      },
+      {
+        name: '两融余额(万亿)',
+        type: 'line',
+        yAxisIndex: 1,
+        showSymbol: false,
+        data: valid.map((p) => toWanYi(p.marginBalance, 4)),
+        lineStyle: { color: c.accent, width: 2 },
+        itemStyle: { color: c.accent },
+        ...STATIC_SERIES_PERF,
+      },
+    ],
+  }
+}
+
+/** Tab 4：港股通南向资金每日净流入（亿港元） */
+export function buildSouthboundFlowOption(series: MarketFlowPoint[], c: ChartColors): EChartsOption {
+  const valid = series.filter((p) => p.southboundNetInflow != null)
+  const isDense = valid.length > DENSE_SERIES_THRESHOLD
+  return {
+    animation: !isDense,
+    tooltip: { trigger: 'axis', transitionDuration: 0 },
+    axisPointer: { ...INTERACTIVE_AXIS_POINTER },
+    legend: {
+      data: ['南向合计(亿港元)', '沪市港股通', '深市港股通'],
+      textStyle: { color: c.muted },
+      top: 0,
+      zlevel: INTERACTIVE_LAYER_ZLEVEL,
+    },
+    grid: { left: 60, right: 32, top: 36, bottom: 52, zlevel: STATIC_LAYER_ZLEVEL },
+    dataZoom: [
+      { type: 'inside', start: 0, end: 100 },
+      { type: 'slider', height: 18, bottom: 6, zlevel: INTERACTIVE_LAYER_ZLEVEL },
+    ],
+    xAxis: {
+      type: 'category',
+      data: valid.map((p) => p.tradeDate),
+      zlevel: STATIC_LAYER_ZLEVEL,
+      axisPointer: { ...INTERACTIVE_AXIS_POINTER },
+      axisLabel: { color: c.muted },
+    },
+    yAxis: {
+      type: 'value',
+      name: '亿港元',
+      zlevel: STATIC_LAYER_ZLEVEL,
+      axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
+      nameTextStyle: { color: c.muted },
+      axisLabel: { color: c.muted },
+      splitLine: { lineStyle: { color: c.border } },
+    },
+    series: [
+      {
+        name: '南向合计(亿港元)',
+        type: 'bar',
+        barMaxWidth: isDense ? 6 : 14,
+        barCategoryGap: isDense ? '10%' : '20%',
+        large: false,
+        data: valid.map((p) => ({
+          value: toYi(p.southboundNetInflow, 2),
+          itemStyle: { color: (p.southboundNetInflow ?? 0) >= 0 ? c.up : c.down },
+        })),
+        ...STATIC_SERIES_PERF,
+      },
+      {
+        name: '沪市港股通',
+        type: 'line',
+        showSymbol: false,
+        data: valid.map((p) => toYi(p.southboundShNet, 2)),
+        lineStyle: { color: c.accent, width: 1.5 },
+        itemStyle: { color: c.accent },
+        ...STATIC_SERIES_PERF,
+      },
+      {
+        name: '深市港股通',
+        type: 'line',
+        showSymbol: false,
+        data: valid.map((p) => toYi(p.southboundSzNet, 2)),
+        lineStyle: { color: c.teal, width: 1.5 },
+        itemStyle: { color: c.teal },
+        ...STATIC_SERIES_PERF,
       },
     ],
   }

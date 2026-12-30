@@ -3,6 +3,7 @@ package com.ai.daily.marketflow;
 import com.ai.daily.dto.Result;
 import com.ai.daily.marketflow.MarketFlowDTO.EtfFlowHistoryView;
 import com.ai.daily.marketflow.MarketFlowDTO.LedgerDashboard;
+import com.ai.daily.marketflow.MarketFlowDTO.MarketOverview;
 import com.ai.daily.marketflow.MarketFlowDTO.SectorTrendView;
 import com.ai.daily.marketflow.MarketFlowDTO.SyncReport;
 import com.ai.daily.security.SecurityUtils;
@@ -43,6 +44,19 @@ public class MarketFlowController {
         } catch (RuntimeException e) {
             log.error("读取成交与资金流看板失败", e);
             return Result.error(500, "读取成交与资金流账本失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/market")
+    public Result<MarketOverview> marketOverview(@RequestParam(value = "days", defaultValue = "120") int days) {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "成交与资金流账本仅管理员和公开 Demo 可见");
+        }
+        try {
+            return Result.ok(service.marketOverview(days));
+        } catch (RuntimeException e) {
+            log.error("读取成交量区间序列失败 days={}", days, e);
+            return Result.error(500, "读取成交量区间数据失败：" + e.getMessage());
         }
     }
 
