@@ -311,6 +311,18 @@
   color: var(--kterm-ma60);
 }
 
+.mp-kterm-shell .is-ma120 {
+  color: var(--kterm-ma120);
+}
+
+.mp-kterm-shell .is-ma250 {
+  color: var(--kterm-ma250);
+}
+
+.mp-kterm-shell .is-ma-extra {
+  color: var(--kterm-ma-extra);
+}
+
 /* 中央主看盘区 */
 .mp-kterm-main {
   display: flex;
@@ -569,6 +581,277 @@
 
 .mp-kterm-ma-swatch.is-cost {
   background: var(--kterm-amber);
+}
+
+/* 自定义均线周期弹出面板 */
+.mp-kterm-ma-custom-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.mp-kterm-ma-custom-btn {
+  padding: 2px 8px;
+  border: 1px solid var(--kterm-border);
+  background: var(--kterm-surface);
+  color: var(--kterm-text-2);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.mp-kterm-ma-custom-btn:hover,
+.mp-kterm-ma-custom-btn.is-active {
+  border-color: var(--kterm-active-border);
+  background: var(--kterm-active-bg);
+  color: var(--kterm-text);
+}
+
+.mp-kterm-ma-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  width: 288px;
+  padding: 10px 11px;
+  border: 1px solid var(--kterm-border-strong);
+  border-radius: 10px;
+  background: var(--kterm-surface);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mp-kterm-ma-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--kterm-text);
+}
+
+.mp-kterm-ma-pop-reset {
+  padding: 2px 7px;
+  border: 1px solid var(--kterm-border);
+  border-radius: 5px;
+  background: var(--kterm-surface-2);
+  color: var(--kterm-text-2);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mp-kterm-ma-pop-reset:hover {
+  border-color: var(--kterm-active-border);
+  color: var(--kterm-text);
+}
+
+.mp-kterm-ma-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.mp-kterm-ma-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px solid var(--kterm-border);
+  border-radius: 6px;
+  background: var(--kterm-bg-canvas);
+  font-size: 11.8px;
+}
+
+.mp-kterm-ma-pop-row input[type='checkbox'] {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  accent-color: var(--kterm-active-border);
+  cursor: pointer;
+}
+
+.mp-kterm-ma-pop-prefix {
+  font-weight: 700;
+  font-size: 11.2px;
+}
+
+.mp-kterm-ma-pop-input {
+  width: 58px;
+  padding: 2px 5px;
+  border: 1px solid var(--kterm-border-strong);
+  border-radius: 5px;
+  background: var(--kterm-surface);
+  color: var(--kterm-text);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+}
+
+.mp-kterm-ma-pop-input:focus {
+  border-color: var(--kterm-active-border);
+}
+
+.mp-kterm-ma-pop-unit {
+  color: var(--kterm-muted);
+  font-size: 11px;
+}
+
+.mp-kterm-ma-pop-price {
+  margin-left: auto;
+  font-size: 11.8px;
+  font-weight: 680;
+}
+
+.mp-kterm-ma-pop-del {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--kterm-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mp-kterm-ma-pop-del:hover:not(:disabled) {
+  border-color: var(--kterm-border-strong);
+  background: var(--kterm-up-soft);
+  color: var(--kterm-up);
+}
+
+.mp-kterm-ma-pop-del:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.mp-kterm-ma-pop-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mp-kterm-ma-pop-add-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--kterm-border-strong);
+  border-radius: 6px;
+  background: var(--kterm-bg-canvas);
+  color: var(--kterm-text);
+  font-size: 11.8px;
+  font-family: inherit;
+  outline: none;
+}
+
+.mp-kterm-ma-pop-add-input:focus {
+  border-color: var(--kterm-active-border);
+}
+
+.mp-kterm-ma-pop-add-btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--kterm-active-border);
+  border-radius: 6px;
+  background: var(--kterm-active-bg);
+  color: var(--kterm-text);
+  font-size: 11.5px;
+  font-weight: 650;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mp-kterm-ma-pop-add-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mp-kterm-ma-pop-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.mp-kterm-ma-pop-preset-lbl {
+  color: var(--kterm-muted);
+  font-size: 11px;
+  margin-right: 2px;
+}
+
+.mp-kterm-ma-preset-chip {
+  padding: 2px 7px;
+  border: 1px solid var(--kterm-border);
+  border-radius: 999px;
+  background: var(--kterm-surface-2);
+  color: var(--kterm-text-2);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mp-kterm-ma-preset-chip:hover {
+  border-color: var(--kterm-active-border);
+  color: var(--kterm-text);
+}
+
+.mp-kterm-ma-preset-chip.is-active {
+  border-color: var(--kterm-active-border);
+  background: var(--kterm-active-bg);
+  color: var(--kterm-text);
+  font-weight: 660;
+}
+
+.mp-kterm-ma-pop-err {
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--kterm-up-soft);
+  color: var(--kterm-up);
+  font-size: 11.2px;
+}
+
+.mp-kterm-ma-pop-tip {
+  color: var(--kterm-muted);
+  font-size: 10.8px;
+}
+
+/* HUD 均线价格胶囊按钮（支持点击锚定均线价位测距/设击球位） */
+.mp-kterm-hud-ma-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  font-size: 11.6px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.mp-kterm-hud-ma-btn:hover:not(:disabled) {
+  border-color: var(--kterm-border-strong);
+  background: var(--kterm-surface-2);
+}
+
+.mp-kterm-hud-ma-btn.is-pinned {
+  border-color: var(--kterm-amber-border);
+  background: var(--kterm-amber-bg);
+}
+
+.mp-kterm-hud-ma-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mp-kterm-hud-ma-btn strong {
+  font-weight: 700;
 }
 
 /* 同步或异常提示横幅 */

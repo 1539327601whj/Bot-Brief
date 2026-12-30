@@ -39,6 +39,7 @@ import {
   alignDualFlowAxisBounds,
   computeBetweenBarsStats,
   computeHorizonRangeStats,
+  computeMaSeriesMap,
   computePriceDistance,
   computeSinceBarStats,
   computeTightFlowAxisBounds,
@@ -56,6 +57,24 @@ import {
   type KlineWindowPreset,
   type TerminalBar,
 } from '../utils/globalKlineTransform'
+import {
+  MA_MAX_COUNT,
+  MA_MAX_PERIOD,
+  MA_MIN_PERIOD,
+  MA_QUICK_PRESETS,
+  MA_STORAGE_KEY,
+  addCustomMaPeriod,
+  cloneDefaultMaConfigs,
+  getMaColorSpec,
+  removeMaPeriod,
+  sanitizeMaConfigs,
+  setMaVisibility,
+  toggleAllMaVisibility,
+  toggleQuickMaPreset,
+  updateMaPeriod,
+  type MaConfigItem,
+} from '../utils/klineMaConfig'
+import { safeGetJson, safeSetItem } from '../utils/safeStorage'
 import './MarketKlineTerminal.css'
 
 echarts.use([
@@ -127,6 +146,9 @@ interface TerminalPalette {
   ma20: string
   ma40: string
   ma60: string
+  ma120: string
+  ma250: string
+  maExtra: string
   zoomFill: string
   zoomLine: string
   crosshair: string
@@ -147,20 +169,6 @@ const WINDOW_PRESETS: { key: KlineWindowPreset; label: string }[] = [
   { key: '2y', label: '2年' },
   { key: '1y', label: '1年' },
   { key: '120', label: '120根' },
-]
-
-interface MaToggleSpec {
-  key: 'ma5' | 'ma10' | 'ma20' | 'ma40' | 'ma60'
-  label: string
-  cssClass: string
-}
-
-const MA_TOGGLES: MaToggleSpec[] = [
-  { key: 'ma5', label: '5', cssClass: 'is-ma5' },
-  { key: 'ma10', label: '10', cssClass: 'is-ma10' },
-  { key: 'ma20', label: '20', cssClass: 'is-ma20' },
-  { key: 'ma40', label: '40', cssClass: 'is-ma40' },
-  { key: 'ma60', label: '60', cssClass: 'is-ma60' },
 ]
 
 function pctTone(v: number | null | undefined): string {
@@ -269,6 +277,9 @@ function readTerminalPalette(el: HTMLElement): TerminalPalette {
     ma20: v('--kterm-ma20'),
     ma40: v('--kterm-ma40'),
     ma60: v('--kterm-ma60'),
+    ma120: v('--kterm-ma120'),
+    ma250: v('--kterm-ma250'),
+    maExtra: v('--kterm-ma-extra'),
     zoomFill: v('--kterm-zoom-fill'),
     zoomLine: v('--kterm-zoom-line'),
     crosshair: v('--kterm-crosshair'),
@@ -309,34 +320,103 @@ export default function MarketKlineTerminal({
   const [searchingRemote, setSearchingRemote] = useState(false)
   const [timeframe, setTimeframe] = useState<KlineTimeframe>('day')
   const [windowPreset, setWindowPreset] = useState<KlineWindowPreset>('1y')
-  const [visibleMa, setVisibleMa] = useState<Record<MaToggleSpec['key'], boolean>>({
-    ma5: true,
-    ma10: true,
-    ma20: true,
-    ma40: true,
-    ma60: true,
-  })
-  const lastVisibleMaRef = useRef<Record<MaToggleSpec['key'], boolean>>({
-    ma5: true,
-    ma10: true,
-    ma20: true,
-    ma40: true,
-    ma60: true,
-  })
-  const anyMaVisible = MA_TOGGLES.some(m => visibleMa[m.key])
+  const [maConfigs, setMaConfigs] = useState<MaConfigItem[]>(() =>
+    sanitizeMaConfigs(safeGetJson<MaConfigItem[]>(MA_STORAGE_KEY)),
+  )
+  const savedVisibleMaPeriodsRef = useRef<Set<number>>(
+    new Set(maConfigs.filter(m => m.visible).map(m => m.period)),
+  )
+  const [maEditorOpen, setMaEditorOpen] = useState(false)
+  const [newMaInput, setNewMaInput] = useState('')
+  const [maEditDrafts, setMaEditDrafts] = useState<Record<number, string>>({})
+  const [maEditorError, setMaEditorError] = useState('')
+  const maEditorWrapRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    safeSetItem(MA_STORAGE_KEY, JSON.stringify(maConfigs))
+  }, [maConfigs])
+
+  useEffect(() => {
+    if (!maEditorOpen) return
+    const onDocDown = (e: MouseEvent) => {
+      const t = e.target as Node | null
+      if (maEditorWrapRef.current?.contains(t)) return
+      setMaEditorOpen(false)
+      setMaEditorError('')
+      setMaEditDrafts({})
+    }
+    document.addEventListener('mousedown', onDocDown)
+    return () => document.removeEventListener('mousedown', onDocDown)
+  }, [maEditorOpen])
+
+  const anyMaVisible = maConfigs.some(m => m.visible)
   const handleToggleAllMa = useCallback(() => {
-    setVisibleMa(prev => {
-      const hasAny = MA_TOGGLES.some(m => prev[m.key])
-      if (hasAny) {
-        lastVisibleMaRef.current = { ...prev }
-        return { ma5: false, ma10: false, ma20: false, ma40: false, ma60: false }
-      }
-      const saved = lastVisibleMaRef.current
-      const savedHasAny = MA_TOGGLES.some(m => saved[m.key])
-      return savedHasAny
-        ? { ...saved }
-        : { ma5: true, ma10: true, ma20: true, ma40: true, ma60: true }
+    setMaConfigs(prev => {
+      const { next, nextSavedPeriods } = toggleAllMaVisibility(prev, savedVisibleMaPeriodsRef.current)
+      savedVisibleMaPeriodsRef.current = nextSavedPeriods
+      return next
     })
+  }, [])
+  const handleAddCustomMa = useCallback(() => {
+    const res = addCustomMaPeriod(maConfigs, newMaInput)
+    if (res.error) {
+      setMaEditorError(res.error)
+      return
+    }
+    setMaConfigs(res.next)
+    setNewMaInput('')
+    setMaEditorError('')
+  }, [maConfigs, newMaInput])
+  const handleCommitMaPeriodEdit = useCallback(
+    (oldPeriod: number) => {
+      const draft = maEditDrafts[oldPeriod]
+      if (draft === undefined) return
+      const res = updateMaPeriod(maConfigs, oldPeriod, draft)
+      if (res.error) {
+        setMaEditorError(res.error)
+        return
+      }
+      setMaConfigs(res.next)
+      setMaEditorError('')
+      setMaEditDrafts(prev => {
+        const copy = { ...prev }
+        delete copy[oldPeriod]
+        return copy
+      })
+    },
+    [maConfigs, maEditDrafts],
+  )
+  const handleRemoveMa = useCallback(
+    (period: number) => {
+      const res = removeMaPeriod(maConfigs, period)
+      if (res.error) {
+        setMaEditorError(res.error)
+        return
+      }
+      setMaConfigs(res.next)
+      setMaEditorError('')
+    },
+    [maConfigs],
+  )
+  const handleTogglePresetMa = useCallback(
+    (period: number) => {
+      const res = toggleQuickMaPreset(maConfigs, period)
+      if (res.error) {
+        setMaEditorError(res.error)
+        return
+      }
+      setMaConfigs(res.next)
+      setMaEditorError('')
+    },
+    [maConfigs],
+  )
+  const handleResetDefaultMa = useCallback(() => {
+    const defaults = cloneDefaultMaConfigs()
+    setMaConfigs(defaults)
+    savedVisibleMaPeriodsRef.current = new Set(defaults.map(d => d.period))
+    setMaEditDrafts({})
+    setNewMaInput('')
+    setMaEditorError('')
   }, [])
   const [showSubPane, setShowSubPane] = useState(true)
   const [showFlowPane, setShowFlowPane] = useState(true)
@@ -549,6 +629,10 @@ export default function MarketKlineTerminal({
     () => buildTerminalBars(data?.bars ?? [], timeframe),
     [data?.bars, timeframe],
   )
+  const maSeriesMap = useMemo(
+    () => computeMaSeriesMap(bars, maConfigs.map(m => m.period)),
+    [bars, maConfigs],
+  )
   const capitalFlow = data?.capitalFlow ?? null
   const flowSupported = Boolean(capitalFlow?.supported)
   const renderFlowPane = flowSupported && showFlowPane
@@ -644,17 +728,33 @@ export default function MarketKlineTerminal({
 
   const latestBar: TerminalBar | null = bars.length > 0 ? bars[bars.length - 1] : null
   const pinnedIndex: number | null =
-    pinnedAnchor !== null && pinnedAnchor.index >= 0 && pinnedAnchor.index < bars.length
+    pinnedAnchor !== null &&
+    Number.isInteger(pinnedAnchor.index) &&
+    pinnedAnchor.index >= 0 &&
+    pinnedAnchor.index < bars.length
       ? pinnedAnchor.index
       : null
-  const activeIndex: number =
-    hoverIndex !== null && hoverIndex >= 0 && hoverIndex < bars.length
+  const safeHoverIndex: number | null =
+    hoverIndex !== null && Number.isInteger(hoverIndex) && hoverIndex >= 0 && hoverIndex < bars.length
       ? hoverIndex
+      : null
+  const activeIndex: number =
+    safeHoverIndex !== null
+      ? safeHoverIndex
       : pinnedIndex !== null
         ? pinnedIndex
         : bars.length - 1
   const activeBar: TerminalBar | null =
     activeIndex >= 0 && activeIndex < bars.length ? bars[activeIndex] : latestBar
+  const activeMaValues = useMemo(() => {
+    const out = new Map<number, number | null>()
+    for (const m of maConfigs) {
+      const series = maSeriesMap.get(m.period)
+      const val = series && activeIndex >= 0 && activeIndex < series.length ? series[activeIndex] : null
+      out.set(m.period, val ?? null)
+    }
+    return out
+  }, [maConfigs, maSeriesMap, activeIndex])
   const isShowingLatest = activeBar !== null && latestBar !== null && activeIndex === bars.length - 1
   const activeTfMeta = TIMEFRAMES.find(t => t.key === timeframe) ?? TIMEFRAMES[0]
   const pinnedBar: TerminalBar | null =
@@ -986,7 +1086,12 @@ export default function MarketKlineTerminal({
         return
       }
       if (e.key === 'Escape') {
-        if (pinnedAnchorRef.current !== null) {
+        if (maEditorOpen) {
+          e.preventDefault()
+          setMaEditorOpen(false)
+          setMaEditorError('')
+          setMaEditDrafts({})
+        } else if (pinnedAnchorRef.current !== null) {
           e.preventDefault()
           setPinnedAnchor(null)
         } else if (isFullscreen) {
@@ -1037,6 +1142,7 @@ export default function MarketKlineTerminal({
     activeCode,
     activeKey,
     mode,
+    maEditorOpen,
     isFullscreen,
     isMaximized,
     filteredItems,
@@ -1057,9 +1163,11 @@ export default function MarketKlineTerminal({
       const e = evt as {
         axesInfo?: Array<{ axisDim?: string; axisIndex?: number; value?: number }>
       }
-      const xInfo = e?.axesInfo?.find(a => a.axisDim === 'x') ?? e?.axesInfo?.[0]
+      // 严禁回退到 axesInfo[0]：鼠标移近纵轴时 axesInfo[0] 可能是 Y 轴价位浮点值（如 0.502），
+      // 误写入 hoverIndex 会导致 bars[0.502] 为 undefined、整条 OHLC 与均线价格 HUD 消失。
+      const xInfo = e?.axesInfo?.find(a => a.axisDim === 'x')
       const idx = xInfo?.value
-      if (typeof idx === 'number' && idx >= 0 && idx < barsLengthRef.current) {
+      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < barsLengthRef.current) {
         setHoverIndex(idx)
       }
     })
@@ -1617,25 +1725,19 @@ export default function MarketKlineTerminal({
         },
       ]
 
-      const maLineDefs: { key: MaToggleSpec['key']; name: string; color: string }[] = [
-        { key: 'ma5', name: 'MA5', color: p.ma5 },
-        { key: 'ma10', name: 'MA10', color: p.ma10 },
-        { key: 'ma20', name: 'MA20', color: p.ma20 },
-        { key: 'ma40', name: 'MA40', color: p.ma40 },
-        { key: 'ma60', name: 'MA60', color: p.ma60 },
-      ]
-
-      for (const m of maLineDefs) {
-        if (!visibleMa[m.key]) continue
+      for (const m of maConfigs) {
+        if (!m.visible) continue
+        const colorSpec = getMaColorSpec(m.colorSlot)
+        const maValues = maSeriesMap.get(m.period) ?? []
         series.push({
-          name: m.name,
+          name: `MA${m.period}`,
           type: 'line',
           xAxisIndex: 0,
           yAxisIndex: 0,
-          data: bars.map(b => b[m.key]),
+          data: maValues,
           showSymbol: false,
           smooth: false,
-          lineStyle: { width: 1.15, color: m.color },
+          lineStyle: { width: 1.15, color: p[colorSpec.paletteKey] },
           emphasis: { disabled: true },
         })
       }
@@ -1780,7 +1882,8 @@ export default function MarketKlineTerminal({
     showPeBand,
     timeframe,
     windowPreset,
-    visibleMa,
+    maConfigs,
+    maSeriesMap,
     showSubPane,
     renderFlowPane,
     flowScaleMode,
@@ -2215,25 +2318,196 @@ export default function MarketKlineTerminal({
               onClick={handleToggleAllMa}
               title={
                 anyMaVisible
-                  ? '一键隐藏 5/10/20/40/60 全部均线（切换为裸 K 视图，记忆当前勾选）'
+                  ? `一键隐藏当前 ${maConfigs.map(m => m.period).join('/')} 全部均线（切换为裸 K 视图，记忆当前勾选）`
                   : '一键恢复之前勾选的均线'
               }
             >
               {anyMaVisible ? '隐藏均线' : '恢复均线'}
             </button>
-            {MA_TOGGLES.map(m => (
-              <label key={m.key} className="mp-kterm-ma-check">
-                <input
-                  type="checkbox"
-                  checked={visibleMa[m.key]}
-                  onChange={e =>
-                    setVisibleMa(prev => ({ ...prev, [m.key]: e.target.checked }))
-                  }
-                />
-                <span className={`mp-kterm-ma-swatch ${m.cssClass}`} />
-                <span>{m.label}</span>
-              </label>
-            ))}
+            {maConfigs.map(m => {
+              const colorSpec = getMaColorSpec(m.colorSlot)
+              const maVal = activeMaValues.get(m.period) ?? null
+              const dist = activeBar && maVal !== null ? computePriceDistance(activeBar.close, maVal) : null
+              const tip =
+                maVal !== null
+                  ? `MA${m.period}（${m.period}${activeTfMeta.unit}均线）：${formatPrice(maVal, scale)}${dist ? `（较该${activeTfMeta.unit}收盘 ${formatSignedPct(dist.pctChange)}）` : ''}`
+                  : `MA${m.period}（${m.period}${activeTfMeta.unit}均线）：历史根数不足 ${m.period} 根`
+              return (
+                <label key={m.period} className="mp-kterm-ma-check" title={tip}>
+                  <input
+                    type="checkbox"
+                    checked={m.visible}
+                    onChange={e =>
+                      setMaConfigs(prev => setMaVisibility(prev, m.period, e.target.checked))
+                    }
+                  />
+                  <span className={`mp-kterm-ma-swatch ${colorSpec.cssClass}`} />
+                  <span>{m.period}</span>
+                </label>
+              )
+            })}
+            <div ref={maEditorWrapRef} className="mp-kterm-ma-custom-wrap">
+              <button
+                type="button"
+                className={`mp-kterm-seg-btn mp-kterm-ma-custom-btn ${maEditorOpen ? 'is-active' : ''}`}
+                onClick={() => {
+                  setMaEditorOpen(v => !v)
+                  setMaEditorError('')
+                  setMaEditDrafts({})
+                }}
+                aria-expanded={maEditorOpen}
+                aria-haspopup="dialog"
+                title="自定义均线周期（可新增/修改/删除，支持 2~500 周期并自动保存）"
+              >
+                ⚙ 自定义
+              </button>
+              {maEditorOpen && (
+                <div
+                  className="mp-kterm-ma-popover"
+                  role="dialog"
+                  aria-label="自定义均线周期设置"
+                >
+                  <div className="mp-kterm-ma-pop-head">
+                    <strong>
+                      自定义均线（{maConfigs.length}/{MA_MAX_COUNT}）
+                    </strong>
+                    <button
+                      type="button"
+                      className="mp-kterm-ma-pop-reset"
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={handleResetDefaultMa}
+                    >
+                      恢复默认
+                    </button>
+                  </div>
+
+                  <div className="mp-kterm-ma-pop-list">
+                    {maConfigs.map(m => {
+                      const colorSpec = getMaColorSpec(m.colorSlot)
+                      const val = activeMaValues.get(m.period) ?? null
+                      const draftVal = maEditDrafts[m.period] ?? String(m.period)
+                      return (
+                        <div key={m.period} className="mp-kterm-ma-pop-row">
+                          <input
+                            type="checkbox"
+                            checked={m.visible}
+                            onChange={e =>
+                              setMaConfigs(prev => setMaVisibility(prev, m.period, e.target.checked))
+                            }
+                            aria-label={`显示 MA${m.period}`}
+                          />
+                          <span className={`mp-kterm-ma-swatch ${colorSpec.cssClass}`} />
+                          <span className={`mp-kterm-ma-pop-prefix ${colorSpec.cssClass}`}>MA</span>
+                          <input
+                            type="number"
+                            min={MA_MIN_PERIOD}
+                            max={MA_MAX_PERIOD}
+                            step={1}
+                            className="mp-kterm-ma-pop-input tabular-nums"
+                            value={draftVal}
+                            onChange={e => {
+                              setMaEditorError('')
+                              setMaEditDrafts(prev => ({ ...prev, [m.period]: e.target.value }))
+                            }}
+                            onBlur={() => handleCommitMaPeriodEdit(m.period)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                handleCommitMaPeriodEdit(m.period)
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault()
+                                setMaEditDrafts(prev => {
+                                  const copy = { ...prev }
+                                  delete copy[m.period]
+                                  return copy
+                                })
+                              }
+                            }}
+                            aria-label={`编辑 MA${m.period} 周期`}
+                          />
+                          <span className="mp-kterm-ma-pop-unit">{activeTfMeta.unit}</span>
+                          <span
+                            className={`mp-kterm-ma-pop-price tabular-nums ${colorSpec.cssClass}`}
+                            title={
+                              activeBar
+                                ? `${activeBar.tradeDate} MA${m.period} 均线价格`
+                                : `MA${m.period} 均线价格`
+                            }
+                          >
+                            {formatPrice(val, scale)}
+                          </span>
+                          <button
+                            type="button"
+                            className="mp-kterm-ma-pop-del"
+                            disabled={maConfigs.length <= 1}
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={() => handleRemoveMa(m.period)}
+                            title={maConfigs.length <= 1 ? '至少保留 1 条均线' : `删除 MA${m.period}`}
+                            aria-label={`删除 MA${m.period}`}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  <form
+                    className="mp-kterm-ma-pop-add"
+                    onSubmit={e => {
+                      e.preventDefault()
+                      handleAddCustomMa()
+                    }}
+                  >
+                    <input
+                      type="number"
+                      min={MA_MIN_PERIOD}
+                      max={MA_MAX_PERIOD}
+                      step={1}
+                      value={newMaInput}
+                      onChange={e => {
+                        setMaEditorError('')
+                        setNewMaInput(e.target.value)
+                      }}
+                      placeholder={`新增周期 (${MA_MIN_PERIOD}~${MA_MAX_PERIOD}，如 120 / 250)`}
+                      className="mp-kterm-ma-pop-add-input tabular-nums"
+                      aria-label="新增自定义均线周期"
+                    />
+                    <button
+                      type="submit"
+                      className="mp-kterm-ma-pop-add-btn"
+                      disabled={maConfigs.length >= MA_MAX_COUNT || !newMaInput.trim()}
+                    >
+                      + 添加
+                    </button>
+                  </form>
+
+                  <div className="mp-kterm-ma-pop-presets">
+                    <span className="mp-kterm-ma-pop-preset-lbl">常用快捷：</span>
+                    {MA_QUICK_PRESETS.map(pr => {
+                      const active = maConfigs.some(m => m.period === pr.period)
+                      return (
+                        <button
+                          key={pr.period}
+                          type="button"
+                          className={`mp-kterm-ma-preset-chip tabular-nums ${active ? 'is-active' : ''}`}
+                          onClick={() => handleTogglePresetMa(pr.period)}
+                          title={active ? `点击移除 MA${pr.period}` : `点击添加 MA${pr.period}`}
+                        >
+                          {pr.period}
+                          {pr.tag ? `(${pr.tag})` : ''}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {maEditorError && <div className="mp-kterm-ma-pop-err">{maEditorError}</div>}
+                  <div className="mp-kterm-ma-pop-tip">
+                    自动保存在本机浏览器，日 / 周 / 月 K 线同步生效
+                  </div>
+                </div>
+              )}
+            </div>
             <label className="mp-kterm-ma-check">
               <input
                 type="checkbox"
@@ -2484,11 +2758,39 @@ export default function MarketKlineTerminal({
               </div>
 
               <div className="mp-kterm-hud-ma-row">
-                <span className={`is-ma5 ${!visibleMa.ma5 ? 'is-dim' : ''}`}>MA5 {formatPrice(activeBar.ma5, scale)}</span>
-                <span className={`is-ma10 ${!visibleMa.ma10 ? 'is-dim' : ''}`}>MA10 {formatPrice(activeBar.ma10, scale)}</span>
-                <span className={`is-ma20 ${!visibleMa.ma20 ? 'is-dim' : ''}`}>MA20 {formatPrice(activeBar.ma20, scale)}</span>
-                <span className={`is-ma40 ${!visibleMa.ma40 ? 'is-dim' : ''}`}>MA40 {formatPrice(activeBar.ma40, scale)}</span>
-                <span className={`is-ma60 ${!visibleMa.ma60 ? 'is-dim' : ''}`}>MA60 {formatPrice(activeBar.ma60, scale)}</span>
+                {anyMaVisible ? (
+                  maConfigs
+                    .filter(m => m.visible)
+                    .map(m => {
+                      const colorSpec = getMaColorSpec(m.colorSlot)
+                      const val = activeMaValues.get(m.period) ?? null
+                      const dist =
+                        val !== null ? computePriceDistance(activeBar.close, val) : null
+                      const label = `MA${m.period}`
+                      const isPinnedThis =
+                        pinnedAnchor?.index === activeIndex && pinnedAnchor.sourceLabel === label
+                      return (
+                        <button
+                          key={m.period}
+                          type="button"
+                          className={`mp-kterm-hud-ma-btn ${colorSpec.cssClass} ${isPinnedThis ? 'is-pinned' : ''}`}
+                          disabled={val === null}
+                          onClick={() => handlePinOhlcPrice(val, label)}
+                          title={
+                            val !== null
+                              ? `${activeBar.tradeDate} ${label}（${m.period}${activeTfMeta.unit}均线）：${formatPrice(val, scale)}${dist ? `（较该${activeTfMeta.unit}收盘 ${formatSignedPct(dist.pctChange)}）` : ''}；点击可锚定该均线价位测距或设击球位`
+                              : `${label}：截至 ${activeBar.tradeDate} 历史根数不足 ${m.period} 根`
+                          }
+                        >
+                          <span className={`mp-kterm-ma-swatch ${colorSpec.cssClass}`} />
+                          <span>{label}</span>
+                          <strong className="tabular-nums">{formatPrice(val, scale)}</strong>
+                        </button>
+                      )
+                    })
+                ) : (
+                  <span className="mp-kterm-hud-muted">均线已隐藏（点击「恢复均线」显示对应均线价格）</span>
+                )}
                 {sinceLatestStats && (
                   <span
                     className="mp-kterm-hud-extrema"

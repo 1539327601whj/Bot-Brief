@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "tsc && vite build && node scripts/check-chunk-cycles.mjs",
     "preview": "vite preview",
-    "test": "tsc --noEmit && node --test scripts/etf-math.test.mjs scripts/kline-measure.test.mjs scripts/history-date-picker.test.mjs scripts/market-watch-helpers.test.mjs scripts/sector-rotation-helpers.test.mjs scripts/global-benchmark-time.test.mjs scripts/auth-session.test.mjs scripts/dashboard-shop-helpers.test.mjs"
+    "test": "tsc --noEmit && node --test scripts/etf-math.test.mjs scripts/kline-measure.test.mjs scripts/kline-ma-config.test.mjs scripts/history-date-picker.test.mjs scripts/market-watch-helpers.test.mjs scripts/sector-rotation-helpers.test.mjs scripts/global-benchmark-time.test.mjs scripts/auth-session.test.mjs scripts/dashboard-shop-helpers.test.mjs"
   },
   "dependencies": {
     "antd": "^5.12.2",

@@ -4,6 +4,11 @@
 
 ## 当前阶段
 
+2026-12-30 · 完成「全站专业 K 线终端（`MarketKlineTerminal`）自定义均线周期、动态均线价格显示与 Y 轴移入导致 HUD 消失 bug 修复」：
+- **自定义均线周期与本地持久化**：新增纯函数配置模块 [klineMaConfig.ts](frontend/src/utils/klineMaConfig.ts) 与动态计算函数 [globalKlineTransform.ts](frontend/src/utils/globalKlineTransform.ts) `computeMaSeriesMap`，支持 2~500 任意整数周期、最多 8 条同图展示（[index.css](frontend/src/index.css) 扩展 `--kterm-ma120` / `--kterm-ma250` / `--kterm-ma-extra` 深浅双色 Token）；工具栏新增 `⚙ 自定义` 弹出面板，支持原地修改周期、新增/删除、常用周期（`3/5/10/20/30/40/60/120半年/250年线`）一键切换、恢复默认（`5/10/20/40/60`）与 `localStorage` 自动持久化，日/周/月 K 线同步生效。
+- **均线价格实时显示与点击锚定 + HUD 消失缺陷根治**：修复 [MarketKlineTerminal.tsx](frontend/src/components/MarketKlineTerminal.tsx) 中 `updateAxisPointer` 回退取 `axesInfo[0]` 将 Y 轴浮点价位（如 `0.502`）误写入 `hoverIndex` 导致 `bars[0.502]` 为 `undefined`、整条 OHLC 与均线价格 HUD 消失的缺陷；HUD 均线行动态渲染全部已勾选均线的彩色价格胶囊（随十字星实时更新，点击可直接锚定该均线价位测距或设为击球位），工具栏勾选悬停与自定义面板同步显示当前均线价格。
+- **验证**：新增 [kline-ma-config.test.mjs](frontend/scripts/kline-ma-config.test.mjs) 并接入 `npm run test`，前端 `npm run test` **44/44 PASS**、`npm run build` + `check-chunk-cycles`（**50 chunks / 0 cycles**）通过；CSS 硬编码色值与合规禁止词扫描均 **0 命中**。
+
 2026-12-30 · 完成「市场观察（`/market-watch`）全球与跨市场风向真实日期时间显式展示、美东/北京时区统一与陈旧数据自动提醒」：
 - **后端时间戳补全与时区归一化（向后兼容、零 DDL 变更）**：
   - 修复 [MarketPulseClient.java](backend/src/main/java/com/ai/daily/screener/MarketPulseClient.java) 中离岸人民币（`fx_susdcnh`）因日期位于第 17 字段导致日期丢失的解析缺陷，并统一港股斜杠日期格式为标准 `YYYY-MM-DD HH:mm:ss`。

@@ -531,6 +531,9 @@ a {
   --kterm-ma20: #26c281;
   --kterm-ma40: #c084fc;
   --kterm-ma60: #fb923c;
+  --kterm-ma120: #38bdf8;
+  --kterm-ma250: #f472b6;
+  --kterm-ma-extra: #a3e635;
   --kterm-zoom-fill: rgba(38, 166, 154, 0.18);
   --kterm-zoom-line: #26a69a;
   --kterm-crosshair: rgba(203, 213, 225, 0.45);
@@ -569,6 +572,9 @@ a {
   --kterm-ma20: #0f9d58;
   --kterm-ma40: #7c3aed;
   --kterm-ma60: #ea580c;
+  --kterm-ma120: #0284c7;
+  --kterm-ma250: #db2777;
+  --kterm-ma-extra: #4d7c0f;
   --kterm-zoom-fill: rgba(15, 157, 128, 0.15);
   --kterm-zoom-line: #0f9d80;
   --kterm-crosshair: rgba(51, 65, 85, 0.45);

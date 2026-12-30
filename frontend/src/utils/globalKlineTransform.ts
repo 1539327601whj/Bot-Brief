@@ -62,9 +62,10 @@ function finiteOrNull(v: number | null | undefined): number | null {
   return v !== null && v !== undefined && Number.isFinite(v) ? v : null
 }
 
-function rollingSma(values: (number | null)[], window: number): (number | null)[] {
+export function rollingSma(values: (number | null)[], window: number): (number | null)[] {
   const n = values.length
   const out: (number | null)[] = new Array(n).fill(null)
+  if (!Number.isInteger(window) || window < 1 || n === 0) return out
   let sum = 0
   let validCount = 0
   for (let i = 0; i < n; i++) {
@@ -83,6 +84,25 @@ function rollingSma(values: (number | null)[], window: number): (number | null)[
     if (i >= window - 1 && validCount === window) {
       out[i] = sum / window
     }
+  }
+  return out
+}
+
+/** 按用户自定义均线周期集合一次性计算全部均线序列（O(N) 滑动窗口，适用于日/周/月 K）。 */
+export function computeMaSeriesMap(
+  bars: readonly Pick<TerminalBar, 'close'>[],
+  periods: readonly number[],
+): Map<number, (number | null)[]> {
+  const out = new Map<number, (number | null)[]>()
+  if (!bars || bars.length === 0 || !periods || periods.length === 0) {
+    return out
+  }
+  const closes = bars.map(b => b.close)
+  const uniquePeriods = Array.from(
+    new Set(periods.filter(p => Number.isInteger(p) && p >= 2 && p <= 500)),
+  )
+  for (const p of uniquePeriods) {
+    out.set(p, rollingSma(closes, p))
   }
   return out
 }
