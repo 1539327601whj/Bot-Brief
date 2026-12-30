@@ -58,6 +58,10 @@ import {
   type SnapshotCommitState,
 } from '../utils/marketWatchHelpers'
 import {
+  formatGlobalChipTime,
+  summarizeGlobalFreshness,
+} from '../utils/globalBenchmarkTime'
+import {
   GROUPS,
   groupAmounts,
   readPortfolio,
@@ -1715,49 +1719,95 @@ export default function MarketWatch() {
             </div>
 
             {/* 全球隔夜与跨市场风向条 */}
-            {ov.globalBenchmarks && ov.globalBenchmarks.length > 0 && (
-              <div className="mp-global-strip" aria-label="全球隔夜与跨市场风向">
-                <div className="mp-global-head">
-                  <span className="mp-global-label">🌍 全球与跨市场风向</span>
-                  <span className="mp-global-tip">点击任意指标查看全历史日 K、分位与趋势</span>
+            {ov.globalBenchmarks && ov.globalBenchmarks.length > 0 && (() => {
+              const nowRef = new Date()
+              const globalSummary = summarizeGlobalFreshness(ov.globalBenchmarks, nowRef)
+              return (
+                <div className="mp-global-strip" aria-label="全球隔夜与跨市场风向">
+                  <div className="mp-global-head">
+                    <div className="mp-global-head-left">
+                      <span className="mp-global-label">🌍 全球与跨市场风向</span>
+                      {globalSummary.usLabel && (
+                        <span
+                          className={`mp-global-date-pill tabular-nums ${globalSummary.usStale ? 'is-stale' : 'is-fresh'}`}
+                          title={globalSummary.usTooltip || undefined}
+                        >
+                          {globalSummary.usStale ? '⚠ ' : ''}
+                          {globalSummary.usLabel}
+                        </span>
+                      )}
+                      {globalSummary.otherLabel && (
+                        <span className="mp-global-date-pill is-neutral tabular-nums">
+                          {globalSummary.otherLabel}
+                        </span>
+                      )}
+                      {globalSummary.staleItems.length > 0 && !globalSummary.usStale && (
+                        <span
+                          className="mp-global-date-pill is-stale tabular-nums"
+                          title={globalSummary.staleItems
+                            .map(s => `${s.name}（${s.label}）：${s.reason}`)
+                            .join('\n')}
+                        >
+                          ⚠ {globalSummary.staleItems.length} 项数据偏旧
+                        </span>
+                      )}
+                    </div>
+                    <span className="mp-global-tip">均按北京时间展示 · 点击任意指标查看全历史日 K、分位与趋势</span>
+                  </div>
+                  <div className="mp-global-items">
+                    {ov.globalBenchmarks.map(g => {
+                      const timeMeta = formatGlobalChipTime(g, nowRef)
+                      const isWarn = timeMeta.stale || timeMeta.missing
+                      const tooltipParts = [
+                        `${g.name}（${g.regionTag}）`,
+                        timeMeta.fullTimeLabel,
+                        ...(timeMeta.staleReason ? [`提示：${timeMeta.staleReason}`] : []),
+                        '点击查看全历史日 K 线、多周期分位与均线趋势',
+                      ]
+                      return (
+                        <button
+                          key={g.symbol}
+                          type="button"
+                          className={`mp-global-chip is-clickable ${isWarn ? 'is-stale' : ''}`}
+                          onClick={() =>
+                            setTerminalSession({
+                              code: g.symbol,
+                              title: '全球跨市场',
+                              showGlobalSync: true,
+                              items: (ov.globalBenchmarks ?? []).map(item => {
+                                const tm = formatGlobalChipTime(item, nowRef)
+                                return {
+                                  code: item.symbol,
+                                  name: item.name,
+                                  subtitle: `${item.regionTag} · ${tm.shortLabel}`,
+                                  assetType: 'GLOBAL',
+                                  price: item.price,
+                                  pctChange: item.pctChange,
+                                  priceScale: item.symbol === 'fx_susdcnh' ? 4 : 2,
+                                }
+                              }),
+                            })
+                          }
+                          title={tooltipParts.join(' · ')}
+                        >
+                          <span className="mp-global-region">{g.regionTag}</span>
+                          <span className="mp-global-name">{g.name}</span>
+                          <span className="mp-global-price">
+                            {plainNum(g.price, g.symbol === 'fx_susdcnh' ? 4 : 2)}
+                          </span>
+                          <span className={`mp-global-pct ${trendClass(g.pctChange)}`}>
+                            {signedNum(g.pctChange, 2, '%')}
+                          </span>
+                          <span className={`mp-global-time tabular-nums ${isWarn ? 'is-stale' : ''}`}>
+                            {timeMeta.stale ? `旧 ${timeMeta.shortLabel}` : timeMeta.shortLabel}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
-                <div className="mp-global-items">
-                  {ov.globalBenchmarks.map(g => (
-                    <button
-                      key={g.symbol}
-                      type="button"
-                      className="mp-global-chip is-clickable"
-                      onClick={() =>
-                        setTerminalSession({
-                          code: g.symbol,
-                          title: '全球跨市场',
-                          showGlobalSync: true,
-                          items: (ov.globalBenchmarks ?? []).map(item => ({
-                            code: item.symbol,
-                            name: item.name,
-                            subtitle: `${item.symbol} · ${item.regionTag}`,
-                            assetType: 'GLOBAL',
-                            price: item.price,
-                            pctChange: item.pctChange,
-                            priceScale: item.symbol === 'fx_susdcnh' ? 4 : 2,
-                          })),
-                        })
-                      }
-                      title={`点击查看「${g.name}」全历史日 K 线、多周期分位与均线趋势`}
-                    >
-                      <span className="mp-global-region">{g.regionTag}</span>
-                      <span className="mp-global-name">{g.name}</span>
-                      <span className="mp-global-price">
-                        {plainNum(g.price, g.symbol === 'fx_susdcnh' ? 4 : 2)}
-                      </span>
-                      <span className={`mp-global-pct ${trendClass(g.pctChange)}`}>
-                        {signedNum(g.pctChange, 2, '%')}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+              )
+            })()}
 
             {/* 涨跌家数红绿进度条 + 今日成交额总计 & 较上一日放缩量 */}
             <div className="mp-breadth-turnover-wrap">

@@ -25,6 +25,8 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -62,7 +64,10 @@ public class MarketPulseClient {
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100L);
     private static final DateTimeFormatter COMPACT_DT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
     private static final DateTimeFormatter STANDARD_DT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter SHORT_DT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final DateTimeFormatter COMPACT_DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final ZoneId SHANGHAI_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final ZoneId NEW_YORK_ZONE = ZoneId.of("America/New_York");
 
     static final String TENCENT_QUOTE_URL = "https://qt.gtimg.cn/q=";
     static final String TENCENT_REFERER = "https://gu.qq.com/";
@@ -297,13 +302,12 @@ public class MarketPulseClient {
             BigDecimal pct = MarketDataClient.parseDecimal(f[32]);
             if (price == null) continue;
             String timeText = f[30] == null ? null : f[30].trim();
-            out.put(spec.symbol(), new GlobalBenchmarkCard(
-                    spec.symbol(),
-                    spec.name(),
-                    spec.regionTag(),
+            out.put(spec.symbol(), buildGlobalBenchmarkCard(
+                    spec,
                     price.setScale(2, RoundingMode.HALF_UP),
                     pct == null ? null : pct.setScale(2, RoundingMode.HALF_UP),
-                    timeText
+                    timeText,
+                    spec.symbol().startsWith("us")
             ));
         }
     }
@@ -330,20 +334,19 @@ public class MarketPulseClient {
                 if (price == null) continue;
                 BigDecimal pct = AltQuoteSource.derivedPctChange(price, prevSettle);
                 String qt = (f[12].trim() + " " + f[6].trim()).trim();
-                out.put(spec.symbol(), new GlobalBenchmarkCard(
-                        spec.symbol(), spec.name(), spec.regionTag(),
-                        price.setScale(2, RoundingMode.HALF_UP), pct, qt
-                ));
+                out.put(spec.symbol(), buildGlobalBenchmarkCard(
+                        spec, price.setScale(2, RoundingMode.HALF_UP), pct, qt, false));
             } else if (rawSym.startsWith("gb_") && f.length >= 4) {
-                // 新浪美股/行业指数（如费城半导体 gb_sox）：[0]名称, [1]最新价, [2]涨跌幅%, [3]时间
+                // 新浪美股/行业指数（如费城半导体 gb_sox）：[0]名称, [1]最新价, [2]涨跌幅%, [3]北京时间
                 BigDecimal price = positiveOrNull(MarketDataClient.parseDecimal(f[1]));
                 BigDecimal pct = MarketDataClient.parseDecimal(f[2]);
                 if (price == null) continue;
-                out.put(spec.symbol(), new GlobalBenchmarkCard(
-                        spec.symbol(), spec.name(), spec.regionTag(),
+                out.put(spec.symbol(), buildGlobalBenchmarkCard(
+                        spec,
                         price.setScale(2, RoundingMode.HALF_UP),
                         pct == null ? null : pct.setScale(2, RoundingMode.HALF_UP),
-                        f[3].trim()
+                        f[3].trim(),
+                        false
                 ));
             } else if ((rawSym.startsWith("znb_") || rawSym.startsWith("b_")) && f.length >= 4) {
                 // 新浪亚太/全球指数（如日经225 znb_NKY）：[0]名称, [1]最新价, [2]涨跌额, [3]涨跌幅%, [6]日期, [7]时间
@@ -351,29 +354,116 @@ public class MarketPulseClient {
                 BigDecimal pct = MarketDataClient.parseDecimal(f[3]);
                 if (price == null) continue;
                 String qt = f.length >= 8 ? (f[6].trim() + " " + f[7].trim()).trim() : null;
-                out.put(spec.symbol(), new GlobalBenchmarkCard(
-                        spec.symbol(), spec.name(), spec.regionTag(),
+                out.put(spec.symbol(), buildGlobalBenchmarkCard(
+                        spec,
                         price.setScale(2, RoundingMode.HALF_UP),
                         pct == null ? null : pct.setScale(2, RoundingMode.HALF_UP),
-                        qt
+                        qt,
+                        false
                 ));
             } else if (("fx_susdcnh".equals(rawSym) || "DINIW".equals(rawSym)) && f.length >= 10) {
-                // 新浪外汇/美元指数：[0]时间, [1]现价, [3]昨收, [8]现价
+                // 新浪外汇/美元指数：[0]北京时间, [1]现价, [3]昨收, [8]现价, 尾部字段含 YYYY-MM-DD（DINIW 在 [10]，fx_susdcnh 在 [17]）
                 BigDecimal price = positiveOrNull(MarketDataClient.parseDecimal(f[8]));
                 if (price == null) price = positiveOrNull(MarketDataClient.parseDecimal(f[1]));
                 BigDecimal prev = positiveOrNull(MarketDataClient.parseDecimal(f[3]));
                 if (price == null) continue;
                 BigDecimal pct = AltQuoteSource.derivedPctChange(price, prev);
                 int scale = "fx_susdcnh".equals(rawSym) ? 4 : 2;
-                String qt = f.length >= 11 && !f[10].isBlank() && f[10].trim().matches("\\d{4}-\\d{2}-\\d{2}")
-                        ? (f[10].trim() + " " + f[0].trim()).trim()
-                        : f[0].trim();
-                out.put(spec.symbol(), new GlobalBenchmarkCard(
-                        spec.symbol(), spec.name(), spec.regionTag(),
-                        price.setScale(scale, RoundingMode.HALF_UP), pct, qt
-                ));
+                String datePart = extractTrailingIsoDate(f, 10);
+                String qt = datePart != null ? (datePart + " " + f[0].trim()).trim() : f[0].trim();
+                out.put(spec.symbol(), buildGlobalBenchmarkCard(
+                        spec, price.setScale(scale, RoundingMode.HALF_UP), pct, qt, false));
             }
         }
+    }
+
+    /** 从新浪外汇/指数数组末尾向前定位 YYYY-MM-DD 日期字段（兼容 DINIW[10] 与 fx_susdcnh[17]）。 */
+    private static String extractTrailingIsoDate(String[] fields, int minIdx) {
+        if (fields == null) return null;
+        for (int i = fields.length - 1; i >= minIdx; i--) {
+            String cell = fields[i] == null ? "" : fields[i].trim();
+            if (cell.matches("\\d{4}-\\d{2}-\\d{2}")) {
+                return cell;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 统一规范全球跨市场时间戳：
+     * <ul>
+     *   <li>腾讯美股（{@code us*}）原始为美东时间（EST/EDT），自动换算北京时间 {@code quoteTimeBeijing} 并保留美东交易日 {@code marketTradeDate}；</li>
+     *   <li>新浪美股指数（{@code gb_sox}）原始为北京时间，自动反推对应美东交易日 {@code marketTradeDate}，与纳指/标普口径完全一致；</li>
+     *   <li>港股（斜杠转连字符）、日经、期货、外汇统一输出标准 {@code yyyy-MM-dd HH:mm:ss} 北京时间。</li>
+     * </ul>
+     */
+    static GlobalBenchmarkCard buildGlobalBenchmarkCard(
+            GlobalSpec spec,
+            BigDecimal price,
+            BigDecimal pct,
+            String rawQuoteTime,
+            boolean rawIsUsEastern) {
+        String normalizedRaw = rawQuoteTime == null ? null : rawQuoteTime.trim().replace('/', '-');
+        if (normalizedRaw != null && normalizedRaw.isEmpty()) {
+            normalizedRaw = null;
+        }
+        LocalDateTime parsed = parseFlexibleDateTime(normalizedRaw);
+        String quoteTimeOut = parsed != null ? parsed.format(STANDARD_DT) : normalizedRaw;
+        String quoteTimeBeijing = null;
+        String marketTradeDate = null;
+        String note = null;
+
+        if (parsed != null) {
+            if (rawIsUsEastern) {
+                ZonedDateTime ny = ZonedDateTime.of(parsed, NEW_YORK_ZONE);
+                ZonedDateTime bj = ny.withZoneSameInstant(SHANGHAI_ZONE);
+                quoteTimeBeijing = bj.format(STANDARD_DT);
+                marketTradeDate = ny.toLocalDate().toString();
+                note = "美东 " + ny.format(SHORT_DT) + "（北京时间 " + bj.format(SHORT_DT) + "）";
+            } else if (spec.symbol().startsWith("gb_")) {
+                ZonedDateTime bj = ZonedDateTime.of(parsed, SHANGHAI_ZONE);
+                ZonedDateTime ny = bj.withZoneSameInstant(NEW_YORK_ZONE);
+                quoteTimeBeijing = bj.format(STANDARD_DT);
+                marketTradeDate = ny.toLocalDate().toString();
+                note = "美东 " + ny.format(SHORT_DT) + "（北京时间 " + bj.format(SHORT_DT) + "）";
+            } else {
+                quoteTimeBeijing = parsed.format(STANDARD_DT);
+                marketTradeDate = parsed.toLocalDate().toString();
+                note = "北京时间 " + parsed.format(SHORT_DT);
+            }
+        } else if (normalizedRaw != null && normalizedRaw.length() >= 10
+                && normalizedRaw.substring(0, 10).matches("\\d{4}-\\d{2}-\\d{2}")) {
+            marketTradeDate = normalizedRaw.substring(0, 10);
+            if (!rawIsUsEastern) {
+                quoteTimeBeijing = normalizedRaw;
+                note = "北京时间 " + normalizedRaw;
+            } else {
+                note = "美东 " + normalizedRaw;
+            }
+        }
+
+        return new GlobalBenchmarkCard(
+                spec.symbol(),
+                spec.name(),
+                spec.regionTag(),
+                price,
+                pct,
+                quoteTimeOut,
+                quoteTimeBeijing,
+                marketTradeDate,
+                note
+        );
+    }
+
+    private static LocalDateTime parseFlexibleDateTime(String s) {
+        if (s == null || s.isBlank()) return null;
+        String clean = s.trim().replace('/', '-');
+        LocalDateTime std = parseStandardTime(clean);
+        if (std != null) return std;
+        if (clean.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}")) {
+            return parseStandardTime(clean + ":00");
+        }
+        return null;
     }
 
     // ==================================================================

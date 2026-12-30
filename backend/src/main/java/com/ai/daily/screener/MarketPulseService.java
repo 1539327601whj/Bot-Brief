@@ -1310,7 +1310,12 @@ public class MarketPulseService {
             md.append("**全球隔夜与跨市场风向**：");
             List<String> gParts = new ArrayList<>();
             for (GlobalBenchmarkCard g : ov.globalBenchmarks()) {
-                gParts.add(g.name() + " " + fmtNum(g.price()) + "（" + fmtSigned(g.pctChange(), "%") + "）");
+                String t = g.quoteTimeBeijing() != null && g.quoteTimeBeijing().length() >= 16
+                        ? " @" + g.quoteTimeBeijing().substring(5, 16)
+                        : (g.quoteTime() != null && g.quoteTime().length() >= 16
+                            ? " @" + g.quoteTime().substring(5, 16)
+                            : "");
+                gParts.add(g.name() + " " + fmtNum(g.price()) + "（" + fmtSigned(g.pctChange(), "%") + t + "）");
             }
             md.append(String.join(" ｜ ", gParts)).append("\n\n");
         }

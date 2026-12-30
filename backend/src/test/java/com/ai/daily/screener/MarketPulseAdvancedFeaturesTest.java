@@ -204,8 +204,16 @@ class MarketPulseAdvancedFeaturesTest {
         hxc[3] = "5492.09";
         hxc[30] = "2026-12-22 17:15:59";
         hxc[32] = "1.24";
+        String[] hsi = new String[36];
+        for (int i = 0; i < hsi.length; i++) hsi[i] = "0";
+        hsi[1] = "恒生指数";
+        hsi[2] = "HSI";
+        hsi[3] = "22496.090";
+        hsi[30] = "2026/12/29 18:31:05";
+        hsi[32] = "0.50";
         MarketPulseClient.parseTencentGlobalQuotes(
-                "v_usIXIC=\"" + String.join("~", gf) + "\";\nv_usHXC=\"" + String.join("~", hxc) + "\";",
+                "v_usIXIC=\"" + String.join("~", gf) + "\";\nv_usHXC=\"" + String.join("~", hxc)
+                        + "\";\nv_hkHSI=\"" + String.join("~", hsi) + "\";",
                 specBySym, globals);
 
         String sinaGlobal = """
@@ -214,24 +222,55 @@ class MarketPulseAdvancedFeaturesTest {
                 var hq_str_hf_CHA50CFD="12673.090,,12670.000,12672.000,12690.000,12651.000,20:34:44,12660.000,12662.000,982777,59,22,2026-12-07,富时中国A50期货";
                 var hq_str_hf_OIL="90.966,,90.970,90.980,91.440,90.920,09:50:28,91.340,91.300,0,1,12,2026-12-23,布伦特原油,4609";
                 var hq_str_DINIW="09:50:40,106.1664,106.1664,106.1310,885,106.1468,106.1825,106.0940,106.1664,美元指数,2026-12-23";
-                var hq_str_fx_susdcnh="20:34:38,6.666200,6.666300,6.665000,78,6.664500,6.670300,6.662500,6.666200,离岸人民币（香港）,0.020000";
+                var hq_str_fx_susdcnh="08:56:37,6.669700,6.670000,6.670800,34,6.671600,6.671700,6.668300,6.669700,离岸人民币（香港）,-0.020000,-0.001100,0.0005096,,6.995700,6.642700,,2026-12-30";
                 """;
         MarketPulseClient.parseSinaGlobalQuotes(sinaGlobal, specBySym, globals);
 
-        assertThat(globals).containsKeys("usIXIC", "usHXC", "gb_sox", "znb_NKY", "hf_CHA50CFD", "hf_OIL", "DINIW", "fx_susdcnh");
+        assertThat(globals).containsKeys("usIXIC", "usHXC", "hkHSI", "gb_sox", "znb_NKY", "hf_CHA50CFD", "hf_OIL", "DINIW", "fx_susdcnh");
         assertThat(globals.get("usIXIC").pctChange()).isEqualByComparingTo("-2.37");
+        // 美股冬令时 EST -> 北京时间 +13h，且保留美东交易日 2026-12-04 防止 K 线跨日错位
+        assertThat(globals.get("usIXIC").quoteTime()).isEqualTo("2026-12-04 17:15:59");
+        assertThat(globals.get("usIXIC").quoteTimeBeijing()).isEqualTo("2026-12-05 06:15:59");
+        assertThat(globals.get("usIXIC").marketTradeDate()).isEqualTo("2026-12-04");
+        assertThat(globals.get("usIXIC").timeSourceNote()).contains("美东 2026-12-04").contains("北京时间 2026-12-05 06:15");
         assertThat(globals.get("usHXC").price()).isEqualByComparingTo("5492.09");
         assertThat(globals.get("usHXC").pctChange()).isEqualByComparingTo("1.24");
+        assertThat(globals.get("usHXC").quoteTimeBeijing()).isEqualTo("2026-12-23 06:15:59");
+        assertThat(globals.get("usHXC").marketTradeDate()).isEqualTo("2026-12-22");
+        // 港股斜杠格式归一化为连字符标准北京时间
+        assertThat(globals.get("hkHSI").quoteTime()).isEqualTo("2026-12-29 18:31:05");
+        assertThat(globals.get("hkHSI").quoteTimeBeijing()).isEqualTo("2026-12-29 18:31:05");
+        // 费城半导体原始为北京时间 2026-12-23 06:16:01，反推美东交易日 2026-12-22 与 usHXC 完全一致
         assertThat(globals.get("gb_sox").price()).isEqualByComparingTo("9662.64");
         assertThat(globals.get("gb_sox").pctChange()).isEqualByComparingTo("-4.57");
+        assertThat(globals.get("gb_sox").quoteTimeBeijing()).isEqualTo("2026-12-23 06:16:01");
+        assertThat(globals.get("gb_sox").marketTradeDate()).isEqualTo("2026-12-22");
         assertThat(globals.get("znb_NKY").price()).isEqualByComparingTo("60413.31");
         assertThat(globals.get("znb_NKY").pctChange()).isEqualByComparingTo("-0.98");
         assertThat(globals.get("hf_OIL").price()).isEqualByComparingTo("90.97");
         assertThat(globals.get("hf_OIL").pctChange()).isEqualByComparingTo("-0.41");
         assertThat(globals.get("DINIW").price()).isEqualByComparingTo("106.17");
         assertThat(globals.get("DINIW").pctChange()).isEqualByComparingTo("0.03");
+        assertThat(globals.get("DINIW").quoteTimeBeijing()).isEqualTo("2026-12-23 09:50:40");
         assertThat(globals.get("hf_CHA50CFD").price()).isEqualByComparingTo("12673.09");
-        assertThat(globals.get("fx_susdcnh").price()).isEqualByComparingTo("6.6662");
+        // 离岸人民币 18 字段尾部日期 [17] 正确提取，不再丢失日期
+        assertThat(globals.get("fx_susdcnh").price()).isEqualByComparingTo("6.6697");
+        assertThat(globals.get("fx_susdcnh").quoteTime()).isEqualTo("2026-12-30 08:56:37");
+        assertThat(globals.get("fx_susdcnh").quoteTimeBeijing()).isEqualTo("2026-12-30 08:56:37");
+        assertThat(globals.get("fx_susdcnh").marketTradeDate()).isEqualTo("2026-12-30");
+
+        // 历史 6 字段 JSON 反序列化向后兼容验证
+        try {
+            var om = new com.fasterxml.jackson.databind.ObjectMapper();
+            GlobalBenchmarkCard legacy = om.readValue(
+                    "{\"symbol\":\"usIXIC\",\"name\":\"纳斯达克\",\"regionTag\":\"美股隔夜\",\"price\":24936.33,\"pctChange\":-0.61,\"quoteTime\":\"2026-12-29 17:15:59\"}",
+                    GlobalBenchmarkCard.class);
+            assertThat(legacy.symbol()).isEqualTo("usIXIC");
+            assertThat(legacy.quoteTime()).isEqualTo("2026-12-29 17:15:59");
+            assertThat(legacy.quoteTimeBeijing()).isNull();
+        } catch (Exception e) {
+            throw new AssertionError("旧版 6 字段 GlobalBenchmarkCard JSON 反序列化失败", e);
+        }
     }
 
     @Test

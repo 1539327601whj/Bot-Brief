@@ -434,11 +434,46 @@
   gap: 8px;
 }
 
+.mp-global-head-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
 .mp-global-label {
   flex-shrink: 0;
   color: var(--text-body-2);
   font-size: 12.5px;
   font-weight: 700;
+}
+
+.mp-global-date-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.2px;
+  font-weight: 640;
+  line-height: 1.4;
+}
+
+.mp-global-date-pill.is-fresh {
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.mp-global-date-pill.is-neutral {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.mp-global-date-pill.is-stale {
+  border: 1px solid rgba(var(--warning-rgb), 0.55);
+  background: rgba(var(--warning-rgb), 0.14);
+  color: var(--warning);
 }
 
 .mp-global-tip {
@@ -465,6 +500,11 @@
   font-variant-numeric: tabular-nums;
   font-family: inherit;
   transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mp-global-chip.is-stale {
+  border-color: rgba(var(--warning-rgb), 0.52);
+  background: rgba(var(--warning-rgb), 0.08);
 }
 
 .mp-global-chip.is-clickable {
@@ -499,6 +539,20 @@
 
 .mp-global-pct {
   font-weight: 720;
+}
+
+.mp-global-time {
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+  color: var(--text-subtle);
+  font-size: 10.8px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.mp-global-time.is-stale {
+  color: var(--warning);
+  font-weight: 680;
 }
 
 /* 我的组合与持仓联动条 */

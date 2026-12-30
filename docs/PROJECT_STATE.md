@@ -1,8 +1,17 @@
 # 项目状态
 
-> 最后更新：2026-12-29
+> 最后更新：2026-12-30
 
 ## 当前阶段
+
+2026-12-30 · 完成「市场观察（`/market-watch`）全球与跨市场风向真实日期时间显式展示、美东/北京时区统一与陈旧数据自动提醒」：
+- **后端时间戳补全与时区归一化（向后兼容、零 DDL 变更）**：
+  - 修复 [MarketPulseClient.java](backend/src/main/java/com/ai/daily/screener/MarketPulseClient.java) 中离岸人民币（`fx_susdcnh`）因日期位于第 17 字段导致日期丢失的解析缺陷，并统一港股斜杠日期格式为标准 `YYYY-MM-DD HH:mm:ss`。
+  - [MarketPulseDTO.java](backend/src/main/java/com/ai/daily/screener/MarketPulseDTO.java) `GlobalBenchmarkCard` 向后兼容新增 `quoteTimeBeijing`、`marketTradeDate` 与 `timeSourceNote`（保留原有 6 参构造器与美股 `quoteTime` 美东日期，确保 `GlobalBenchmarkKlineRules` K 线拼接不跨日错位）：腾讯美股（`usIXIC`/`usINX`/`usHXC`）自动按 `America/New_York → Asia/Shanghai` 换算含夏/冬令时的精确北京时间，新浪费城半导体（`gb_sox`）自动反推美东交易日与美股三指完全对齐；同步透传至 [MarketQuotesService.java](backend/src/main/java/com/ai/daily/screener/MarketQuotesService.java) 与 [MarketPulseService.java](backend/src/main/java/com/ai/daily/screener/MarketPulseService.java) 日报 Markdown。
+- **前端顶部日期总览 + 单卡北京时间 + 滞后/日期不一致自动告警**：
+  - 新增纯函数工具 [globalBenchmarkTime.ts](frontend/src/utils/globalBenchmarkTime.ts) 与单测 [global-benchmark-time.test.mjs](frontend/scripts/global-benchmark-time.test.mjs)，兼顾周末与各市场开收盘时差精准识别滞后数据（如周三早盘美股仍停在美东前天收盘、或美股四指日期不一致），并支持旧缓存 6 字段自动降级换算。
+  - [MarketWatch.tsx](frontend/src/pages/MarketWatch.tsx) & [MarketWatch.css](frontend/src/pages/MarketWatch.css)（0 硬编码色值）在「全球与跨市场风向」标题右侧直观展示 `美股隔夜：美东 MM-DD（北京 MM-DD HH:mm）`、`港股 / 亚太与期汇日期` 及滞后琥珀警示徽标；12 张指标芯片逐一显式标注北京时间 `MM-DD HH:mm`（滞后自动标 `旧 MM-DD HH:mm` + 琥珀边框，缺失明示 `时间缺失`），悬停展示美东/北京双时区完整说明。
+- **验证**：后端 `MarketPulse*`、`GlobalBenchmark*`、`MarketQuotes*`、`PreMarket*`、`Intraday*` 共 **58/58 PASS**；前端 `npm run test` **40/40 PASS**、`npm run build` + `check-chunk-cycles`（**50 chunks / 0 cycles**）全绿；CSS 硬编码色值与合规禁止词扫描均 **0 命中**。
 
 2026-12-29 · 完成全项目可靠性治理 **B6：首页分区块独立加载、投研驾驶舱五态区分与店铺分析环比/趋势缺口修正**：
 - **首页各区域独立加载与失败恢复**：重构 [Dashboard.tsx](frontend/src/pages/Dashboard.tsx) 拆解原 10 请求阻塞式 `Promise.all`，将简报统计、订阅排期与推送日志拆为三个独立加载域并即时渲染首屏 Hero / 驾驶舱 / 快捷入口；慢请求或单模块报错不再整页阻塞，也不在加载中/失败时误发虚假告警，支持单区域内联报错与点击重试，完整保持 `isDemo` / `isAdmin` / `canSeePublicDigest` 权限隔离。

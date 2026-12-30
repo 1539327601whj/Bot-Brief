@@ -1845,7 +1845,7 @@ public class MarketQuotesService {
                     c == null ? null : c.price(),
                     c == null ? null : c.pctChange(),
                     null, null, null,
-                    c == null ? "" : c.quoteTime(),
+                    c == null ? "" : (c.quoteTimeBeijing() != null ? c.quoteTimeBeijing() : (c.quoteTime() == null ? "" : c.quoteTime())),
                     scale));
         }
         return out;

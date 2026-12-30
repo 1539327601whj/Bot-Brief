@@ -22,6 +22,9 @@ export interface GlobalBenchmarkCard {
   price: number | null
   pctChange: number | null
   quoteTime: string | null
+  quoteTimeBeijing?: string | null
+  marketTradeDate?: string | null
+  timeSourceNote?: string | null
 }
 
 export interface BreadthView {

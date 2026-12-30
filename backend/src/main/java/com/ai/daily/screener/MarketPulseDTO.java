@@ -160,15 +160,28 @@ public final class MarketPulseDTO {
     ) {
     }
 
-    /** 全球隔夜与跨市场风向指标卡（纳指、标普、恒指、A50期指、纽约黄金、离岸人民币）。 */
+    /** 全球隔夜与跨市场风向指标卡（纳指、标普、费城半导体、中国金龙、恒指、恒科、日经、A50期指、原油、黄金、美元、离岸人民币）。 */
     public record GlobalBenchmarkCard(
             String symbol,
             String name,
             String regionTag,
             BigDecimal price,
             BigDecimal pctChange,
-            String quoteTime
+            String quoteTime,
+            String quoteTimeBeijing,
+            String marketTradeDate,
+            String timeSourceNote
     ) {
+        /** 向后兼容既有 6 参构造器（历史单测与既有调用零修改）。 */
+        public GlobalBenchmarkCard(
+                String symbol,
+                String name,
+                String regionTag,
+                BigDecimal price,
+                BigDecimal pctChange,
+                String quoteTime) {
+            this(symbol, name, regionTag, price, pctChange, quoteTime, null, null, null);
+        }
     }
 
     /** 全市场涨跌家数分布进度条。 */
