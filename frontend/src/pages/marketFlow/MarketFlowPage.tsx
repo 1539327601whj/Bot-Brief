@@ -59,6 +59,8 @@ const RANGE_OPTIONS: ReadonlyArray<{ label: string; days: number }> = [
   { label: '近 5 年', days: 1250 },
   { label: '全部', days: 0 },
 ]
+const QUALITY_DAY_WINDOWS = [10, 30, 60, 120] as const
+type QualityDayWindow = (typeof QUALITY_DAY_WINDOWS)[number]
 const LEDGER_TABLE_PREVIEW_LIMIT = 250
 
 function parseActiveTab(raw: string | null): ActiveTab {
@@ -335,8 +337,13 @@ export default function MarketFlowPage() {
     }
   }, [searchParams])
 
-  // 量能成色明细表开关
+  // 量能成色逐日卡片窗口（10/30/60/120天）与明细表开关
+  const [qualityWindowDays, setQualityWindowDays] = useState<QualityDayWindow>(10)
+  const [qualityExtraOverview, setQualityExtraOverview] = useState<VolumeQualityOverview | null>(null)
+  const [qualityWindowLoading, setQualityWindowLoading] = useState<boolean>(false)
   const [showQualityTable, setShowQualityTable] = useState<boolean>(false)
+  const qualityStripRef = useRef<HTMLDivElement | null>(null)
+  const qualityReqSeqRef = useRef(0)
 
   // ETF 历史日排行榜回放与下钻筛选状态
   const [rankingDate, setRankingDate] = useState<string>('')
@@ -402,6 +409,7 @@ export default function MarketFlowPage() {
         [rangeDays]: { market: next.market, volumeQuality: next.volumeQuality ?? null, fetchedAt: now },
       }
       setData(next)
+      setQualityExtraOverview(null)
       setPageStateCache<MarketFlowPageCache>(CACHE_KEY, {
         days: rangeDays,
         data: next,
@@ -611,6 +619,78 @@ export default function MarketFlowPage() {
   const etfFlows = data?.etfFlows
   const volumeQuality = data?.volumeQuality
   const marketSeries = market?.series
+  const qualitySourceSeries = useMemo(() => {
+    const base = volumeQuality?.series ?? []
+    const extra = qualityExtraOverview?.series ?? []
+    if (base.length >= qualityWindowDays) return base
+    return extra.length > base.length ? extra : base
+  }, [volumeQuality?.series, qualityExtraOverview?.series, qualityWindowDays])
+
+  const qualityStripDays = useMemo(() => {
+    if (qualitySourceSeries.length === 0) return volumeQuality?.recentDays ?? []
+    return qualitySourceSeries.slice(-qualityWindowDays)
+  }, [qualitySourceSeries, volumeQuality?.recentDays, qualityWindowDays])
+
+  const qualityWindowStats = useMemo(() => {
+    let organicOrRes = 0
+    let support = 0
+    let exit = 0
+    let calm = 0
+    let broadSum = 0
+    let broadCnt = 0
+    let organicSum = 0
+    let organicCnt = 0
+    for (const d of qualityStripDays) {
+      if (d.effectiveTone === 'organic' || d.effectiveTone === 'resonance') organicOrRes++
+      else if (d.effectiveTone === 'support') support++
+      else if (d.effectiveTone === 'exit') exit++
+      else calm++
+      if (d.broadEtfNetFlow != null) {
+        broadSum += d.broadEtfNetFlow
+        broadCnt++
+      }
+      if (d.organicNetFlow != null) {
+        organicSum += d.organicNetFlow
+        organicCnt++
+      }
+    }
+    return {
+      organicOrRes,
+      support,
+      exit,
+      calm,
+      broadSum: broadCnt > 0 ? broadSum : null,
+      organicSum: organicCnt > 0 ? organicSum : null,
+    }
+  }, [qualityStripDays])
+
+  const handleSelectQualityWindow = useCallback(
+    async (nextWindow: QualityDayWindow) => {
+      setQualityWindowDays(nextWindow)
+      const baseLen = dataRef.current?.volumeQuality?.series.length ?? 0
+      const extraLen = qualityExtraOverview?.series.length ?? 0
+      if (Math.max(baseLen, extraLen) >= nextWindow) return
+      const seq = ++qualityReqSeqRef.current
+      setQualityWindowLoading(true)
+      try {
+        const fetched = await fetchVolumeQuality(nextWindow)
+        if (seq !== qualityReqSeqRef.current) return
+        setQualityExtraOverview(fetched)
+      } catch (e) {
+        if (seq !== qualityReqSeqRef.current || isSessionChangedError(e)) return
+      } finally {
+        if (seq === qualityReqSeqRef.current) setQualityWindowLoading(false)
+      }
+    },
+    [qualityExtraOverview?.series.length],
+  )
+
+  useEffect(() => {
+    if (qualityWindowDays >= 60 && qualityStripRef.current) {
+      qualityStripRef.current.scrollTop = qualityStripRef.current.scrollHeight
+    }
+  }, [qualityWindowDays, qualityStripDays.length])
+
   const hasVolumeQualitySeries = useMemo(
     () => (volumeQuality?.series ?? []).some((d) => d.broadEtfNetFlow != null || d.organicNetFlow != null),
     [volumeQuality?.series],
@@ -1145,17 +1225,55 @@ export default function MarketFlowPage() {
                     </div>
                   </div>
 
-                  {/* 近 10 个交易日逐日成色接力条 */}
-                  {volumeQuality.recentDays.length > 0 && (
+                  {/* 近 10 / 30 / 60 / 120 个交易日逐日成色接力条 */}
+                  {qualityStripDays.length > 0 && (
                     <div className="mf-vq-relay-wrap">
                       <div className="mf-vq-relay-head">
-                        <strong>近 {volumeQuality.recentDays.length} 个交易日逐日变化（从左到右按时间推进）</strong>
-                        {volumeQuality.relay && (
-                          <span className="mf-vq-relay-desc">{volumeQuality.relay.summary}</span>
-                        )}
+                        <div className="mf-vq-relay-left">
+                          <strong>
+                            近 {qualityStripDays.length} 个交易日逐日变化（从左到右按时间推进）
+                          </strong>
+                          <div className="mf-range-group" role="group" aria-label="逐日变化回看天数">
+                            {QUALITY_DAY_WINDOWS.map((w) => (
+                              <button
+                                key={w}
+                                type="button"
+                                className={`mf-range-btn ${qualityWindowDays === w ? 'is-active' : ''}`}
+                                onClick={() => void handleSelectQualityWindow(w)}
+                              >
+                                {w}天
+                              </button>
+                            ))}
+                          </div>
+                          {qualityWindowLoading && (
+                            <span className="mf-code-sub">加载中…</span>
+                          )}
+                        </div>
+                        <div className="mf-vq-window-stats">
+                          <span>
+                            内生/共振 <strong className="mf-up">{qualityWindowStats.organicOrRes}</strong> 日 · 宽基独托{' '}
+                            <strong className="mf-vq-warn-num">{qualityWindowStats.support}</strong> 日 · 净流出{' '}
+                            <strong className="mf-down">{qualityWindowStats.exit}</strong> 日 · 存量{' '}
+                            <strong>{qualityWindowStats.calm}</strong> 日
+                          </span>
+                          <span className="mf-vq-stats-sep">|</span>
+                          <span>
+                            区间累计：宽基{' '}
+                            <strong className={signClass(qualityWindowStats.broadSum)}>
+                              {fmtYi(qualityWindowStats.broadSum, 0, true)}
+                            </strong>{' '}
+                            / 内生{' '}
+                            <strong className={signClass(qualityWindowStats.organicSum)}>
+                              {fmtYi(qualityWindowStats.organicSum, 0, true)}
+                            </strong>
+                          </span>
+                        </div>
                       </div>
-                      <div className="mf-vq-day-strip">
-                        {volumeQuality.recentDays.map((d) => (
+                      <div
+                        ref={qualityStripRef}
+                        className={`mf-vq-day-strip ${qualityWindowDays >= 30 ? 'is-expanded' : ''}`}
+                      >
+                        {qualityStripDays.map((d) => (
                           <div
                             key={d.tradeDate}
                             className={`mf-vq-day-chip is-${d.effectiveTone || 'calm'}`}
@@ -1167,8 +1285,12 @@ export default function MarketFlowPage() {
                             </div>
                             <strong className="mf-vq-day-lbl">{d.effectiveLabel}</strong>
                             <div className="mf-vq-day-nums">
-                              <span>宽 {d.broadEtfNetFlow != null ? `${(d.broadEtfNetFlow / 1e8).toFixed(0)}亿` : '—'}</span>
-                              <span>内 {d.organicNetFlow != null ? `${(d.organicNetFlow / 1e8).toFixed(0)}亿` : '—'}</span>
+                              <span className={signClass(d.broadEtfNetFlow)}>
+                                宽 {d.broadEtfNetFlow != null ? `${(d.broadEtfNetFlow / 1e8).toFixed(0)}亿` : '—'}
+                              </span>
+                              <span className={signClass(d.organicNetFlow)}>
+                                内 {d.organicNetFlow != null ? `${(d.organicNetFlow / 1e8).toFixed(0)}亿` : '—'}
+                              </span>
                             </div>
                           </div>
                         ))}

@@ -950,6 +950,7 @@ export function buildVolumeQualityDualTrackOption(
         barMaxWidth: isDense ? 5 : 11,
         barGap: '15%',
         large: false,
+        itemStyle: { color: c.warning },
         data: broadDaily.map((v) => ({
           value: v,
           itemStyle: { color: v != null && v >= 0 ? c.warning : c.subtle, opacity: 0.85 },
@@ -961,6 +962,7 @@ export function buildVolumeQualityDualTrackOption(
         type: 'bar',
         barMaxWidth: isDense ? 5 : 11,
         large: false,
+        itemStyle: { color: c.up },
         data: organicDaily.map((v) => ({
           value: v,
           itemStyle: { color: v != null && v >= 0 ? c.up : c.down, opacity: 0.88 },
