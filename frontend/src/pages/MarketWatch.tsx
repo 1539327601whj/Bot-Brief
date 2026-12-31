@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import MarketMarkdown from '../components/MarketMarkdown'
 import PreMarketBriefingPanel from '../components/PreMarketBriefingPanel'
 import IntradayBriefingPanel from '../components/IntradayBriefingPanel'
+import UsOvernightPanel from '../components/UsOvernightPanel'
 import SectorMoneyFlowPanel, { type SectorLeaderTarget } from '../components/SectorMoneyFlowPanel'
 import PersonalWatchStrip from '../components/PersonalWatchStrip'
 import MarketWatchPushSettingsModal, {
@@ -128,7 +129,7 @@ const CATEGORY_TABS = [
 
 type CategoryFilter = (typeof CATEGORY_TABS)[number]['key']
 type SignalFilter = 'ALL' | PulseSignal | 'LOW_VALUATION' | 'LOW_PRICE_ONLY'
-type MarketWatchView = 'overview' | 'premarket' | 'intraday'
+type MarketWatchView = 'overview' | 'us-overnight' | 'premarket' | 'intraday'
 
 function isPeValuationLowCard(card: EtfPulseCard): boolean {
   const q = card.quadrant
@@ -167,7 +168,7 @@ function isTradingHoursBeijing(): boolean {
 }
 
 function parseWatchView(raw: string | null): MarketWatchView {
-  if (raw === 'premarket' || raw === 'intraday' || raw === 'overview') return raw
+  if (raw === 'us-overnight' || raw === 'premarket' || raw === 'intraday' || raw === 'overview') return raw
   return 'overview'
 }
 
@@ -1422,6 +1423,20 @@ export default function MarketWatch() {
         <button
           type="button"
           role="tab"
+          aria-selected={activeView === 'us-overnight'}
+          className={`mp-view-tab is-us-overnight ${activeView === 'us-overnight' ? 'is-active' : ''}`}
+          onClick={() => handleSelectView('us-overnight')}
+        >
+          <span className="mp-view-tab-icon" aria-hidden="true">🌙</span>
+          <span className="mp-view-tab-body">
+            <span className="mp-view-tab-title">美股隔夜</span>
+            <span className="mp-view-tab-sub">美股板块与原因 · A股开盘四栏核验</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeView === 'premarket'}
           className={`mp-view-tab is-premarket ${activeView === 'premarket' ? 'is-active' : ''}`}
           onClick={() => handleSelectView('premarket')}
@@ -1466,8 +1481,8 @@ export default function MarketWatch() {
         </div>
       )}
 
-      {/* ============ 盘前 / 盘中独立视图共享：顶部紧凑实时大盘速览条 ============ */}
-      {(activeView === 'premarket' || activeView === 'intraday') && ov && ov.indices.length > 0 && (
+      {/* ============ 美股隔夜 / 盘前 / 盘中独立视图共享：顶部紧凑实时大盘速览条 ============ */}
+      {(activeView === 'us-overnight' || activeView === 'premarket' || activeView === 'intraday') && ov && ov.indices.length > 0 && (
         <div className="mp-compact-ticker" aria-label="实时大盘速览条">
           <div className="mp-compact-ticker-items">
             {ov.indices.slice(0, 4).map(idx => (
@@ -1525,6 +1540,17 @@ export default function MarketWatch() {
         </div>
       )}
 
+      {/* ============ 视图一.五：美股隔夜复盘与 A 股开盘观察独立全页视图 ============ */}
+      {activeView === 'us-overnight' && (
+        <UsOvernightPanel
+          isAdmin={isAdmin}
+          isDemo={isDemo}
+          onNotify={setToastMsg}
+          onError={setErrorMsg}
+          onOpenKline={(code, title, items) => setTerminalSession({ code, title, items })}
+        />
+      )}
+
       {/* ============ 视图二：盘前作战简报独立全页视图 ============ */}
       {activeView === 'premarket' && (
         <PreMarketBriefingPanel
@@ -1533,6 +1559,7 @@ export default function MarketWatch() {
           isDemo={isDemo}
           onNotify={setToastMsg}
           onError={setErrorMsg}
+          onOpenUsOvernight={() => handleSelectView('us-overnight')}
         />
       )}
 

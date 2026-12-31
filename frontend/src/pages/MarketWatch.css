@@ -2141,9 +2141,15 @@
 /* ================= 顶部三互斥主视图 Tab + 极简大盘/简报速览条 ================= */
 .mp-view-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 14px;
+}
+
+@media (max-width: 1180px) {
+  .mp-view-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .mp-view-tab {
@@ -2173,6 +2179,12 @@
   box-shadow: 0 8px 22px -16px rgba(var(--accent-rgb), 0.55);
 }
 
+.mp-view-tab.is-us-overnight.is-active {
+  border-color: rgba(var(--purple-rgb), 0.6);
+  background: linear-gradient(135deg, rgba(var(--purple-rgb), 0.15), rgba(var(--panel-rgb), 0.98));
+  box-shadow: 0 8px 22px -16px rgba(var(--purple-rgb), 0.55);
+}
+
 .mp-view-tab.is-intraday.is-active {
   border-color: rgba(var(--teal-rgb), 0.6);
   background: linear-gradient(135deg, rgba(var(--teal-rgb), 0.15), rgba(var(--panel-rgb), 0.98));
@@ -2195,6 +2207,11 @@
 .mp-view-tab.is-active .mp-view-tab-icon {
   border-color: rgba(var(--accent-rgb), 0.36);
   background: rgba(var(--accent-rgb), 0.12);
+}
+
+.mp-view-tab.is-us-overnight.is-active .mp-view-tab-icon {
+  border-color: rgba(var(--purple-rgb), 0.42);
+  background: rgba(var(--purple-rgb), 0.14);
 }
 
 .mp-view-tab.is-intraday.is-active .mp-view-tab-icon {

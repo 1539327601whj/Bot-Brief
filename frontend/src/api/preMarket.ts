@@ -1,6 +1,7 @@
 import api from '../utils/api'
 import type { GlobalBenchmarkCard, PulseSignal } from './marketPulse'
 import type { ImpactTarget } from './newsRadar'
+import type { PreMarketUsOvernightExcerpt } from './usOvernight'
 
 export type PreMarketHorizon = 'RESONANCE' | 'SHORT_TERM' | 'LONG_TERM' | 'AVOID' | 'WATCH'
 export type AuctionVerdictCode = 'RATIONAL' | 'GAP_WARN' | 'OVERHEATED' | 'GAP_DOWN'
@@ -66,6 +67,7 @@ export interface OvernightSnapshot {
   todayCalendars: CalendarAlertItem[]
   sectorResonances?: SectorResonanceAlert[]
   contrarianFlows?: ContrarianFlowAlert[]
+  usOvernight?: PreMarketUsOvernightExcerpt | null
 }
 
 export interface OvernightEventItem {

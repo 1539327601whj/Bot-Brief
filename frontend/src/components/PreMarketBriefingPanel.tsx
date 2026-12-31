@@ -33,6 +33,7 @@ interface Props {
   standalone?: boolean
   onNotify?: (msg: string) => void
   onError?: (msg: string) => void
+  onOpenUsOvernight?: () => void
 }
 
 function isPreOpenHoursNow(): boolean {
@@ -100,6 +101,7 @@ export default function PreMarketBriefingPanel({
   standalone = false,
   onNotify,
   onError,
+  onOpenUsOvernight,
 }: Props) {
   const genTask = useBackgroundTask<PreMarketBriefingView>(PRE_MARKET_GEN_TASK)
   const [briefing, setBriefing] = useState<PreMarketBriefingView | null>(
@@ -397,6 +399,36 @@ export default function PreMarketBriefingPanel({
                 )}
               </div>
             </div>
+
+            {/* 1.2 美股隔夜 3–5 行紧凑摘要（只读合流，不改变现有盘前评分与仓位规则） */}
+            {briefing.overnight?.usOvernight && briefing.overnight.usOvernight.summaryLines?.length > 0 && (
+              <div className="pm-us-excerpt">
+                <div className="pm-us-excerpt-head">
+                  <div className="pm-us-excerpt-title">
+                    <strong>🌙 美股隔夜摘要</strong>
+                    <span>
+                      {briefing.overnight.usOvernight.usMarketClosed
+                        ? '美股昨夜休市'
+                        : `美东 ${briefing.overnight.usOvernight.latestUsTradeDate || '--'} · 机会 ${briefing.overnight.usOvernight.opportunityCount} / 暂避 ${briefing.overnight.usOvernight.avoidCount}`}
+                    </span>
+                  </div>
+                  {onOpenUsOvernight ? (
+                    <button type="button" className="pm-link-btn" onClick={onOpenUsOvernight}>
+                      查看完整美股隔夜与四栏核验 →
+                    </button>
+                  ) : (
+                    <Link to="/market-watch?view=us-overnight" className="pm-link-btn">
+                      查看完整美股隔夜与四栏核验 →
+                    </Link>
+                  )}
+                </div>
+                <ul className="pm-us-excerpt-list">
+                  {briefing.overnight.usOvernight.summaryLines.slice(0, 5).map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {/* 1.5 近 7 日赛道多日催化共振 & 昨日 ETF 逆势资金吸筹（ADR-042） */}
             {((briefing.overnight?.sectorResonances?.length ?? 0) > 0

@@ -2,6 +2,7 @@ package com.ai.daily.premarket;
 
 import com.ai.daily.newsradar.NewsRadarDTO.ImpactTarget;
 import com.ai.daily.screener.MarketPulseDTO.GlobalBenchmarkCard;
+import com.ai.daily.usovernight.UsOvernightDTO.PreMarketUsOvernightExcerpt;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -101,14 +102,15 @@ public final class PreMarketEtfDTO {
     ) {
     }
 
-    /** 隔夜环境快照（持久化存入 overnight_snapshot_json，向后兼容旧归档缺少共振/逆势吸筹字段）。 */
+    /** 隔夜环境快照（持久化存入 overnight_snapshot_json，向后兼容旧归档缺少共振/逆势吸筹/美股隔夜摘要字段）。 */
     public record OvernightSnapshot(
             OvernightWindow window,
             List<GlobalBenchmarkCard> globalBenchmarks,
             YesterdayFlowContext yesterdayFlow,
             List<CalendarAlertItem> todayCalendars,
             List<SectorResonanceAlert> sectorResonances,
-            List<ContrarianFlowAlert> contrarianFlows
+            List<ContrarianFlowAlert> contrarianFlows,
+            PreMarketUsOvernightExcerpt usOvernight
     ) {
         public OvernightSnapshot {
             globalBenchmarks = globalBenchmarks == null ? List.of() : globalBenchmarks;
@@ -122,7 +124,23 @@ public final class PreMarketEtfDTO {
                 List<GlobalBenchmarkCard> globalBenchmarks,
                 YesterdayFlowContext yesterdayFlow,
                 List<CalendarAlertItem> todayCalendars) {
-            this(window, globalBenchmarks, yesterdayFlow, todayCalendars, List.of(), List.of());
+            this(window, globalBenchmarks, yesterdayFlow, todayCalendars, List.of(), List.of(), null);
+        }
+
+        public OvernightSnapshot(
+                OvernightWindow window,
+                List<GlobalBenchmarkCard> globalBenchmarks,
+                YesterdayFlowContext yesterdayFlow,
+                List<CalendarAlertItem> todayCalendars,
+                List<SectorResonanceAlert> sectorResonances,
+                List<ContrarianFlowAlert> contrarianFlows) {
+            this(window, globalBenchmarks, yesterdayFlow, todayCalendars, sectorResonances, contrarianFlows, null);
+        }
+
+        public OvernightSnapshot withUsOvernight(PreMarketUsOvernightExcerpt excerpt) {
+            return new OvernightSnapshot(
+                    window, globalBenchmarks, yesterdayFlow, todayCalendars,
+                    sectorResonances, contrarianFlows, excerpt);
         }
     }
 

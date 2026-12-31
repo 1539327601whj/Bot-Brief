@@ -990,3 +990,50 @@
     margin-left: 0;
   }
 }
+
+/* 美股隔夜 3-5 行只读摘要条（不改变盘前评分，一键直达独立页签） */
+.pm-us-excerpt {
+  padding: 12px 15px;
+  border: 1px solid rgba(var(--purple-rgb), 0.36);
+  border-radius: 14px;
+  background: rgba(var(--purple-rgb), 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pm-us-excerpt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pm-us-excerpt-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.pm-us-excerpt-title strong {
+  color: var(--purple-pale);
+}
+
+.pm-us-excerpt-title span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.pm-us-excerpt-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-body-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}

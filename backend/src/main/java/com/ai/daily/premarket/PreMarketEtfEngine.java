@@ -863,6 +863,19 @@ public final class PreMarketEtfEngine {
             }
         }
 
+        // 3.5 若已冻结当日美股隔夜摘要且字节充裕，附 3 行紧凑摘要（绝不挤压核心 ETF 列表或突破企微 4096 字节上限）
+        if (view.overnight() != null && view.overnight().usOvernight() != null
+                && view.overnight().usOvernight().summaryLines() != null
+                && !view.overnight().usOvernight().summaryLines().isEmpty()) {
+            StringBuilder usBlock = new StringBuilder("\n#### 四、美股隔夜摘要\n");
+            for (String line : view.overnight().usOvernight().summaryLines().stream().limit(3).toList()) {
+                usBlock.append("- ").append(truncate(line, 58)).append("\n");
+            }
+            if (utf8Bytes(md.toString() + usBlock) <= 3550) {
+                md.append(usBlock);
+            }
+        }
+
         // 4. 若仍有字节余量，附一句简洁纪律提示与合规免责声明（严格控制在 3750 字节以内，留给企微颜色标签余量）
         String footer = "\n> 纪律：09:25 竞价高开 >2% 防兑现勿追高，跨境 ETF 溢价 ≥1.5% 谨慎。以上仅供研究参考，不构成投资建议。";
         if (utf8Bytes(md.toString() + footer) <= 3800) {

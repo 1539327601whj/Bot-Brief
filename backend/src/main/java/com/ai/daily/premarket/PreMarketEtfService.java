@@ -58,6 +58,8 @@ import com.ai.daily.service.EtfPriceHistoryService;
 import com.ai.daily.service.MarketValuationHistoryService;
 import com.ai.daily.service.PushChannelService;
 import com.ai.daily.service.push.PushDispatcher;
+import com.ai.daily.usovernight.UsOvernightDTO.PreMarketUsOvernightExcerpt;
+import com.ai.daily.usovernight.UsOvernightService;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -132,6 +134,8 @@ public class PreMarketEtfService {
     private final UserMapper userMapper;
     @Nullable
     private final MarketWatchPushSettingsService pushSettingsService;
+    @Nullable
+    private final UsOvernightService usOvernightService;
     private final Clock clock;
 
     @Autowired
@@ -151,11 +155,12 @@ public class PreMarketEtfService {
             @Nullable PushChannelService pushChannelService,
             @Nullable PushDispatcher pushDispatcher,
             @Nullable UserMapper userMapper,
-            @Nullable MarketWatchPushSettingsService pushSettingsService) {
+            @Nullable MarketWatchPushSettingsService pushSettingsService,
+            @Nullable UsOvernightService usOvernightService) {
         this(repository, newsRadarRepository, macroCalendarService, marketPulseClient, indexFundPool,
                 valuationHistoryService, etfPriceHistoryService, etfResearch, marketFlowRepository,
                 portfolioRepository, watchlistRepository, aiClientService, pushChannelService,
-                pushDispatcher, userMapper, pushSettingsService, Clock.system(SHANGHAI));
+                pushDispatcher, userMapper, pushSettingsService, usOvernightService, Clock.system(SHANGHAI));
     }
 
     PreMarketEtfService(
@@ -178,7 +183,7 @@ public class PreMarketEtfService {
         this(repository, newsRadarRepository, macroCalendarService, marketPulseClient, indexFundPool,
                 valuationHistoryService, etfPriceHistoryService, etfResearch, marketFlowRepository,
                 portfolioRepository, watchlistRepository, aiClientService, pushChannelService,
-                pushDispatcher, userMapper, null, clock);
+                pushDispatcher, userMapper, null, null, clock);
     }
 
     PreMarketEtfService(
@@ -199,6 +204,31 @@ public class PreMarketEtfService {
             @Nullable UserMapper userMapper,
             @Nullable MarketWatchPushSettingsService pushSettingsService,
             Clock clock) {
+        this(repository, newsRadarRepository, macroCalendarService, marketPulseClient, indexFundPool,
+                valuationHistoryService, etfPriceHistoryService, etfResearch, marketFlowRepository,
+                portfolioRepository, watchlistRepository, aiClientService, pushChannelService,
+                pushDispatcher, userMapper, pushSettingsService, null, clock);
+    }
+
+    PreMarketEtfService(
+            PreMarketEtfRepository repository,
+            NewsRadarRepository newsRadarRepository,
+            @Nullable MacroCalendarService macroCalendarService,
+            MarketPulseClient marketPulseClient,
+            IndexFundPool indexFundPool,
+            MarketValuationHistoryService valuationHistoryService,
+            EtfPriceHistoryService etfPriceHistoryService,
+            @Nullable EtfResearch etfResearch,
+            @Nullable MarketFlowRepository marketFlowRepository,
+            @Nullable PortfolioRepository portfolioRepository,
+            @Nullable WatchlistRepository watchlistRepository,
+            @Nullable AiClientService aiClientService,
+            @Nullable PushChannelService pushChannelService,
+            @Nullable PushDispatcher pushDispatcher,
+            @Nullable UserMapper userMapper,
+            @Nullable MarketWatchPushSettingsService pushSettingsService,
+            @Nullable UsOvernightService usOvernightService,
+            Clock clock) {
         this.repository = repository;
         this.newsRadarRepository = newsRadarRepository;
         this.macroCalendarService = macroCalendarService;
@@ -215,6 +245,7 @@ public class PreMarketEtfService {
         this.pushDispatcher = pushDispatcher;
         this.userMapper = userMapper;
         this.pushSettingsService = pushSettingsService;
+        this.usOvernightService = usOvernightService;
         this.clock = clock;
     }
 
@@ -336,13 +367,20 @@ public class PreMarketEtfService {
             summaryMd = PreMarketEtfEngine.buildRuleSummaryMarkdown(computed);
         }
 
-        // 8. 持久化盘前归档 + 写入事后验证账本（仅记录长短共振/短线/长线/避坑四类明确信号）
+        // 8. 持久化盘前归档 + 写入事后验证账本（同步无侵入附带当日已冻结的美股隔夜 3-5 行摘要，不改现有评分）
+        OvernightSnapshot snapshotToSave = computed.overnight();
+        if (usOvernightService != null) {
+            PreMarketUsOvernightExcerpt excerpt = usOvernightService.findPreMarketExcerpt(tradeDate).orElse(null);
+            if (excerpt != null) {
+                snapshotToSave = snapshotToSave.withUsOvernight(excerpt);
+            }
+        }
         BriefingRow row = new BriefingRow(
                 tradeDate,
                 winStart,
                 winEnd,
                 computed.marketSummary(),
-                writeJson(computed.overnight()),
+                writeJson(snapshotToSave),
                 writeJson(computed.headlineEvents()),
                 writeJson(computed.etfDecisions()),
                 summaryMd,
@@ -495,6 +533,7 @@ public class PreMarketEtfService {
         }
         if (sent > 0) {
             repository.markPushed(tradeDate);
+            recordUsOvernightPushTraceIfPresent(view);
         }
         return new PreMarketPushResponse(sent, failed, title, view.marketSummary(), md);
     }
@@ -538,6 +577,7 @@ public class PreMarketEtfService {
         }
         if (pushedUsers > 0) {
             repository.markPushed(today);
+            recordUsOvernightPushTraceIfPresent(view);
         }
         return pushedUsers;
     }
@@ -1056,6 +1096,17 @@ public class PreMarketEtfService {
 
     private record UserEtfMarkers(Set<String> heldCanonical, Set<String> watchedCanonical) {
         static final UserEtfMarkers EMPTY = new UserEtfMarkers(Set.of(), Set.of());
+    }
+
+    private void recordUsOvernightPushTraceIfPresent(PreMarketBriefingView view) {
+        if (usOvernightService == null || view == null || view.overnight() == null
+                || view.overnight().usOvernight() == null) {
+            return;
+        }
+        PreMarketUsOvernightExcerpt ex = view.overnight().usOvernight();
+        if (ex.briefingId() != null && ex.summaryLines() != null && !ex.summaryLines().isEmpty()) {
+            usOvernightService.recordPreMarketPushTrace(ex.briefingId(), String.join("\n", ex.summaryLines()));
+        }
     }
 
     private UserEtfMarkers loadUserMarkers(@Nullable Long userId) {
