@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import EChart, { type ChartColors } from '../../components/EChart'
+import HistoryDatePicker from '../../components/HistoryDatePicker'
 import TaskStatusBanner from '../../components/TaskStatusBanner'
 import { useAuth } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
 import { instrumentDetailPath } from '../../utils/navigation'
 import {
+  fetchEtfDailyRanking,
   fetchEtfFlowHistory,
   fetchMarketFlowDashboard,
   fetchMarketFlowOverview,
   fetchSectorCrowdingTrend,
+  fetchVolumeQuality,
   syncMarketFlow,
+  type EtfDailyRankingView,
   type EtfFlowHistoryView,
   type EtfFlowItem,
   type LedgerDashboard,
@@ -18,6 +22,7 @@ import {
   type SectorCrowdingItem,
   type SectorTrendView,
   type SyncReport,
+  type VolumeQualityOverview,
 } from '../../api/marketFlow'
 import {
   buildBroadEtfDivergenceOption,
@@ -27,6 +32,7 @@ import {
   buildSouthboundFlowOption,
   buildStyleCrowdingOption,
   buildVolumeBjOption,
+  buildVolumeQualityDualTrackOption,
   type BarColorMode,
   type OverlayIndexKey,
   type SecondaryChartMode,
@@ -70,7 +76,7 @@ interface MarketFlowPageCache {
   days: number
   data: LedgerDashboard
   fetchedAt?: number
-  marketByDays?: Record<number, { market: MarketOverview; fetchedAt: number }>
+  marketByDays?: Record<number, { market: MarketOverview; volumeQuality?: VolumeQualityOverview | null; fetchedAt: number }>
 }
 
 function isNotFoundHttpError(err: unknown): boolean {
@@ -136,6 +142,69 @@ function crowdingBadgeClass(code: string): string {
   if (code === 'HOT') return 'mf-badge mf-badge-warm'
   if (code === 'EXTREME_COLD' || code === 'COLD') return 'mf-badge mf-badge-cold'
   return 'mf-badge mf-badge-neutral'
+}
+
+function qualityBadgeClass(tone: string | null | undefined): string {
+  if (tone === 'organic') return 'mf-badge mf-badge-organic'
+  if (tone === 'resonance') return 'mf-badge mf-badge-hot'
+  if (tone === 'support') return 'mf-badge mf-badge-warm'
+  if (tone === 'exit') return 'mf-badge mf-badge-cold'
+  return 'mf-badge mf-badge-neutral'
+}
+
+function exportVolumeQualityCsv(vq: VolumeQualityOverview) {
+  const headers = [
+    '交易日',
+    '量能成色结论',
+    '是否T+1官方验真',
+    'T+0盘中指纹',
+    '两市成交额(亿)',
+    '较前日变化(亿)',
+    '20日均量比',
+    '上涨家数占比(%)',
+    '沪深300-中证1000(%)',
+    '核心宽基成交额(亿)',
+    '宽基成交占比(%)',
+    '宽基20日均量比',
+    '宽基护盘池净申赎(亿)',
+    '行业主题ETF净申赎(亿)',
+    '两融融资净买入(亿)',
+    '市场内生真资金·行业+融资(亿)',
+    '固收商品避险ETF净申赎(亿)',
+  ]
+  const toYi = (v: number | null | undefined) => (v == null ? '' : (v / 1e8).toFixed(2))
+  const toNum = (v: number | null | undefined) => (v == null ? '' : String(v))
+  const lines = [headers.join(',')]
+  for (const d of vq.series) {
+    lines.push(
+      [
+        d.tradeDate,
+        d.effectiveLabel,
+        d.verifiedByT1 ? 'T+1官方验真' : 'T+0实时指纹',
+        d.t0Label,
+        toYi(d.totalAmount),
+        toYi(d.amountDelta),
+        toNum(d.vsMa20Ratio),
+        toNum(d.upRatioPct),
+        toNum(d.styleSpreadPct),
+        toYi(d.coreBroadTurnover),
+        toNum(d.coreBroadTurnoverSharePct),
+        toNum(d.coreBroadVsMa20),
+        toYi(d.broadEtfNetFlow),
+        toYi(d.sectorEtfNetFlow),
+        toYi(d.marginNetBuy),
+        toYi(d.organicNetFlow),
+        toYi(d.safeHavenEtfNetFlow),
+      ].join(','),
+    )
+  }
+  const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `volume-quality-ledger-${vq.latest?.tradeDate || 'latest'}.csv`
+  a.click()
+  URL.revokeObjectURL(url)
 }
 
 function streakText(streak: number): string {
@@ -266,7 +335,15 @@ export default function MarketFlowPage() {
     }
   }, [searchParams])
 
-  // ETF 下钻与筛选状态
+  // 量能成色明细表开关
+  const [showQualityTable, setShowQualityTable] = useState<boolean>(false)
+
+  // ETF 历史日排行榜回放与下钻筛选状态
+  const [rankingDate, setRankingDate] = useState<string>('')
+  const [rankingBucket, setRankingBucket] = useState<'SECTOR_THEME' | 'BROAD_SUPPORT' | 'SAFE_HAVEN' | 'ALL'>('SECTOR_THEME')
+  const [rankingWindow, setRankingWindow] = useState<'1d' | '5d' | '20d' | 'streak'>('1d')
+  const [rankingData, setRankingData] = useState<EtfDailyRankingView | null>(null)
+  const [rankingLoading, setRankingLoading] = useState<boolean>(false)
   const [etfQuery, setEtfQuery] = useState('')
   const [etfExchange, setEtfExchange] = useState<'ALL' | 'SSE' | 'SZSE'>('ALL')
   const [etfCategory, setEtfCategory] = useState<string>('ALL')
@@ -284,8 +361,32 @@ export default function MarketFlowPage() {
 
   const syncTask = useBackgroundTask<SyncReport>(SYNC_TASK_KEY)
   const dashReqSeqRef = useRef(0)
+  const rankingReqSeqRef = useRef(0)
   const etfReqSeqRef = useRef(0)
   const sectorReqSeqRef = useRef(0)
+
+  const loadEtfRanking = useCallback(
+    async (dateStr: string, bucketVal: string, windowVal: string) => {
+      const seq = ++rankingReqSeqRef.current
+      setRankingLoading(true)
+      try {
+        const res = await fetchEtfDailyRanking({
+          date: dateStr || undefined,
+          bucket: bucketVal,
+          window: windowVal,
+          limit: 15,
+        })
+        if (seq !== rankingReqSeqRef.current) return
+        setRankingData(res)
+      } catch (e) {
+        if (seq !== rankingReqSeqRef.current || isSessionChangedError(e)) return
+        setRankingData(null)
+      } finally {
+        if (seq === rankingReqSeqRef.current) setRankingLoading(false)
+      }
+    },
+    [],
+  )
 
   const loadDashboard = useCallback(async (rangeDays: number, clearRangeCache = false) => {
     const seq = ++dashReqSeqRef.current
@@ -296,9 +397,9 @@ export default function MarketFlowPage() {
       if (seq !== dashReqSeqRef.current) return
       const now = Date.now()
       const prevCache = clearRangeCache ? undefined : getPageStateCache<MarketFlowPageCache>(CACHE_KEY)
-      const marketByDays: Record<number, { market: MarketOverview; fetchedAt: number }> = {
+      const marketByDays: Record<number, { market: MarketOverview; volumeQuality?: VolumeQualityOverview | null; fetchedAt: number }> = {
         ...(prevCache?.marketByDays ?? {}),
-        [rangeDays]: { market: next.market, fetchedAt: now },
+        [rangeDays]: { market: next.market, volumeQuality: next.volumeQuality ?? null, fetchedAt: now },
       }
       setData(next)
       setPageStateCache<MarketFlowPageCache>(CACHE_KEY, {
@@ -338,6 +439,7 @@ export default function MarketFlowPage() {
         const merged: LedgerDashboard = {
           ...current,
           market: hit.market,
+          volumeQuality: hit.volumeQuality !== undefined ? hit.volumeQuality : current.volumeQuality,
           status: {
             ...current.status,
             marketDaysCount: Math.max(current.status.marketDaysCount, hit.market.turnoverHistoryDays),
@@ -357,12 +459,16 @@ export default function MarketFlowPage() {
       setLoading(true)
       setError('')
       try {
-        const nextMarket = await fetchMarketFlowOverview(rangeDays)
+        const [nextMarket, nextVq] = await Promise.all([
+          fetchMarketFlowOverview(rangeDays),
+          fetchVolumeQuality(rangeDays).catch(() => null),
+        ])
         if (seq !== dashReqSeqRef.current) return
         const latest = dataRef.current ?? current
         const merged: LedgerDashboard = {
           ...latest,
           market: nextMarket,
+          volumeQuality: nextVq ?? latest.volumeQuality,
           status: {
             ...latest.status,
             marketDaysCount: Math.max(latest.status.marketDaysCount, nextMarket.turnoverHistoryDays),
@@ -377,7 +483,7 @@ export default function MarketFlowPage() {
           fetchedAt: latestCache?.fetchedAt ?? updatedAt,
           marketByDays: {
             ...(latestCache?.marketByDays ?? {}),
-            [rangeDays]: { market: nextMarket, fetchedAt: updatedAt },
+            [rangeDays]: { market: nextMarket, volumeQuality: merged.volumeQuality, fetchedAt: updatedAt },
           },
         })
       } catch (e) {
@@ -398,6 +504,12 @@ export default function MarketFlowPage() {
   useEffect(() => {
     loadDashboard(daysRef.current)
   }, [loadDashboard])
+
+  // 切换到 ETF 页签或切换回放日期/分榜/窗口时加载历史 ETF 净流入排行榜
+  useEffect(() => {
+    if (tab !== 'etf') return
+    void loadEtfRanking(rankingDate, rankingBucket, rankingWindow)
+  }, [tab, rankingDate, rankingBucket, rankingWindow, loadEtfRanking])
 
   // 后台同步完成后自动全量刷新看板（记录 finishedAt 避免切区间时重复触发）
   useEffect(() => {
@@ -497,7 +609,16 @@ export default function MarketFlowPage() {
 
   const market = data?.market
   const etfFlows = data?.etfFlows
+  const volumeQuality = data?.volumeQuality
   const marketSeries = market?.series
+  const hasVolumeQualitySeries = useMemo(
+    () => (volumeQuality?.series ?? []).some((d) => d.broadEtfNetFlow != null || d.organicNetFlow != null),
+    [volumeQuality?.series],
+  )
+  const buildVolumeQualityOption = useCallback(
+    (c: ChartColors) => buildVolumeQualityDualTrackOption(volumeQuality?.series ?? [], c),
+    [volumeQuality?.series],
+  )
 
   const hasBreadthSeries = useMemo(
     () => (marketSeries ?? []).some((p) => p.upRatioPct != null),
@@ -925,6 +1046,225 @@ export default function MarketFlowPage() {
                 </div>
               )}
 
+              {/* 新增：量能成色与资金归因（宽基护盘代理 vs 市场内生资金：行业ETF+融资） */}
+              {volumeQuality && (volumeQuality.latest || volumeQuality.latestVerified) && (
+                <div className="mf-card mf-vq-card" aria-label="量能成色与资金归因历史监测">
+                  <div className="mf-card-head">
+                    <div>
+                      <h3 className="mf-card-title">
+                        量能成色与资金归因（宽基托底代理 vs 市场内生资金）
+                      </h3>
+                      <span className="mf-card-sub">
+                        严守可观测事实：用「核心宽基观察池净申赎/异常放量」代理大资金托底特征，用「行业主题 ETF 净申赎 + 两融融资净买入 + 涨跌宽度」代理市场内生真资金进场
+                      </span>
+                    </div>
+                    <div className="mf-toolbar">
+                      {volumeQuality.relay && (
+                        <span
+                          className={qualityBadgeClass(volumeQuality.relay.tone)}
+                          title={volumeQuality.relay.summary}
+                        >
+                          近期演变：{volumeQuality.relay.label}
+                        </span>
+                      )}
+                      {volumeQuality.series.length > 0 && (
+                        <button
+                          type="button"
+                          className="mf-btn mf-btn-sm"
+                          onClick={() => exportVolumeQualityCsv(volumeQuality)}
+                        >
+                          导出成色台账 CSV
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 双线对比 KPI 卡片 */}
+                  <div className="mf-vq-kpi-grid">
+                    <div className="mf-vq-tile">
+                      <div className="mf-vq-tile-head">
+                        <span>最新量能判定</span>
+                        <span className={qualityBadgeClass(volumeQuality.latest?.effectiveTone)}>
+                          {volumeQuality.latest?.effectiveLabel || '—'}
+                        </span>
+                      </div>
+                      <div className="mf-vq-tile-sub">
+                        {volumeQuality.latest?.tradeDate} ·{' '}
+                        {volumeQuality.latest?.verifiedByT1 ? 'T+1 官方份额与两融已验真' : 'T+0 盘中/收盘指纹（待次日 09:05 验真）'}
+                      </div>
+                      <div className="mf-vq-tile-note">{volumeQuality.latest?.effectiveSummary}</div>
+                    </div>
+
+                    <div className="mf-vq-tile">
+                      <div className="mf-vq-tile-head">
+                        <span>宽基护盘观察池（托底代理）</span>
+                        <span className="mf-code-sub">
+                          最近验真 {volumeQuality.latestVerified?.tradeDate ?? '—'}
+                        </span>
+                      </div>
+                      <div className={`mf-vq-tile-val ${signClass(volumeQuality.broadEtfNetFlow5D)}`}>
+                        近5日 {fmtYi(volumeQuality.broadEtfNetFlow5D, 1, true)}
+                      </div>
+                      <div className="mf-vq-tile-sub">
+                        单日 {fmtYi(volumeQuality.latestVerified?.broadEtfNetFlow, 1, true)} · 近20日{' '}
+                        <span className={signClass(volumeQuality.broadEtfNetFlow20D)}>
+                          {fmtYi(volumeQuality.broadEtfNetFlow20D, 1, true)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="mf-vq-tile">
+                      <div className="mf-vq-tile-head">
+                        <span>市场内生真资金（行业ETF + 融资）</span>
+                        <span className="mf-code-sub">剔除宽基与固收货币</span>
+                      </div>
+                      <div className={`mf-vq-tile-val ${signClass(volumeQuality.organicNetFlow5D)}`}>
+                        近5日 {fmtYi(volumeQuality.organicNetFlow5D, 1, true)}
+                      </div>
+                      <div className="mf-vq-tile-sub">
+                        行业ETF {fmtYi(volumeQuality.sectorEtfNetFlow5D, 1, true)} · 融资{' '}
+                        {fmtYi(volumeQuality.marginNetBuy5D, 1, true)} · 近20日{' '}
+                        <span className={signClass(volumeQuality.organicNetFlow20D)}>
+                          {fmtYi(volumeQuality.organicNetFlow20D, 1, true)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="mf-vq-tile">
+                      <div className="mf-vq-tile-head">
+                        <span>固收/黄金/货币避险资金</span>
+                        <span className="mf-code-sub">风险偏好反向参考</span>
+                      </div>
+                      <div className={`mf-vq-tile-val ${signClass(volumeQuality.safeHavenEtfNetFlow5D)}`}>
+                        近5日 {fmtYi(volumeQuality.safeHavenEtfNetFlow5D, 1, true)}
+                      </div>
+                      <div className="mf-vq-tile-sub">
+                        单日 {fmtYi(volumeQuality.latestVerified?.safeHavenEtfNetFlow, 1, true)} · 近20日{' '}
+                        {fmtYi(volumeQuality.safeHavenEtfNetFlow20D, 1, true)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 近 10 个交易日逐日成色接力条 */}
+                  {volumeQuality.recentDays.length > 0 && (
+                    <div className="mf-vq-relay-wrap">
+                      <div className="mf-vq-relay-head">
+                        <strong>近 {volumeQuality.recentDays.length} 个交易日逐日变化（从左到右按时间推进）</strong>
+                        {volumeQuality.relay && (
+                          <span className="mf-vq-relay-desc">{volumeQuality.relay.summary}</span>
+                        )}
+                      </div>
+                      <div className="mf-vq-day-strip">
+                        {volumeQuality.recentDays.map((d) => (
+                          <div
+                            key={d.tradeDate}
+                            className={`mf-vq-day-chip is-${d.effectiveTone || 'calm'}`}
+                            title={`${d.tradeDate} · ${d.effectiveLabel}（${d.verifiedByT1 ? 'T+1官方验真' : 'T+0指纹'}）\n${d.effectiveSummary}\n两市成交 ${fmtYi(d.totalAmount, 0)} · 宽基净申赎 ${fmtYi(d.broadEtfNetFlow, 1, true)} · 行业ETF ${fmtYi(d.sectorEtfNetFlow, 1, true)} · 融资 ${fmtYi(d.marginNetBuy, 1, true)}`}
+                          >
+                            <div className="mf-vq-day-top">
+                              <span>{d.tradeDate.slice(5)}</span>
+                              <span className="mf-vq-day-tag">{d.verifiedByT1 ? 'T+1' : 'T+0'}</span>
+                            </div>
+                            <strong className="mf-vq-day-lbl">{d.effectiveLabel}</strong>
+                            <div className="mf-vq-day-nums">
+                              <span>宽 {d.broadEtfNetFlow != null ? `${(d.broadEtfNetFlow / 1e8).toFixed(0)}亿` : '—'}</span>
+                              <span>内 {d.organicNetFlow != null ? `${(d.organicNetFlow / 1e8).toFixed(0)}亿` : '—'}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 宽基托底 vs 市场内生双轨历史走势图 */}
+                  {hasVolumeQualitySeries ? (
+                    <EChart
+                      theme={theme}
+                      height={295}
+                      ariaLabel="宽基护盘观察池与市场内生资金每日演变图"
+                      buildOption={buildVolumeQualityOption}
+                    />
+                  ) : (
+                    <div className="mf-empty">
+                      暂无足够 ETF 官方份额或两融历史数据以绘制双轨演变图，请等待每日自动同步。
+                    </div>
+                  )}
+
+                  {/* 可展开的逐日量能成色历史台账 */}
+                  <div className="mf-vq-table-toggle">
+                    <span className="mf-card-sub">
+                      已回算最近 {volumeQuality.series.length} 个交易日的量能成色与资金归因历史（同时保留 T+0 盘中指纹与 T+1 官方验真）
+                    </span>
+                    <button
+                      type="button"
+                      className="mf-btn mf-btn-sm"
+                      onClick={() => setShowQualityTable((v) => !v)}
+                    >
+                      {showQualityTable ? '收起成色明细' : `展开逐日成色记录 (${volumeQuality.series.length} 日)`}
+                    </button>
+                  </div>
+                  {showQualityTable && (
+                    <div className="mf-table-wrap">
+                      <table className="mf-table">
+                        <thead>
+                          <tr>
+                            <th>交易日</th>
+                            <th className="is-left">量能成色结论</th>
+                            <th>两市成交额</th>
+                            <th>核心宽基占比 / 量比</th>
+                            <th>上涨占比</th>
+                            <th>宽基护盘净申赎</th>
+                            <th>行业主题ETF净申赎</th>
+                            <th>融资净买入</th>
+                            <th>内生真资金合计</th>
+                            <th>避险ETF净申赎</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {[...volumeQuality.series]
+                            .reverse()
+                            .slice(0, LEDGER_TABLE_PREVIEW_LIMIT)
+                            .map((d) => (
+                              <tr key={d.tradeDate}>
+                                <td>{d.tradeDate}</td>
+                                <td className="is-left" title={d.effectiveSummary}>
+                                  <span className={qualityBadgeClass(d.effectiveTone)}>{d.effectiveLabel}</span>
+                                  <span className="mf-code-sub">
+                                    {d.verifiedByT1 ? `T+1验真 · T+0:${d.t0Label}` : 'T+0实时指纹'}
+                                  </span>
+                                </td>
+                                <td>
+                                  {fmtYi(d.totalAmount, 0)}
+                                  {d.amountDelta != null && (
+                                    <span className={`mf-code-sub ${signClass(d.amountDelta)}`}>
+                                      {fmtYi(d.amountDelta, 0, true)}
+                                    </span>
+                                  )}
+                                </td>
+                                <td>
+                                  {d.coreBroadTurnoverSharePct != null ? `${d.coreBroadTurnoverSharePct.toFixed(1)}%` : '—'}
+                                  {' / '}
+                                  {d.coreBroadVsMa20 != null ? `${d.coreBroadVsMa20.toFixed(2)}x` : '—'}
+                                </td>
+                                <td>{d.upRatioPct != null ? `${d.upRatioPct.toFixed(0)}%` : '—'}</td>
+                                <td className={signClass(d.broadEtfNetFlow)}>{fmtYi(d.broadEtfNetFlow, 1, true)}</td>
+                                <td className={signClass(d.sectorEtfNetFlow)}>{fmtYi(d.sectorEtfNetFlow, 1, true)}</td>
+                                <td className={signClass(d.marginNetBuy)}>{fmtYi(d.marginNetBuy, 1, true)}</td>
+                                <td className={signClass(d.organicNetFlow)}>
+                                  <strong>{fmtYi(d.organicNetFlow, 1, true)}</strong>
+                                </td>
+                                <td className={signClass(d.safeHavenEtfNetFlow)}>
+                                  {fmtYi(d.safeHavenEtfNetFlow, 1, true)}
+                                </td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="mf-card">
                 <div className="mf-card-head">
                   <div>
@@ -1152,14 +1492,242 @@ export default function MarketFlowPage() {
             </section>
           )}
 
-          {/* ================= TAB 2: ETF 每日份额净申赎 ================= */}
+          {/* ================= TAB 2: ETF 每日份额净申赎与历史排行榜 ================= */}
           {tab === 'etf' && (
             <section className="mf-section">
+              {/* 新增：按历史任意日期回放的 ETF 净流入三分榜 + 事后 T+1/T+5 表现对照 */}
+              <div className="mf-card">
+                <div className="mf-card-head">
+                  <div>
+                    <h3 className="mf-card-title">
+                      每日 ETF 净流入历史排行榜（按日回放 · 宽基与行业分榜）
+                    </h3>
+                    <span className="mf-card-sub">
+                      默认聚焦「行业与主题 ETF」防止宽基与短融货币霸屏；支持回放任意历史交易日并自动对照上榜 ETF 的次日（T+1）与后 5 日（T+5）实际涨跌幅
+                    </span>
+                  </div>
+                  <div className="mf-toolbar">
+                    <HistoryDatePicker
+                      value={rankingDate}
+                      onChange={(d) => setRankingDate(d)}
+                      availableDates={rankingData?.availableDates ?? []}
+                      label="历史回放"
+                      emptyLabel={
+                        rankingData?.latestAvailableDate
+                          ? `最新终值 (${rankingData.latestAvailableDate})`
+                          : '最新官方终值'
+                      }
+                      selectedSuffix="净申赎榜"
+                      liveOptionLabel="回到最新披露日"
+                      size="sm"
+                      align="right"
+                      ariaLabel="选择历史 ETF 净流入排行榜日期"
+                    />
+                    <div className="mf-range-group" role="group" aria-label="排序窗口">
+                      {(
+                        [
+                          { k: '1d', lbl: '单日' },
+                          { k: '5d', lbl: '近5日' },
+                          { k: '20d', lbl: '近20日' },
+                          { k: 'streak', lbl: '连申天数' },
+                        ] as const
+                      ).map((w) => (
+                        <button
+                          key={w.k}
+                          type="button"
+                          className={`mf-range-btn ${rankingWindow === w.k ? 'is-active' : ''}`}
+                          onClick={() => setRankingWindow(w.k)}
+                        >
+                          {w.lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 三大资金属性桶汇总 + 切换卡 */}
+                <div className="mf-bucket-bar" role="tablist" aria-label="按资金属性分榜">
+                  {(
+                    [
+                      { key: 'SECTOR_THEME', title: '行业与主题 ETF', desc: '市场真实风险偏好主线' },
+                      { key: 'BROAD_SUPPORT', title: '宽基护盘观察池', desc: '沪深300/上证50/500/1000等' },
+                      { key: 'SAFE_HAVEN', title: '固收/商品避险', desc: '黄金/国债/短融/货币' },
+                      { key: 'ALL', title: '全市场 ETF', desc: '全部追踪标的合并' },
+                    ] as const
+                  ).map((b) => {
+                    const summary = rankingData?.bucketSummaries.find((s) => s.bucket === b.key)
+                    return (
+                      <button
+                        key={b.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={rankingBucket === b.key}
+                        className={`mf-bucket-btn ${rankingBucket === b.key ? 'is-active' : ''}`}
+                        onClick={() => setRankingBucket(b.key)}
+                      >
+                        <div className="mf-bucket-head">
+                          <strong>{b.title}</strong>
+                          <span className="mf-code-sub">
+                            {summary ? `${summary.etfCount} 只` : b.desc}
+                          </span>
+                        </div>
+                        {summary ? (
+                          <div className="mf-bucket-vals">
+                            <span className={signClass(summary.estNetFlow1D)}>
+                              当日 {fmtYi(summary.estNetFlow1D, 1, true)}
+                            </span>
+                            <span className="mf-code-sub">
+                              5日 {fmtYi(summary.estNetFlow5D, 1, true)} · 20日 {fmtYi(summary.estNetFlow20D, 1, true)}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="mf-bucket-vals">
+                            <span className="mf-code-sub">{b.desc}</span>
+                          </div>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                {rankingLoading ? (
+                  <div className="mf-empty">正在加载 {rankingDate || '最新'} ETF 净流入历史排行榜…</div>
+                ) : (
+                  <div className="mf-two-col">
+                    <div className="mf-subpanel">
+                      <div className="mf-card-head">
+                        <h4 className="mf-sub-title">
+                          净流入 Top 15（{rankingData?.tradeDate ?? '—'} ·{' '}
+                          {rankingWindow === '5d'
+                            ? '近5日累计'
+                            : rankingWindow === '20d'
+                              ? '近20日累计'
+                              : rankingWindow === 'streak'
+                                ? '连续净申购'
+                                : '单日净申购'}
+                          ）
+                        </h4>
+                        <span className="mf-card-sub">点击任意行看份额走势</span>
+                      </div>
+                      {rankingData && rankingData.topInflows.length > 0 ? (
+                        <div className="mf-table-wrap">
+                          <table className="mf-table">
+                            <thead>
+                              <tr>
+                                <th>#</th>
+                                <th className="is-left">ETF</th>
+                                <th>单日净申购</th>
+                                <th>5日累计</th>
+                                <th>连续</th>
+                                <th title="上榜次日实际收盘涨跌幅（未来交易日未发生时留空）">次日(T+1)</th>
+                                <th title="上榜后第 5 个交易日相对上榜日收盘累计涨跌幅">后5日(T+5)</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {rankingData.topInflows.map((item, idx) => (
+                                <tr
+                                  key={item.etfCode}
+                                  className={selectedEtf === item.etfCode ? 'is-selected' : ''}
+                                  onClick={() => openEtfHistory(item.etfCode)}
+                                  style={{ cursor: 'pointer' }}
+                                >
+                                  <td>{idx + 1}</td>
+                                  <td className="is-left">
+                                    <strong>{item.etfName || item.etfCode}</strong>
+                                    <span className="mf-code-sub">
+                                      {item.etfCode} · {item.exchange} · {item.bucketLabel || item.categoryLabel}
+                                    </span>
+                                  </td>
+                                  <td className="mf-up">{fmtYi(item.estNetFlow1D, 2, true)}</td>
+                                  <td className={signClass(item.estNetFlow5D)}>{fmtYi(item.estNetFlow5D, 2, true)}</td>
+                                  <td className={signClass(item.streakDays)}>{streakText(item.streakDays)}</td>
+                                  <td className={signClass(item.next1dPctChange)}>
+                                    {fmtPct(item.next1dPctChange, 2, true)}
+                                  </td>
+                                  <td className={signClass(item.next5dPctChange)}>
+                                    {fmtPct(item.next5dPctChange, 2, true)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <div className="mf-empty">该日期与分类下暂无净申购记录</div>
+                      )}
+                    </div>
+
+                    <div className="mf-subpanel">
+                      <div className="mf-card-head">
+                        <h4 className="mf-sub-title">
+                          净流出 Top 15（{rankingData?.tradeDate ?? '—'} ·{' '}
+                          {rankingWindow === '5d'
+                            ? '近5日累计'
+                            : rankingWindow === '20d'
+                              ? '近20日累计'
+                              : rankingWindow === 'streak'
+                                ? '连续净赎回'
+                                : '单日净赎回'}
+                          ）
+                        </h4>
+                        <span className="mf-card-sub">点击任意行看份额走势</span>
+                      </div>
+                      {rankingData && rankingData.topOutflows.length > 0 ? (
+                        <div className="mf-table-wrap">
+                          <table className="mf-table">
+                            <thead>
+                              <tr>
+                                <th>#</th>
+                                <th className="is-left">ETF</th>
+                                <th>单日净赎回</th>
+                                <th>5日累计</th>
+                                <th>连续</th>
+                                <th>次日(T+1)</th>
+                                <th>后5日(T+5)</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {rankingData.topOutflows.map((item, idx) => (
+                                <tr
+                                  key={item.etfCode}
+                                  className={selectedEtf === item.etfCode ? 'is-selected' : ''}
+                                  onClick={() => openEtfHistory(item.etfCode)}
+                                  style={{ cursor: 'pointer' }}
+                                >
+                                  <td>{idx + 1}</td>
+                                  <td className="is-left">
+                                    <strong>{item.etfName || item.etfCode}</strong>
+                                    <span className="mf-code-sub">
+                                      {item.etfCode} · {item.exchange} · {item.bucketLabel || item.categoryLabel}
+                                    </span>
+                                  </td>
+                                  <td className="mf-down">{fmtYi(item.estNetFlow1D, 2, true)}</td>
+                                  <td className={signClass(item.estNetFlow5D)}>{fmtYi(item.estNetFlow5D, 2, true)}</td>
+                                  <td className={signClass(item.streakDays)}>{streakText(item.streakDays)}</td>
+                                  <td className={signClass(item.next1dPctChange)}>
+                                    {fmtPct(item.next1dPctChange, 2, true)}
+                                  </td>
+                                  <td className={signClass(item.next5dPctChange)}>
+                                    {fmtPct(item.next5dPctChange, 2, true)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <div className="mf-empty">该日期与分类下暂无净赎回记录</div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {etfFlows.categorySummaries.length > 0 && (
                 <div className="mf-card">
                   <div className="mf-card-head">
                     <div>
-                      <h3 className="mf-card-title">各资产类别 ETF 资金净申赎汇总</h3>
+                      <h3 className="mf-card-title">各资产类别 ETF 资金净申赎汇总（最新终值）</h3>
                       <span className="mf-card-sub">
                         按交易所官方披露份额日变化 × 当日参考净值/收盘价估算；反映大资金真实配置方向
                       </span>
@@ -1183,98 +1751,6 @@ export default function MarketFlowPage() {
                   </div>
                 </div>
               )}
-
-              <div className="mf-two-col">
-                <div className="mf-card">
-                  <div className="mf-card-head">
-                    <h3 className="mf-card-title">单日估算净申购 Top 12</h3>
-                    <span className="mf-card-sub">点击任一标的查看历史份额曲线</span>
-                  </div>
-                  {etfFlows.topInflows.length > 0 ? (
-                    <div className="mf-table-wrap">
-                      <table className="mf-table">
-                        <thead>
-                          <tr>
-                            <th>ETF</th>
-                            <th>单日净申购</th>
-                            <th>5日累计</th>
-                            <th>连续</th>
-                            <th>份额变化</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {etfFlows.topInflows.map((item) => (
-                            <tr
-                              key={item.etfCode}
-                              className={selectedEtf === item.etfCode ? 'is-selected' : ''}
-                              onClick={() => openEtfHistory(item.etfCode)}
-                              style={{ cursor: 'pointer' }}
-                            >
-                              <td>
-                                <strong>{item.etfName || item.etfCode}</strong>
-                                <span className="mf-code-sub">
-                                  {item.etfCode} · {item.exchange} · {item.categoryLabel}
-                                </span>
-                              </td>
-                              <td className="mf-up">{fmtYi(item.estNetFlow1D, 2, true)}</td>
-                              <td className={signClass(item.estNetFlow5D)}>{fmtYi(item.estNetFlow5D, 2, true)}</td>
-                              <td className={signClass(item.streakDays)}>{streakText(item.streakDays)}</td>
-                              <td className="mf-up">{fmtYiUnits(item.unitsDelta1D, 2, true)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <div className="mf-empty">暂无单日净申购记录（需至少 2 个交易日份额）</div>
-                  )}
-                </div>
-
-                <div className="mf-card">
-                  <div className="mf-card-head">
-                    <h3 className="mf-card-title">单日估算净赎回 Top 12</h3>
-                    <span className="mf-card-sub">点击任一标的查看历史份额曲线</span>
-                  </div>
-                  {etfFlows.topOutflows.length > 0 ? (
-                    <div className="mf-table-wrap">
-                      <table className="mf-table">
-                        <thead>
-                          <tr>
-                            <th>ETF</th>
-                            <th>单日净赎回</th>
-                            <th>5日累计</th>
-                            <th>连续</th>
-                            <th>份额变化</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {etfFlows.topOutflows.map((item) => (
-                            <tr
-                              key={item.etfCode}
-                              className={selectedEtf === item.etfCode ? 'is-selected' : ''}
-                              onClick={() => openEtfHistory(item.etfCode)}
-                              style={{ cursor: 'pointer' }}
-                            >
-                              <td>
-                                <strong>{item.etfName || item.etfCode}</strong>
-                                <span className="mf-code-sub">
-                                  {item.etfCode} · {item.exchange} · {item.categoryLabel}
-                                </span>
-                              </td>
-                              <td className="mf-down">{fmtYi(item.estNetFlow1D, 2, true)}</td>
-                              <td className={signClass(item.estNetFlow5D)}>{fmtYi(item.estNetFlow5D, 2, true)}</td>
-                              <td className={signClass(item.streakDays)}>{streakText(item.streakDays)}</td>
-                              <td className="mf-down">{fmtYiUnits(item.unitsDelta1D, 2, true)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <div className="mf-empty">暂无单日净赎回记录（需至少 2 个交易日份额）</div>
-                  )}
-                </div>
-              </div>
 
               {selectedEtf && (
                 <div className="mf-card">

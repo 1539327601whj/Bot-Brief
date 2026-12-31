@@ -22,6 +22,7 @@ const {
   buildVolumeBjOption,
   buildMarginLeverageOption,
   buildSouthboundFlowOption,
+  buildVolumeQualityDualTrackOption,
 } = await loadTsModule('../src/pages/marketFlow/marketFlowCharts.ts')
 
 const COLORS = {
@@ -147,4 +148,49 @@ test('5年(1250日)主图完整保留逐日红涨绿跌柱色（不再被 large:
   // 短区间（120日）仍保留入场动画
   const opt120 = buildPrimaryTurnoverBreadthOption(makePoints(120, true), COLORS, 'sh', 'index')
   assert.equal(opt120.animation, true)
+})
+
+test('量能成色双轨演变图在长区间禁用 large:true 并保持静/动分层且缺失留空不补 0', () => {
+  const days = []
+  for (let i = 0; i < 400; i++) {
+    days.push({
+      tradeDate: `2025-${String((Math.floor(i / 28) % 12) + 1).padStart(2, '0')}-${String((i % 28) + 1).padStart(2, '0')}`,
+      totalAmount: 13000e8,
+      amountDelta: 500e8,
+      vsMa20Ratio: 1.05,
+      shPctChange: 0.5,
+      upRatioPct: 62,
+      hs300PctChange: 0.4,
+      csi1000PctChange: 1.1,
+      styleSpreadPct: -0.7,
+      coreBroadTurnover: 300e8,
+      coreBroadTurnoverSharePct: 2.3,
+      coreBroadVsMa20: 1.1,
+      coreBroadAvgPremiumPct: null,
+      broadEtfNetFlow: i % 10 === 0 ? null : (i % 3 === 0 ? 40e8 : -10e8),
+      sectorEtfNetFlow: 15e8,
+      safeHavenEtfNetFlow: -5e8,
+      marginNetBuy: 20e8,
+      organicNetFlow: i % 15 === 0 ? null : 35e8,
+      t0Code: 'ORGANIC_EXPAND',
+      t0Label: '内生扩散放量',
+      t0Tone: 'organic',
+      t0Summary: 'ok',
+      t1Code: 'VERIFIED_ORGANIC',
+      t1Label: '实锤内生进场',
+      t1Tone: 'organic',
+      t1Summary: 'ok',
+      effectiveCode: 'VERIFIED_ORGANIC',
+      effectiveLabel: '实锤内生进场',
+      effectiveTone: 'organic',
+      effectiveSummary: 'ok',
+      verifiedByT1: true,
+    })
+  }
+  const opt = buildVolumeQualityDualTrackOption(days, COLORS)
+  assertLayeredPerfOption('量能成色双轨演变图', opt, true)
+  // 第 0 个点 broadEtfNetFlow 为 null，必须保持 null 而不是 0
+  assert.equal(opt.series[0].data[0].value, null)
+  assert.equal(opt.series[1].data[0].value, null)
+  assert.equal(opt.series[1].data[1].value, 35)
 })

@@ -1,11 +1,13 @@
 package com.ai.daily.marketflow;
 
 import com.ai.daily.dto.Result;
+import com.ai.daily.marketflow.MarketFlowDTO.EtfDailyRankingView;
 import com.ai.daily.marketflow.MarketFlowDTO.EtfFlowHistoryView;
 import com.ai.daily.marketflow.MarketFlowDTO.LedgerDashboard;
 import com.ai.daily.marketflow.MarketFlowDTO.MarketOverview;
 import com.ai.daily.marketflow.MarketFlowDTO.SectorTrendView;
 import com.ai.daily.marketflow.MarketFlowDTO.SyncReport;
+import com.ai.daily.marketflow.MarketFlowDTO.VolumeQualityOverview;
 import com.ai.daily.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -15,6 +17,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 
 /**
  * 「每日成交量与真实资金流账本」REST 控制器。
@@ -57,6 +62,44 @@ public class MarketFlowController {
         } catch (RuntimeException e) {
             log.error("读取成交量区间序列失败 days={}", days, e);
             return Result.error(500, "读取成交量区间数据失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/volume-quality")
+    public Result<VolumeQualityOverview> volumeQuality(@RequestParam(value = "days", defaultValue = "120") int days) {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "成交与资金流账本仅管理员和公开 Demo 可见");
+        }
+        try {
+            return Result.ok(service.volumeQuality(days));
+        } catch (RuntimeException e) {
+            log.error("读取量能成色历史演变失败 days={}", days, e);
+            return Result.error(500, "读取量能成色历史失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/etf/ranking")
+    public Result<EtfDailyRankingView> etfDailyRanking(
+            @RequestParam(value = "date", required = false) String date,
+            @RequestParam(value = "bucket", defaultValue = "SECTOR_THEME") String bucket,
+            @RequestParam(value = "window", defaultValue = "1d") String window,
+            @RequestParam(value = "limit", defaultValue = "20") int limit) {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "成交与资金流账本仅管理员和公开 Demo 可见");
+        }
+        LocalDate parsedDate = null;
+        if (date != null && !date.isBlank()) {
+            try {
+                parsedDate = LocalDate.parse(date.trim());
+            } catch (DateTimeParseException e) {
+                return Result.error(400, "日期格式须为 YYYY-MM-DD");
+            }
+        }
+        try {
+            return Result.ok(service.etfDailyRanking(parsedDate, bucket, window, limit));
+        } catch (RuntimeException e) {
+            log.error("读取历史 ETF 净流入排行榜失败 date={} bucket={}", date, bucket, e);
+            return Result.error(500, "读取历史 ETF 净流入排行榜失败：" + e.getMessage());
         }
     }
 

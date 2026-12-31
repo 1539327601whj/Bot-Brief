@@ -4,6 +4,14 @@
 
 ## 当前阶段
 
+2026-12-31 · 完成「量能成色与资金结构拆解（宽基托底代理 vs 市场内生资金）历史演变 + 每日 ETF 净流入历史排行榜（按日回放与三分榜）」全栈升级：
+- **客观代理口径与零 DDL 历史回算**：严守不猜测账户身份、不把东财/新浪大单当机构实盘的原则，新增纯函数引擎 [VolumeQualityRules.java](backend/src/main/java/com/ai/daily/marketflow/VolumeQualityRules.java)，将全部追踪 ETF 归类为「行业与主题 ETF / 宽基护盘观察池（13 只核心大宽基）/ 固收商品避险」三桶；基于已有 `market_flow_daily`、`etf_share_flow_daily` 与本地宽基日 K 成交额零外呼直接回算近 1–2 年逐日台账，同时保留 **T+0 盘中/收盘指纹**（核心宽基放量倍数/占比/溢价 + 上涨宽度 + 沪深300 vs 中证1000 剪刀差）与 **T+1 早间官方验真**（宽基净申赎 vs 行业主题 ETF 净申赎 + 两融融资净买入），自动识别 `实锤内生进场 / 实锤宽基独托 / 实锤共振进场 / 资金净流出` 与近 5 日接力态（`托底→内生接棒` / `内生资金持续进场` / `宽基持续独托·内生偏弱`）。
+- **后端历史回放三分榜与大盘联动**：
+  - [MarketFlowRepository.java](backend/src/main/java/com/ai/daily/marketflow/MarketFlowRepository.java)、[MarketFlowDTO.java](backend/src/main/java/com/ai/daily/marketflow/MarketFlowDTO.java)、[MarketFlowService.java](backend/src/main/java/com/ai/daily/marketflow/MarketFlowService.java) 与 [MarketFlowController.java](backend/src/main/java/com/ai/daily/marketflow/MarketFlowController.java) 新增零外呼只读接口 `GET /api/market-flow/volume-quality`（同步挂入 `/dashboard`）与 `GET /api/market-flow/etf/ranking`（支持任意历史交易日回放、三分榜过滤、`1d/5d/20d/streak` 排序，并从本地日线自动回填上榜 ETF 的次日 `T+1` 与后 5 日 `T+5` 真实涨跌幅，未来日严格留 `null`）。
+  - [MarketPulseDTO.java](backend/src/main/java/com/ai/daily/screener/MarketPulseDTO.java) 与 [MarketPulseService.java](backend/src/main/java/com/ai/daily/screener/MarketPulseService.java) 在既有腾讯批次报价中无额外外呼纳入 13 只核心宽基实时成交额/量比/溢价率，向 `/market-watch` 大盘概览挂接今日 T+0 成色、上日 T+1 官方验真与近 5 日资金接力条。
+- **前端可视化与性能守卫**：[marketFlowCharts.ts](frontend/src/pages/marketFlow/marketFlowCharts.ts) 新增静/动分层（`large: false`）双轨演变图 `buildVolumeQualityDualTrackOption`；[MarketFlowPage.tsx](frontend/src/pages/marketFlow/MarketFlowPage.tsx) & [MarketFlowPage.css](frontend/src/pages/marketFlow/MarketFlowPage.css) 在 Tab 1 增设「量能成色与资金归因」双线对比卡、近 10 日接力条、演变图及可导出台账，在 Tab 2 复用 `HistoryDatePicker` 上线「每日 ETF 净流入历史排行榜」；[MarketWatch.tsx](frontend/src/pages/MarketWatch.tsx) & [MarketWatch.css](frontend/src/pages/MarketWatch.css) 标明大单净流入辅助口径并在放量区下方展示紧凑量能成色与近 5 日接力条（0 硬编码色值）。
+- **验证**：新增 [VolumeQualityAndRankingTest.java](backend/src/test/java/com/ai/daily/marketflow/VolumeQualityAndRankingTest.java) 并扩展 [market-flow-charts.test.mjs](frontend/scripts/market-flow-charts.test.mjs)，后端 `MarketFlow*Test` + `MarketPulse*Test` 全绿、前端 `npm run test` & `npm run build` + `check-chunk-cycles` 零循环通过。
+
 2026-12-31 · 完成「全站 K 线终端港股通/恒生系及非目录 ETF、未入仓 A 股个股 PB/ROE 补齐 + 左侧搜索置顶标的实时价与当日涨跌幅同步回填」：
 - **问题根因与探针实证**：① 在行情页检索目录外标的（如 `513920 港股通央企红利ETF华安`）时，置顶列表条目仅含搜索元信息（`price=null, pctChange=null`），右侧 K 线已拉回实时价与涨跌幅但左侧列表未同步回填，一直显示 `-- / --`；② 港股通/恒生系及非中证/非国证 ETF 未命中前四级指数估值路径，导致 PB 与 ROE 留空；③ 未入仓 A 股个股本地 `md_financial_report` 无数据时仅读库未按需拉取官方 ROE，且 `liveQuote.pb()` 缺失时无腾讯 PB 兜底。实测天天基金 F10 `jjcc`（隔离档案域，6/6 港股 ETF 命中）、腾讯港股批量行情 `[58]`（10/10 含实时 PB）与东财 `RPT_HKF10_FN_MAININDICATOR`（10/10 含官方年化 `ROE_YEARLY`）稳定免费可用，如 `513920` 实算前十大港股持仓加权调和 PB `0.69`、加权年化 ROE `12.41%`。
 - **后端补齐**：

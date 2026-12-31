@@ -1722,7 +1722,7 @@ export default function MarketWatch() {
                       {signedNum(ov.netInflowYi, 2, '亿')}
                     </span>
                     <span className="mp-netflow-label">
-                      全市场资金净流入
+                      全市场资金净流入（大单估算·辅助）
                       {ov.netInflowDate
                         ? ` · ${ov.netInflowDate.slice(5)}${ov.netInflowCapturedAt ? ` ${ov.netInflowCapturedAt.slice(11, 16)}` : ''}`
                         : ''}
@@ -2006,6 +2006,87 @@ export default function MarketWatch() {
                   </span>
                 )}
               </div>
+
+              {/* 量能成色监测条（区分宽基托底代理 vs 市场内生资金 + 近5日接力变化） */}
+              {ov.volumeQuality && (ov.volumeQuality.t0Label || ov.volumeQuality.t1Label) && (
+                <div className="mp-vq-strip" role="region" aria-label="量能成色与资金归因监测">
+                  <div className="mp-vq-left">
+                    <span className="mp-vq-title">量能成色</span>
+                    {ov.volumeQuality.t0Label && (
+                      <span
+                        className={`mp-vq-pill is-${ov.volumeQuality.t0Tone || 'calm'}`}
+                        title={ov.volumeQuality.t0Summary || undefined}
+                      >
+                        今日T+0：{ov.volumeQuality.t0Label}
+                      </span>
+                    )}
+                    {ov.volumeQuality.coreBroadTurnoverYi != null && (
+                      <span
+                        className="mp-vq-metric tabular-nums"
+                        title="13 只核心宽基观察池（沪深300/上证50/中证500/1000/创业板/科创50）当日合计成交额、占两市比与相对 20 日均量倍数"
+                      >
+                        核心宽基 {ov.volumeQuality.coreBroadTurnoverYi.toFixed(0)}亿
+                        {ov.volumeQuality.coreBroadTurnoverSharePct != null
+                          ? `（占${ov.volumeQuality.coreBroadTurnoverSharePct.toFixed(1)}%）`
+                          : ''}
+                        {ov.volumeQuality.coreBroadVsMa20 != null
+                          ? ` · 量比${ov.volumeQuality.coreBroadVsMa20.toFixed(2)}x`
+                          : ''}
+                        {ov.volumeQuality.coreBroadAvgPremiumPct != null
+                          ? ` · 均溢价${ov.volumeQuality.coreBroadAvgPremiumPct >= 0 ? '+' : ''}${ov.volumeQuality.coreBroadAvgPremiumPct.toFixed(2)}%`
+                          : ''}
+                      </span>
+                    )}
+                    {ov.volumeQuality.t1Label && (
+                      <span
+                        className="mp-vq-metric tabular-nums"
+                        title={ov.volumeQuality.t1Summary || undefined}
+                      >
+                        上日({ov.volumeQuality.lastVerifiedDate?.slice(5)})官方验真：
+                        <strong className={`mp-vq-inline-tag is-${ov.volumeQuality.t1Tone || 'calm'}`}>
+                          {ov.volumeQuality.t1Label}
+                        </strong>
+                        （宽基 {signedNum(ov.volumeQuality.lastBroadEtfNetYi, 1, '亿')} / 行业ETF{' '}
+                        {signedNum(ov.volumeQuality.lastSectorEtfNetYi, 1, '亿')} / 融资{' '}
+                        {signedNum(ov.volumeQuality.lastMarginNetYi, 1, '亿')}）
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mp-vq-right">
+                    {ov.volumeQuality.relayLabel && (
+                      <span
+                        className={`mp-vq-pill is-${ov.volumeQuality.relayTone || 'calm'}`}
+                        title={ov.volumeQuality.relaySummary || undefined}
+                      >
+                        近5日：{ov.volumeQuality.relayLabel}
+                      </span>
+                    )}
+                    {ov.volumeQuality.recentDays && ov.volumeQuality.recentDays.length > 0 && (
+                      <div className="mp-vq-mini-days" aria-label="近5个交易日量能成色演变">
+                        {ov.volumeQuality.recentDays.map(d => (
+                          <span
+                            key={d.tradeDate}
+                            className={`mp-vq-mini-chip is-${d.tone || 'calm'} tabular-nums`}
+                            title={`${d.tradeDate} · ${d.label}（${d.verifiedByT1 ? 'T+1官方验真' : 'T+0实时指纹'}）\n宽基净申赎 ${signedNum(d.broadEtfNetYi, 1, '亿')} · 内生(行业+融资) ${signedNum(d.organicNetYi, 1, '亿')} · 成交 ${d.totalAmountYi != null ? `${d.totalAmountYi.toFixed(0)}亿` : '--'}`}
+                          >
+                            {d.tradeDate.slice(5)} {d.label.replace(/^实锤/, '')}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {(isAdmin || isDemo) && (
+                      <Link
+                        to="/market-flow?tab=etf"
+                        className="mp-turnover-history-link"
+                        title="查看每日 ETF 净流入历史排行榜（行业与主题 / 宽基护盘 / 固收避险三分榜及历史日历回放）"
+                      >
+                        ETF净流入榜 →
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 同花顺式「收盘点评 / 核心要闻」轮播 + 右侧对比微卡 */}

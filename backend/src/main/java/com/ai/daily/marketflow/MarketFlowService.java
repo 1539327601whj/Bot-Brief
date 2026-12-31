@@ -6,6 +6,7 @@ import com.ai.daily.marketflow.MarketFlowClient.DailyTurnoverBar;
 import com.ai.daily.marketflow.MarketFlowClient.ExchangeEtfShareRow;
 import com.ai.daily.marketflow.MarketFlowDTO.*;
 import com.ai.daily.marketflow.MarketFlowRepository.EtfDailyAmountBar;
+import com.ai.daily.marketflow.MarketFlowRepository.EtfDailyNetFlowLite;
 import com.ai.daily.marketflow.MarketFlowRepository.EtfPriceRef;
 import com.ai.daily.screener.ChinaTradingCalendar;
 import com.ai.daily.screener.GlobalBenchmarkKlineRepository.DailyBarRow;
@@ -166,6 +167,7 @@ public class MarketFlowService {
                 ? repository.findTopNIndustryShareByDate(seriesStartDate, 5)
                 : computeTopNIndustryShareByDate(industryRows, 5);
         MarketOverview marketOverview = assembleMarketOverview(allMarketRows, displayDays, seriesStartDate, top5IndShareByDate);
+        VolumeQualityOverview volumeQuality = buildVolumeQuality(allMarketRows, displayDays, seriesStartDate);
 
         List<String> notes = new ArrayList<>();
         if (allMarketRows.isEmpty()) {
@@ -202,7 +204,8 @@ public class MarketFlowService {
                 industryOverview,
                 etfCatOverview,
                 status,
-                MarketFlowRules.DISCLAIMER
+                MarketFlowRules.DISCLAIMER,
+                volumeQuality
         );
     }
 
@@ -218,6 +221,304 @@ public class MarketFlowService {
         LocalDate seriesStartDate = resolveSeriesStartDate(allMarketRows, displayDays, today);
         Map<LocalDate, BigDecimal> top5IndShareByDate = repository.findTopNIndustryShareByDate(seriesStartDate, 5);
         return assembleMarketOverview(allMarketRows, displayDays, seriesStartDate, top5IndShareByDate);
+    }
+
+    /**
+     * 轻量只读查询「量能成色与资金结构拆解（宽基托底 vs 市场内生）」历史序列与近 5/20 日接力演变，100% 零外呼。
+     */
+    public VolumeQualityOverview volumeQuality(int requestedDays) {
+        int displayDays = resolveDisplayDays(requestedDays);
+        int fetchLimit = resolveFetchLimit(requestedDays, displayDays);
+        List<MarketFlowRow> allMarketRows = repository.findRecentMarketDays(fetchLimit);
+        LocalDate today = LocalDate.now(CN);
+        LocalDate seriesStartDate = resolveSeriesStartDate(allMarketRows, displayDays, today);
+        return buildVolumeQuality(allMarketRows, displayDays, seriesStartDate);
+    }
+
+    /**
+     * 按任意历史交易日回放 ETF 净流入/净流出排行榜（100% 零外呼）：
+     * 支持按「行业与主题 / 宽基护盘池 / 固收商品避险 / 全部」分榜与「单日 / 5日 / 20日 / 连申」窗口排序，
+     * 并自动从本地日线回填次日（T+1）与后 5 日（T+5）实际涨跌幅用于事后复盘验证。
+     */
+    public EtfDailyRankingView etfDailyRanking(
+            @Nullable LocalDate requestedDate,
+            @Nullable String rawBucket,
+            @Nullable String rawWindow,
+            int requestedLimit) {
+        String bucket = normalizeBucket(rawBucket);
+        String window = normalizeRankingWindow(rawWindow);
+        int limit = Math.max(5, Math.min(requestedLimit, 50));
+
+        List<LocalDate> availDates = repository.findDistinctEtfFlowDatesDesc(500);
+        List<String> availDateStrings = availDates.stream().map(LocalDate::toString).toList();
+        LocalDate latestAvail = availDates.isEmpty() ? null : availDates.get(0);
+        if (latestAvail == null) {
+            return new EtfDailyRankingView(null, null, bucket, window, 0, 0,
+                    List.of(), VolumeQualityRules.summarizeBuckets(List.of()), List.of(), List.of());
+        }
+
+        LocalDate targetDate = requestedDate != null ? requestedDate : latestAvail;
+        boolean exactDateMode = requestedDate != null;
+        // 向前多取 55 自然日保证 20 交易日累计与连续申赎天数完整
+        List<EtfShareFlowRow> rawRows = repository.findEtfShareFlowsBetween(targetDate.minusDays(55), targetDate);
+        if (rawRows.isEmpty()) {
+            return new EtfDailyRankingView(targetDate.toString(), latestAvail.toString(), bucket, window, 0, 0,
+                    availDateStrings, VolumeQualityRules.summarizeBuckets(List.of()), List.of(), List.of());
+        }
+
+        Map<String, IndexFundPool.Fund> poolByCode = poolMetaByEtf();
+        Map<String, List<EtfShareFlowRow>> byCode = new LinkedHashMap<>();
+        for (EtfShareFlowRow r : rawRows) {
+            if (r.etfCode() != null && r.tradeDate() != null) {
+                byCode.computeIfAbsent(r.etfCode(), k -> new ArrayList<>()).add(r);
+            }
+        }
+
+        LocalDate minLastDate = exactDateMode ? targetDate : targetDate.minusDays(2);
+        List<EtfFlowItem> dayItems = new ArrayList<>();
+        int validFlowCount = 0;
+
+        for (Map.Entry<String, List<EtfShareFlowRow>> entry : byCode.entrySet()) {
+            String code = entry.getKey();
+            List<EtfShareFlowRow> list = entry.getValue();
+            list.sort(Comparator.comparing(EtfShareFlowRow::tradeDate));
+            EtfShareFlowRow last = list.get(list.size() - 1);
+            if (exactDateMode) {
+                if (!targetDate.equals(last.tradeDate())) continue;
+            } else {
+                if (last.tradeDate().isBefore(minLastDate)) continue;
+            }
+
+            IndexFundPool.Fund fund = poolByCode.get(code);
+            boolean isGold = "518880".equals(code);
+            String category = fund != null ? fund.category() : (isGold ? "gold" : "other");
+            String catLabel = MarketFlowRules.categoryLabel(category);
+            String indexName = fund != null ? fund.indexName() : (isGold ? "黄金" : null);
+            String displayName = (last.etfName() != null && !last.etfName().isBlank())
+                    ? last.etfName()
+                    : (fund != null ? fund.etfName() : code);
+            String itemBucket = VolumeQualityRules.classifyEtfBucket(code, category, displayName, indexName);
+
+            List<BigDecimal> flows = list.stream().map(EtfShareFlowRow::estNetFlow).toList();
+            BigDecimal flow1D = last.estNetFlow();
+            BigDecimal flow5D = MarketFlowRules.sumLast(flows, 5);
+            BigDecimal flow20D = MarketFlowRules.sumLast(flows, 20);
+            int streak = MarketFlowRules.computeFlowStreak(flows);
+            if (flow1D != null) validFlowCount++;
+
+            dayItems.add(new EtfFlowItem(
+                    code, displayName, last.exchange(), category, catLabel, indexName,
+                    fund != null || isGold, last.tradeDate().toString(),
+                    last.totalUnits(), last.unitsDelta(), last.refPrice(),
+                    flow1D, flow5D, flow20D, streak, last.turnoverAmount(), list.size(), last.source(),
+                    itemBucket, VolumeQualityRules.bucketLabel(itemBucket),
+                    VolumeQualityRules.isCoreSupportBroad(code), null, null));
+        }
+
+        List<EtfBucketSummary> bucketSummaries = VolumeQualityRules.summarizeBuckets(dayItems);
+
+        List<EtfFlowItem> scoped = "ALL".equals(bucket)
+                ? dayItems
+                : dayItems.stream().filter(i -> bucket.equals(i.bucket())).toList();
+
+        List<EtfFlowItem> inflows = scoped.stream()
+                .filter(i -> rankingMetricValue(i, window) != null && rankingMetricValue(i, window).signum() > 0)
+                .sorted(Comparator.comparing((EtfFlowItem i) -> rankingMetricValue(i, window),
+                        Comparator.nullsLast(Comparator.reverseOrder())))
+                .limit(limit)
+                .toList();
+
+        List<EtfFlowItem> outflows = scoped.stream()
+                .filter(i -> rankingMetricValue(i, window) != null && rankingMetricValue(i, window).signum() < 0)
+                .sorted(Comparator.comparing((EtfFlowItem i) -> rankingMetricValue(i, window),
+                        Comparator.nullsLast(Comparator.naturalOrder())))
+                .limit(limit)
+                .toList();
+
+        // 零外呼从本地收盘价计算次日（T+1）与后 5 交易日（T+5）真实涨跌幅
+        Set<String> topCodes = new LinkedHashSet<>();
+        inflows.forEach(i -> topCodes.add(i.etfCode()));
+        outflows.forEach(i -> topCodes.add(i.etfCode()));
+        Map<String, BigDecimal[]> forwardReturns = computeForwardReturns(topCodes, targetDate);
+
+        List<EtfFlowItem> enrichedInflows = inflows.stream()
+                .map(i -> attachForwardReturn(i, forwardReturns.get(i.etfCode()))).toList();
+        List<EtfFlowItem> enrichedOutflows = outflows.stream()
+                .map(i -> attachForwardReturn(i, forwardReturns.get(i.etfCode()))).toList();
+
+        return new EtfDailyRankingView(
+                targetDate.toString(),
+                latestAvail.toString(),
+                bucket,
+                window,
+                dayItems.size(),
+                validFlowCount,
+                availDateStrings,
+                bucketSummaries,
+                enrichedInflows,
+                enrichedOutflows
+        );
+    }
+
+    private VolumeQualityOverview buildVolumeQuality(
+            List<MarketFlowRow> allMarketRows,
+            int displayDays,
+            LocalDate seriesStartDate) {
+        if (allMarketRows == null || allMarketRows.isEmpty()) {
+            return VolumeQualityRules.buildOverview(List.of());
+        }
+        LocalDate lookbackStart = seriesStartDate.minusDays(45);
+
+        // 1) 加载核心宽基观察池历史日成交额（含向前 45 自然日，供 20 日均量计算）
+        Map<LocalDate, BigDecimal> coreBroadTurnoverByDate =
+                repository.findDailyCoreBroadTurnover(VolumeQualityRules.CORE_SUPPORT_BROAD_CODES, lookbackStart);
+
+        // 2) 加载沪深300 / 中证1000 历史日线用于计算每日涨跌幅差（大盘权重 vs 小盘风格剪刀差）
+        Map<LocalDate, BigDecimal> hs300CloseByDate = new TreeMap<>();
+        Map<LocalDate, BigDecimal> csi1000CloseByDate = new TreeMap<>();
+        loadIndexCloses(lookbackStart, hs300CloseByDate, csi1000CloseByDate);
+        Map<LocalDate, BigDecimal> hs300PctByDate = computeDailyPctMap(hs300CloseByDate);
+        Map<LocalDate, BigDecimal> csi1000PctByDate = computeDailyPctMap(csi1000CloseByDate);
+
+        // 3) 轻量读取区间每日 ETF 净申赎并按「宽基护盘池 / 行业主题 / 避险」三桶汇总
+        Map<String, IndexFundPool.Fund> poolByCode = poolMetaByEtf();
+        List<EtfDailyNetFlowLite> liteFlows = repository.findDailyEtfFlowsLiteSince(seriesStartDate);
+        Map<LocalDate, BigDecimal> broadNetByDate = new HashMap<>();
+        Map<LocalDate, BigDecimal> sectorNetByDate = new HashMap<>();
+        Map<LocalDate, BigDecimal> safeHavenNetByDate = new HashMap<>();
+
+        for (EtfDailyNetFlowLite f : liteFlows) {
+            if (f.tradeDate() == null || f.estNetFlow() == null) continue;
+            IndexFundPool.Fund fund = poolByCode.get(f.etfCode());
+            String cat = fund != null ? fund.category() : ("518880".equals(f.etfCode()) ? "gold" : null);
+            String idxName = fund != null ? fund.indexName() : null;
+            String bucket = VolumeQualityRules.classifyEtfBucket(f.etfCode(), cat, f.etfName(), idxName);
+            if (VolumeQualityRules.BUCKET_BROAD_SUPPORT.equals(bucket)) {
+                broadNetByDate.merge(f.tradeDate(), f.estNetFlow(), BigDecimal::add);
+            } else if (VolumeQualityRules.BUCKET_SAFE_HAVEN.equals(bucket)) {
+                safeHavenNetByDate.merge(f.tradeDate(), f.estNetFlow(), BigDecimal::add);
+            } else {
+                sectorNetByDate.merge(f.tradeDate(), f.estNetFlow(), BigDecimal::add);
+            }
+        }
+
+        // 4) 计算全量序列的 20 日均成交额与核心宽基 20 日均成交额
+        List<BigDecimal> allAmounts = allMarketRows.stream().map(MarketFlowRow::totalAmount).toList();
+        List<BigDecimal> totalMa20List = MarketFlowRules.rollingMa(allAmounts, 20, 2);
+
+        List<BigDecimal> coreBroadSeries = allMarketRows.stream()
+                .map(r -> coreBroadTurnoverByDate.get(r.tradeDate())).toList();
+        List<BigDecimal> coreBroadMa20List = MarketFlowRules.rollingMa(coreBroadSeries, 20, 2);
+
+        int start = Math.max(0, allMarketRows.size() - displayDays);
+        List<VolumeQualityRules.DailyInput> inputs = new ArrayList<>(allMarketRows.size() - start);
+        for (int i = start; i < allMarketRows.size(); i++) {
+            MarketFlowRow r = allMarketRows.get(i);
+            LocalDate d = r.tradeDate();
+            BigDecimal prevAmt = i > 0 ? allMarketRows.get(i - 1).totalAmount() : null;
+            BigDecimal upRatio = MarketFlowRules.computeUpRatioPct(r.upCount(), r.downCount());
+            inputs.add(new VolumeQualityRules.DailyInput(
+                    d,
+                    r.totalAmount(),
+                    prevAmt,
+                    totalMa20List.get(i),
+                    r.shPctChange(),
+                    hs300PctByDate.get(d),
+                    csi1000PctByDate.get(d),
+                    upRatio,
+                    coreBroadSeries.get(i),
+                    coreBroadMa20List.get(i),
+                    null,
+                    broadNetByDate.get(d),
+                    sectorNetByDate.get(d),
+                    safeHavenNetByDate.get(d),
+                    r.marginNetBuy()
+            ));
+        }
+        return VolumeQualityRules.buildOverview(inputs);
+    }
+
+    private Map<String, BigDecimal[]> computeForwardReturns(Set<String> etfCodes, LocalDate baseDate) {
+        Map<String, BigDecimal[]> out = new HashMap<>();
+        if (etfCodes == null || etfCodes.isEmpty() || baseDate == null) return out;
+        Map<String, List<Map.Entry<LocalDate, BigDecimal>>> closesByCode = repository.loadEtfClosesFrom(etfCodes, baseDate);
+        for (Map.Entry<String, List<Map.Entry<LocalDate, BigDecimal>>> e : closesByCode.entrySet()) {
+            List<Map.Entry<LocalDate, BigDecimal>> pts = e.getValue();
+            if (pts == null || pts.size() < 2) continue;
+            int baseIdx = -1;
+            for (int i = 0; i < pts.size(); i++) {
+                if (baseDate.equals(pts.get(i).getKey())) {
+                    baseIdx = i;
+                    break;
+                }
+            }
+            if (baseIdx < 0) continue;
+            BigDecimal baseClose = pts.get(baseIdx).getValue();
+            if (baseClose == null || baseClose.signum() <= 0) continue;
+            BigDecimal next1d = baseIdx + 1 < pts.size()
+                    ? MarketFlowRules.pctDelta(pts.get(baseIdx + 1).getValue(), baseClose) : null;
+            BigDecimal next5d = baseIdx + 5 < pts.size()
+                    ? MarketFlowRules.pctDelta(pts.get(baseIdx + 5).getValue(), baseClose) : null;
+            out.put(e.getKey(), new BigDecimal[]{next1d, next5d});
+        }
+        return out;
+    }
+
+    private static EtfFlowItem attachForwardReturn(EtfFlowItem item, @Nullable BigDecimal[] fwd) {
+        if (fwd == null) return item;
+        return new EtfFlowItem(
+                item.etfCode(), item.etfName(), item.exchange(), item.category(), item.categoryLabel(),
+                item.indexName(), item.inCorePool(), item.tradeDate(), item.totalUnits(), item.unitsDelta1D(),
+                item.refPrice(), item.estNetFlow1D(), item.estNetFlow5D(), item.estNetFlow20D(),
+                item.streakDays(), item.turnoverAmount(), item.historyDays(), item.source(),
+                item.bucket(), item.bucketLabel(), item.coreSupportBroad(),
+                fwd[0], fwd[1]);
+    }
+
+    private static String normalizeBucket(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) return "ALL";
+        String u = raw.trim().toUpperCase(Locale.ROOT);
+        if (VolumeQualityRules.BUCKET_BROAD_SUPPORT.equals(u)
+                || VolumeQualityRules.BUCKET_SECTOR_THEME.equals(u)
+                || VolumeQualityRules.BUCKET_SAFE_HAVEN.equals(u)) {
+            return u;
+        }
+        return "ALL";
+    }
+
+    private static String normalizeRankingWindow(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) return "1d";
+        String l = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (l) {
+            case "5d", "20d", "streak" -> l;
+            default -> "1d";
+        };
+    }
+
+    @Nullable
+    private static BigDecimal rankingMetricValue(EtfFlowItem item, String window) {
+        return switch (window) {
+            case "5d" -> item.estNetFlow5D();
+            case "20d" -> item.estNetFlow20D();
+            case "streak" -> item.streakDays() == 0 ? null : BigDecimal.valueOf(item.streakDays());
+            default -> item.estNetFlow1D();
+        };
+    }
+
+    private static Map<LocalDate, BigDecimal> computeDailyPctMap(Map<LocalDate, BigDecimal> sortedCloses) {
+        Map<LocalDate, BigDecimal> out = new HashMap<>();
+        if (sortedCloses == null || sortedCloses.size() < 2) return out;
+        BigDecimal prev = null;
+        for (Map.Entry<LocalDate, BigDecimal> e : sortedCloses.entrySet()) {
+            BigDecimal cur = e.getValue();
+            if (prev != null && prev.signum() > 0 && cur != null && cur.signum() > 0) {
+                out.put(e.getKey(), MarketFlowRules.pctDelta(cur, prev));
+            }
+            if (cur != null && cur.signum() > 0) {
+                prev = cur;
+            }
+        }
+        return out;
     }
 
     private int resolveDisplayDays(int requestedDays) {

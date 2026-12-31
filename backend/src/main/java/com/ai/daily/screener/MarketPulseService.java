@@ -3,8 +3,11 @@ package com.ai.daily.screener;
 import com.ai.daily.entity.EtfPriceHistory;
 import com.ai.daily.entity.MarketValuationHistory;
 import com.ai.daily.marketflow.MarketFlowDTO.MarketFlowRow;
+import com.ai.daily.marketflow.MarketFlowDTO.VolumeQualityDay;
+import com.ai.daily.marketflow.MarketFlowDTO.VolumeQualityOverview;
 import com.ai.daily.marketflow.MarketFlowRepository;
 import com.ai.daily.marketflow.MarketFlowRules;
+import com.ai.daily.marketflow.VolumeQualityRules;
 import com.ai.daily.newsradar.NewsRadarDTO;
 import com.ai.daily.newsradar.NewsRadarRepository;
 import com.ai.daily.newsradar.NewsRadarRuleEngine;
@@ -58,6 +61,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -114,6 +118,7 @@ public class MarketPulseService {
     private final Map<String, CacheEntry> cache = new ConcurrentHashMap<>();
     private final Object refreshLock = new Object();
     private volatile TurnoverBaselineCache turnoverBaselineCache;
+    private volatile VolumeQualityCache volumeQualityCache;
 
     private record CacheEntry(PulseSnapshot snapshot, LocalDateTime cachedAt) {
     }
@@ -125,6 +130,14 @@ public class MarketPulseService {
     }
 
     private record TurnoverBaselineCache(LocalDate cachedDay, LocalDateTime fetchedAt, List<MarketFlowRow> rows) {
+    }
+
+    private record VolumeQualityCache(
+            LocalDate cachedDay,
+            LocalDateTime fetchedAt,
+            VolumeQualityOverview history,
+            BigDecimal coreBroadMa20Yuan
+    ) {
     }
 
     @Autowired
@@ -327,6 +340,10 @@ public class MarketPulseService {
         for (EtfSpec etf : MarketPulseRuleEngine.DEFAULT_ETFS) {
             symbols.add(etf.symbol());
         }
+        for (String broadCode : VolumeQualityRules.CORE_SUPPORT_BROAD_CODES) {
+            String sym = MarketPulseRuleEngine.etfSymbolOf(broadCode);
+            if (sym != null) symbols.add(sym);
+        }
         for (String code : customCodes) {
             String sym = MarketPulseRuleEngine.etfSymbolOf(code);
             if (sym != null) symbols.add(sym);
@@ -389,8 +406,9 @@ public class MarketPulseService {
             }
         }
 
-        // 6.5 零外呼挂接本地历史量能基线（20日均量比、近1年分位与温度计标签）
+        // 6.5 零外呼挂接本地历史量能基线（20日均量比、近1年分位与温度计标签）及今日量能成色/近5日资金接力
         evaluated = enrichTurnoverTemperature(evaluated, now);
+        evaluated = enrichVolumeQualityBanner(evaluated, quotes, now);
 
         // 7. 正式默认池信号仅由正式收盘归档入口定稿，普通浏览/手动刷新/15:00:20盘中哨兵绝不抢跑写入默认池；
         //    同时单独保留非默认池自选 ETF 的盘后（>=15:05 且当日收盘行情就绪）只写一次的历史跟踪能力；
@@ -525,6 +543,216 @@ public class MarketPulseService {
             log.debug("计算市场观察量能水位基线跳过：{}", e.getMessage());
             return snap;
         }
+    }
+
+    /**
+     * 零外呼挂接「今日量能成色指纹（宽基护盘代理 vs 市场内生扩散）+ 昨日官方 T+1 实锤 + 近 5 日资金接力演变条」。
+     */
+    private PulseSnapshot enrichVolumeQualityBanner(
+            PulseSnapshot snap, Map<String, RawQuote> quotes, LocalDateTime now) {
+        if (snap == null || snap.overview() == null || marketFlowRepository == null) {
+            return snap;
+        }
+        try {
+            VolumeQualityCache vqCache = loadVolumeQualityCache(now);
+            BigDecimal yiDiv = BigDecimal.valueOf(100_000_000L);
+
+            // 1) 从同批次已抓回的实时报价核算今日核心宽基观察池成交额、量比与平均 IOPV 溢价率
+            BigDecimal liveBroadTurnover = BigDecimal.ZERO;
+            int liveBroadCount = 0;
+            BigDecimal premSum = BigDecimal.ZERO;
+            int premCnt = 0;
+            BigDecimal volRatioSum = BigDecimal.ZERO;
+            int volRatioCnt = 0;
+            if (quotes != null) {
+                for (String code : VolumeQualityRules.CORE_SUPPORT_BROAD_CODES) {
+                    String sym = MarketPulseRuleEngine.etfSymbolOf(code);
+                    RawQuote q = sym == null ? null : quotes.get(sym);
+                    if (q == null) continue;
+                    if (q.amountYuan() != null && q.amountYuan().signum() > 0) {
+                        liveBroadTurnover = liveBroadTurnover.add(q.amountYuan());
+                        liveBroadCount++;
+                    }
+                    if (q.premiumRatePct() != null) {
+                        premSum = premSum.add(q.premiumRatePct());
+                        premCnt++;
+                    }
+                    if (q.volumeRatio() != null && q.volumeRatio().signum() > 0) {
+                        volRatioSum = volRatioSum.add(q.volumeRatio());
+                        volRatioCnt++;
+                    }
+                }
+            }
+            BigDecimal coreBroadTurnoverYuan = liveBroadCount >= 5 ? liveBroadTurnover : null;
+            BigDecimal coreBroadTurnoverYi = coreBroadTurnoverYuan == null
+                    ? null : coreBroadTurnoverYuan.divide(yiDiv, 2, java.math.RoundingMode.HALF_UP);
+            BigDecimal avgPremPct = premCnt >= 3
+                    ? premSum.divide(BigDecimal.valueOf(premCnt), 2, java.math.RoundingMode.HALF_UP) : null;
+
+            MarketPulseDTO.TurnoverView tv = snap.overview().turnover();
+            BigDecimal totalAmtYuan = (tv != null && !tv.historicalFallback() && tv.totalAmountYi() != null)
+                    ? tv.totalAmountYi().multiply(yiDiv) : null;
+            BigDecimal prevAmtYuan = (tv != null && tv.prevAmountYi() != null)
+                    ? tv.prevAmountYi().multiply(yiDiv) : null;
+            BigDecimal vsMa20 = tv == null ? null : tv.vsMa20Ratio();
+
+            BigDecimal coreBroadSharePct = (coreBroadTurnoverYuan != null && totalAmtYuan != null
+                    && totalAmtYuan.signum() > 0)
+                    ? coreBroadTurnoverYuan.multiply(BigDecimal.valueOf(100))
+                            .divide(totalAmtYuan, 2, java.math.RoundingMode.HALF_UP)
+                    : null;
+            BigDecimal coreBroadVsMa20 = null;
+            if (tv != null && tv.intradayEstimated() && volRatioCnt >= 4) {
+                // 盘中直接使用实时分时量比均值，避免拿半天成交额与全天 20 日均量误比
+                coreBroadVsMa20 = volRatioSum.divide(BigDecimal.valueOf(volRatioCnt), 2, java.math.RoundingMode.HALF_UP);
+            } else if (coreBroadTurnoverYuan != null && vqCache != null && vqCache.coreBroadMa20Yuan() != null) {
+                coreBroadVsMa20 = MarketFlowRules.safeRatio(coreBroadTurnoverYuan, vqCache.coreBroadMa20Yuan(), 2);
+            }
+
+            BigDecimal upRatioPct = snap.overview().breadth() == null ? null : snap.overview().breadth().upRatioPct();
+            BigDecimal hs300Pct = snap.overview().styleCompare() == null ? null : snap.overview().styleCompare().largePctChange();
+            BigDecimal csi1000Pct = snap.overview().styleCompare() == null ? null : snap.overview().styleCompare().smallPctChange();
+            BigDecimal styleSpread = (hs300Pct != null && csi1000Pct != null)
+                    ? hs300Pct.subtract(csi1000Pct).setScale(2, java.math.RoundingMode.HALF_UP) : null;
+
+            VolumeQualityRules.Verdict t0 = VolumeQualityRules.evaluateT0Fingerprint(
+                    totalAmtYuan, prevAmtYuan, vsMa20, upRatioPct, styleSpread, csi1000Pct,
+                    coreBroadVsMa20, coreBroadSharePct, avgPremPct);
+
+            VolumeQualityOverview hist = vqCache == null ? null : vqCache.history();
+            VolumeQualityDay lastVerified = hist == null ? null : hist.latestVerified();
+
+            List<MarketPulseDTO.VolumeQualityMiniDay> recentMini = new ArrayList<>();
+            if (hist != null && hist.recentDays() != null) {
+                List<VolumeQualityDay> recent = hist.recentDays();
+                int fromIdx = Math.max(0, recent.size() - 5);
+                for (int i = fromIdx; i < recent.size(); i++) {
+                    VolumeQualityDay d = recent.get(i);
+                    recentMini.add(new MarketPulseDTO.VolumeQualityMiniDay(
+                            d.tradeDate(),
+                            d.effectiveLabel(),
+                            d.effectiveTone(),
+                            d.verifiedByT1(),
+                            toYiNullable(d.broadEtfNetFlow()),
+                            toYiNullable(d.organicNetFlow()),
+                            toYiNullable(d.totalAmount()),
+                            d.upRatioPct()
+                    ));
+                }
+            }
+            // 若今天尚不在本地历史归档尾部，把今日实时 T+0 节点补在近 5 日末尾（保留最近 5 格）
+            String marketDate = snap.marketDate();
+            if (marketDate != null && !marketDate.isBlank()
+                    && (recentMini.isEmpty() || !marketDate.equals(recentMini.get(recentMini.size() - 1).tradeDate()))) {
+                recentMini.add(new MarketPulseDTO.VolumeQualityMiniDay(
+                        marketDate, t0.label(), t0.tone(), false,
+                        null, null, tv == null ? null : tv.totalAmountYi(), upRatioPct));
+                if (recentMini.size() > 5) {
+                    recentMini = new ArrayList<>(recentMini.subList(recentMini.size() - 5, recentMini.size()));
+                }
+            }
+
+            MarketPulseDTO.VolumeQualityBannerView banner = new MarketPulseDTO.VolumeQualityBannerView(
+                    marketDate,
+                    t0.code(), t0.label(), t0.tone(), t0.summary(),
+                    coreBroadTurnoverYi, coreBroadSharePct, coreBroadVsMa20, avgPremPct, styleSpread,
+                    lastVerified == null ? null : lastVerified.tradeDate(),
+                    lastVerified == null ? null : lastVerified.t1Code(),
+                    lastVerified == null ? null : lastVerified.t1Label(),
+                    lastVerified == null ? null : lastVerified.t1Tone(),
+                    lastVerified == null ? null : lastVerified.t1Summary(),
+                    lastVerified == null ? null : toYiNullable(lastVerified.broadEtfNetFlow()),
+                    lastVerified == null ? null : toYiNullable(lastVerified.sectorEtfNetFlow()),
+                    lastVerified == null ? null : toYiNullable(lastVerified.marginNetBuy()),
+                    lastVerified == null ? null : toYiNullable(lastVerified.organicNetFlow()),
+                    hist == null || hist.relay() == null ? null : hist.relay().code(),
+                    hist == null || hist.relay() == null ? null : hist.relay().label(),
+                    hist == null || hist.relay() == null ? null : hist.relay().tone(),
+                    hist == null || hist.relay() == null ? null : hist.relay().summary(),
+                    hist == null ? null : toYiNullable(hist.broadEtfNetFlow5D()),
+                    hist == null ? null : toYiNullable(hist.sectorEtfNetFlow5D()),
+                    hist == null ? null : toYiNullable(hist.marginNetBuy5D()),
+                    hist == null ? null : toYiNullable(hist.organicNetFlow5D()),
+                    List.copyOf(recentMini)
+            );
+            return snap.withVolumeQuality(banner);
+        } catch (Exception e) {
+            log.debug("计算市场观察量能成色横幅跳过：{}", e.getMessage());
+            return snap;
+        }
+    }
+
+    private VolumeQualityCache loadVolumeQualityCache(LocalDateTime now) {
+        LocalDate today = now.toLocalDate();
+        VolumeQualityCache cached = volumeQualityCache;
+        if (cached != null
+                && today.equals(cached.cachedDay())
+                && cached.fetchedAt().plusMinutes(10).isAfter(now)) {
+            return cached;
+        }
+        List<MarketFlowRow> rows = marketFlowRepository.findRecentMarketDays(45);
+        if (rows.isEmpty()) {
+            return new VolumeQualityCache(today, now, VolumeQualityRules.buildOverview(List.of()), null);
+        }
+        LocalDate start = rows.get(0).tradeDate();
+        Map<LocalDate, BigDecimal> coreBroadMap = marketFlowRepository.findDailyCoreBroadTurnover(
+                VolumeQualityRules.CORE_SUPPORT_BROAD_CODES, start.minusDays(30));
+        List<MarketFlowRepository.EtfDailyNetFlowLite> liteFlows =
+                marketFlowRepository.findDailyEtfFlowsLiteSince(start);
+
+        Map<String, IndexFundPool.Fund> poolMap = new LinkedHashMap<>();
+        if (indexFundPool != null) {
+            for (IndexFundPool.Fund f : indexFundPool.withEtf()) {
+                if (f.etfCode() != null) poolMap.putIfAbsent(f.etfCode(), f);
+            }
+        }
+        Map<LocalDate, BigDecimal> broadNet = new HashMap<>();
+        Map<LocalDate, BigDecimal> sectorNet = new HashMap<>();
+        Map<LocalDate, BigDecimal> safeNet = new HashMap<>();
+        for (MarketFlowRepository.EtfDailyNetFlowLite f : liteFlows) {
+            if (f.tradeDate() == null || f.estNetFlow() == null) continue;
+            IndexFundPool.Fund fund = poolMap.get(f.etfCode());
+            String cat = fund != null ? fund.category() : ("518880".equals(f.etfCode()) ? "gold" : null);
+            String bucket = VolumeQualityRules.classifyEtfBucket(
+                    f.etfCode(), cat, f.etfName(), fund == null ? null : fund.indexName());
+            if (VolumeQualityRules.BUCKET_BROAD_SUPPORT.equals(bucket)) {
+                broadNet.merge(f.tradeDate(), f.estNetFlow(), BigDecimal::add);
+            } else if (VolumeQualityRules.BUCKET_SAFE_HAVEN.equals(bucket)) {
+                safeNet.merge(f.tradeDate(), f.estNetFlow(), BigDecimal::add);
+            } else {
+                sectorNet.merge(f.tradeDate(), f.estNetFlow(), BigDecimal::add);
+            }
+        }
+
+        List<BigDecimal> amts = rows.stream().map(MarketFlowRow::totalAmount).toList();
+        List<BigDecimal> ma20s = MarketFlowRules.rollingMa(amts, 20, 2);
+        List<BigDecimal> cbList = rows.stream().map(r -> coreBroadMap.get(r.tradeDate())).toList();
+        List<BigDecimal> cbMa20s = MarketFlowRules.rollingMa(cbList, 20, 2);
+
+        List<VolumeQualityRules.DailyInput> inputs = new ArrayList<>(rows.size());
+        for (int i = 0; i < rows.size(); i++) {
+            MarketFlowRow r = rows.get(i);
+            LocalDate d = r.tradeDate();
+            BigDecimal prevAmt = i > 0 ? rows.get(i - 1).totalAmount() : null;
+            inputs.add(new VolumeQualityRules.DailyInput(
+                    d, r.totalAmount(), prevAmt, ma20s.get(i),
+                    r.shPctChange(), null, null,
+                    MarketFlowRules.computeUpRatioPct(r.upCount(), r.downCount()),
+                    cbList.get(i), cbMa20s.get(i), null,
+                    broadNet.get(d), sectorNet.get(d), safeNet.get(d), r.marginNetBuy()));
+        }
+        VolumeQualityOverview overview = VolumeQualityRules.buildOverview(inputs);
+        BigDecimal latestCbMa20 = MarketFlowRules.averageLast(
+                cbList.stream().filter(Objects::nonNull).toList(), 20, 2);
+        VolumeQualityCache fresh = new VolumeQualityCache(today, now, overview, latestCbMa20);
+        volumeQualityCache = fresh;
+        return fresh;
+    }
+
+    @Nullable
+    private static BigDecimal toYiNullable(@Nullable BigDecimal yuan) {
+        if (yuan == null) return null;
+        return yuan.divide(BigDecimal.valueOf(100_000_000L), 2, java.math.RoundingMode.HALF_UP);
     }
 
     private List<MarketFlowRow> loadTurnoverBaselineRows(LocalDateTime now) {

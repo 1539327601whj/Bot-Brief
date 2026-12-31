@@ -3047,3 +3047,115 @@
   font-size: 11px;
   line-height: 1.5;
 }
+
+/* 首页大盘放量区下方：量能成色与近 5 日资金接力条（100% index.css 语义 token） */
+.mp-vq-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.mp-vq-left,
+.mp-vq-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mp-vq-title {
+  font-weight: 650;
+  color: var(--text);
+}
+
+.mp-vq-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.mp-vq-pill.is-organic,
+.mp-vq-pill.is-resonance {
+  border-color: var(--up-red);
+  color: var(--up-red);
+  background: var(--accent-soft);
+}
+
+.mp-vq-pill.is-support {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.mp-vq-pill.is-exit {
+  border-color: var(--teal);
+  color: var(--teal);
+}
+
+.mp-vq-metric {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.mp-vq-inline-tag {
+  font-weight: 650;
+  color: var(--text);
+}
+
+.mp-vq-inline-tag.is-organic,
+.mp-vq-inline-tag.is-resonance {
+  color: var(--up-red);
+}
+
+.mp-vq-inline-tag.is-support {
+  color: var(--warning);
+}
+
+.mp-vq-inline-tag.is-exit {
+  color: var(--teal);
+}
+
+.mp-vq-mini-days {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.mp-vq-mini-chip {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.mp-vq-mini-chip.is-organic,
+.mp-vq-mini-chip.is-resonance {
+  border-color: var(--up-red);
+  color: var(--up-red);
+}
+
+.mp-vq-mini-chip.is-support {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.mp-vq-mini-chip.is-exit {
+  border-color: var(--teal);
+  color: var(--teal);
+}

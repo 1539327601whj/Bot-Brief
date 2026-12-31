@@ -99,6 +99,14 @@ public final class MarketPulseDTO {
                     sentinelStatus, degradations, disclaimer, maxCustomCodes, truncatedCustomCodes);
         }
 
+        public PulseSnapshot withVolumeQuality(VolumeQualityBannerView volumeQuality) {
+            if (overview == null) return this;
+            return new PulseSnapshot(
+                    generatedAt, marketDate, weekdayLabel, marketStatus, marketStatusLabel,
+                    analysisMode, fromCache, overview.withVolumeQuality(volumeQuality), signalSummary, etfs, liveFeed,
+                    sentinelStatus, degradations, disclaimer, maxCustomCodes, truncatedCustomCodes);
+        }
+
         public PulseSnapshot withCustomCodeLimits(int maxCodes, List<String> truncated) {
             return new PulseSnapshot(
                     generatedAt, marketDate, weekdayLabel, marketStatus, marketStatusLabel,
@@ -108,7 +116,7 @@ public final class MarketPulseDTO {
         }
     }
 
-    /** 顶部大盘概览区（含全球隔夜与跨市场风向条）。 */
+    /** 顶部大盘概览区（含全球隔夜与跨市场风向条及当日量能成色/近5日资金接力）。 */
     public record MarketOverview(
             List<IndexCard> indices,
             List<GlobalBenchmarkCard> globalBenchmarks,
@@ -122,8 +130,29 @@ public final class MarketPulseDTO {
             String netInflowCapturedAt,
             String netInflowStatus,
             String netInflowNote,
-            BigDecimal netInflowReferenceYi
+            BigDecimal netInflowReferenceYi,
+            VolumeQualityBannerView volumeQuality
     ) {
+        /** 向后兼容既有 13 参构造器。 */
+        public MarketOverview(
+                List<IndexCard> indices,
+                List<GlobalBenchmarkCard> globalBenchmarks,
+                BreadthView breadth,
+                TurnoverView turnover,
+                BigDecimal netInflowYi,
+                StyleCompareView styleCompare,
+                String marketHeadline,
+                List<PulseNewsItem> spotlightNews,
+                String netInflowDate,
+                String netInflowCapturedAt,
+                String netInflowStatus,
+                String netInflowNote,
+                BigDecimal netInflowReferenceYi) {
+            this(indices, globalBenchmarks, breadth, turnover, netInflowYi, styleCompare,
+                    marketHeadline, spotlightNews, netInflowDate, netInflowCapturedAt,
+                    netInflowStatus, netInflowNote, netInflowReferenceYi, null);
+        }
+
         /** 向后兼容既有 8 参构造器。 */
         public MarketOverview(
                 List<IndexCard> indices,
@@ -136,15 +165,69 @@ public final class MarketPulseDTO {
                 List<PulseNewsItem> spotlightNews) {
             this(indices, globalBenchmarks, breadth, turnover, netInflowYi, styleCompare,
                     marketHeadline, spotlightNews, null, null,
-                    netInflowYi != null ? "LIVE" : "UNAVAILABLE", null, null);
+                    netInflowYi != null ? "LIVE" : "UNAVAILABLE", null, null, null);
         }
 
         public MarketOverview withTurnover(TurnoverView nextTurnover) {
             return new MarketOverview(
                     indices, globalBenchmarks, breadth, nextTurnover,
                     netInflowYi, styleCompare, marketHeadline, spotlightNews,
-                    netInflowDate, netInflowCapturedAt, netInflowStatus, netInflowNote, netInflowReferenceYi);
+                    netInflowDate, netInflowCapturedAt, netInflowStatus, netInflowNote, netInflowReferenceYi,
+                    volumeQuality);
         }
+
+        public MarketOverview withVolumeQuality(VolumeQualityBannerView nextVolumeQuality) {
+            return new MarketOverview(
+                    indices, globalBenchmarks, breadth, turnover,
+                    netInflowYi, styleCompare, marketHeadline, spotlightNews,
+                    netInflowDate, netInflowCapturedAt, netInflowStatus, netInflowNote, netInflowReferenceYi,
+                    nextVolumeQuality);
+        }
+    }
+
+    /** 首页大盘放量红框旁的「量能成色与近 5 日资金接力条」（区分宽基护盘代理 vs 市场内生资金）。 */
+    public record VolumeQualityMiniDay(
+            String tradeDate,
+            String label,
+            String tone,
+            boolean verifiedByT1,
+            BigDecimal broadEtfNetYi,
+            BigDecimal organicNetYi,
+            BigDecimal totalAmountYi,
+            BigDecimal upRatioPct
+    ) {
+    }
+
+    public record VolumeQualityBannerView(
+            String tradeDate,
+            String t0Code,
+            String t0Label,
+            String t0Tone,
+            String t0Summary,
+            BigDecimal coreBroadTurnoverYi,
+            BigDecimal coreBroadTurnoverSharePct,
+            BigDecimal coreBroadVsMa20,
+            BigDecimal coreBroadAvgPremiumPct,
+            BigDecimal styleSpreadPct,
+            String lastVerifiedDate,
+            String t1Code,
+            String t1Label,
+            String t1Tone,
+            String t1Summary,
+            BigDecimal lastBroadEtfNetYi,
+            BigDecimal lastSectorEtfNetYi,
+            BigDecimal lastMarginNetYi,
+            BigDecimal lastOrganicNetYi,
+            String relayCode,
+            String relayLabel,
+            String relayTone,
+            String relaySummary,
+            BigDecimal broad5dYi,
+            BigDecimal sector5dYi,
+            BigDecimal margin5dYi,
+            BigDecimal organic5dYi,
+            List<VolumeQualityMiniDay> recentDays
+    ) {
     }
 
     /** 单张大盘指数点位卡。 */

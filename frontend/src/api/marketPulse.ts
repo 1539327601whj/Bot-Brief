@@ -81,6 +81,48 @@ export interface PulseNewsItem {
 
 export type NetInflowStatus = 'LIVE' | 'FALLBACK_HISTORY' | 'ALL_ZERO_INIT' | 'UNAVAILABLE'
 
+export interface VolumeQualityMiniDay {
+  tradeDate: string
+  label: string
+  tone: string
+  verifiedByT1: boolean
+  broadEtfNetYi: number | null
+  organicNetYi: number | null
+  totalAmountYi: number | null
+  upRatioPct: number | null
+}
+
+export interface VolumeQualityBannerView {
+  tradeDate: string | null
+  t0Code: string | null
+  t0Label: string | null
+  t0Tone: string | null
+  t0Summary: string | null
+  coreBroadTurnoverYi: number | null
+  coreBroadTurnoverSharePct: number | null
+  coreBroadVsMa20: number | null
+  coreBroadAvgPremiumPct: number | null
+  styleSpreadPct: number | null
+  lastVerifiedDate: string | null
+  t1Code: string | null
+  t1Label: string | null
+  t1Tone: string | null
+  t1Summary: string | null
+  lastBroadEtfNetYi: number | null
+  lastSectorEtfNetYi: number | null
+  lastMarginNetYi: number | null
+  lastOrganicNetYi: number | null
+  relayCode: string | null
+  relayLabel: string | null
+  relayTone: string | null
+  relaySummary: string | null
+  broad5dYi: number | null
+  sector5dYi: number | null
+  margin5dYi: number | null
+  organic5dYi: number | null
+  recentDays: VolumeQualityMiniDay[]
+}
+
 export interface MarketOverview {
   indices: IndexCard[]
   globalBenchmarks: GlobalBenchmarkCard[]
@@ -92,6 +134,7 @@ export interface MarketOverview {
   netInflowStatus?: NetInflowStatus | string | null
   netInflowNote?: string | null
   netInflowReferenceYi?: number | null
+  volumeQuality?: VolumeQualityBannerView | null
   styleCompare: StyleCompareView
   marketHeadline: string
   spotlightNews: PulseNewsItem[]

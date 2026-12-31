@@ -77,6 +77,8 @@ export interface MarketOverview {
   series: MarketFlowPoint[]
 }
 
+export type EtfFundBucket = 'SECTOR_THEME' | 'BROAD_SUPPORT' | 'SAFE_HAVEN'
+
 export interface EtfFlowItem {
   etfCode: string
   etfName: string | null
@@ -96,6 +98,93 @@ export interface EtfFlowItem {
   turnoverAmount: number | null
   historyDays: number
   source: string
+  bucket?: EtfFundBucket | string
+  bucketLabel?: string
+  coreSupportBroad?: boolean
+  next1dPctChange?: number | null
+  next5dPctChange?: number | null
+}
+
+export interface EtfBucketSummary {
+  bucket: EtfFundBucket | string
+  bucketLabel: string
+  etfCount: number
+  estNetFlow1D: number | null
+  estNetFlow5D: number | null
+  estNetFlow20D: number | null
+  totalTurnover1D: number | null
+}
+
+export interface EtfDailyRankingView {
+  tradeDate: string | null
+  latestAvailableDate: string | null
+  bucket: string
+  window: string
+  trackedCount: number
+  validFlowCount: number
+  availableDates: string[]
+  bucketSummaries: EtfBucketSummary[]
+  topInflows: EtfFlowItem[]
+  topOutflows: EtfFlowItem[]
+}
+
+export interface RelayTrendView {
+  code: string
+  label: string
+  tone: 'organic' | 'resonance' | 'support' | 'exit' | 'calm' | string
+  summary: string
+}
+
+export interface VolumeQualityDay {
+  tradeDate: string
+  totalAmount: number | null
+  amountDelta: number | null
+  vsMa20Ratio: number | null
+  shPctChange: number | null
+  upRatioPct: number | null
+  hs300PctChange: number | null
+  csi1000PctChange: number | null
+  styleSpreadPct: number | null
+  coreBroadTurnover: number | null
+  coreBroadTurnoverSharePct: number | null
+  coreBroadVsMa20: number | null
+  coreBroadAvgPremiumPct: number | null
+  broadEtfNetFlow: number | null
+  sectorEtfNetFlow: number | null
+  safeHavenEtfNetFlow: number | null
+  marginNetBuy: number | null
+  organicNetFlow: number | null
+  t0Code: string
+  t0Label: string
+  t0Tone: string
+  t0Summary: string
+  t1Code: string | null
+  t1Label: string | null
+  t1Tone: string | null
+  t1Summary: string | null
+  effectiveCode: string
+  effectiveLabel: string
+  effectiveTone: string
+  effectiveSummary: string
+  verifiedByT1: boolean
+}
+
+export interface VolumeQualityOverview {
+  latest: VolumeQualityDay | null
+  latestVerified: VolumeQualityDay | null
+  relay: RelayTrendView | null
+  broadEtfNetFlow5D: number | null
+  sectorEtfNetFlow5D: number | null
+  safeHavenEtfNetFlow5D: number | null
+  marginNetBuy5D: number | null
+  organicNetFlow5D: number | null
+  broadEtfNetFlow20D: number | null
+  sectorEtfNetFlow20D: number | null
+  safeHavenEtfNetFlow20D: number | null
+  marginNetBuy20D: number | null
+  organicNetFlow20D: number | null
+  recentDays: VolumeQualityDay[]
+  series: VolumeQualityDay[]
 }
 
 export interface EtfCategoryFlowSummary {
@@ -199,6 +288,7 @@ export interface LedgerDashboard {
   etfCategoryCrowding: SectorCrowdingOverview
   status: LedgerStatus
   disclaimer: string
+  volumeQuality?: VolumeQualityOverview | null
 }
 
 export interface SyncReport {
@@ -232,6 +322,40 @@ export async function fetchMarketFlowOverview(days = 120): Promise<MarketOvervie
   })
   if (res.data.code !== 200 || !res.data.data) {
     throw new Error(res.data.message || '读取成交量区间数据失败')
+  }
+  return res.data.data
+}
+
+export async function fetchVolumeQuality(days = 120): Promise<VolumeQualityOverview> {
+  const res = await api.get<{ code: number; message: string; data: VolumeQualityOverview }>(
+    '/market-flow/volume-quality',
+    { params: { days } },
+  )
+  if (res.data.code !== 200 || !res.data.data) {
+    throw new Error(res.data.message || '读取量能成色历史失败')
+  }
+  return res.data.data
+}
+
+export async function fetchEtfDailyRanking(params: {
+  date?: string
+  bucket?: string
+  window?: string
+  limit?: number
+}): Promise<EtfDailyRankingView> {
+  const res = await api.get<{ code: number; message: string; data: EtfDailyRankingView }>(
+    '/market-flow/etf/ranking',
+    {
+      params: {
+        ...(params.date ? { date: params.date } : {}),
+        bucket: params.bucket || 'SECTOR_THEME',
+        window: params.window || '1d',
+        limit: params.limit ?? 20,
+      },
+    },
+  )
+  if (res.data.code !== 200 || !res.data.data) {
+    throw new Error(res.data.message || '读取历史 ETF 净流入排行榜失败')
   }
   return res.data.data
 }

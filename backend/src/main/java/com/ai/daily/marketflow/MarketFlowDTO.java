@@ -167,7 +167,124 @@ public final class MarketFlowDTO {
             int streakDays,
             BigDecimal turnoverAmount,
             int historyDays,
-            String source
+            String source,
+            String bucket,
+            String bucketLabel,
+            boolean coreSupportBroad,
+            BigDecimal next1dPctChange,
+            BigDecimal next5dPctChange
+    ) {
+        /** 向后兼容既有 18 参构造器。 */
+        public EtfFlowItem(
+                String etfCode,
+                String etfName,
+                String exchange,
+                String category,
+                String categoryLabel,
+                String indexName,
+                boolean inCorePool,
+                String tradeDate,
+                BigDecimal totalUnits,
+                BigDecimal unitsDelta1D,
+                BigDecimal refPrice,
+                BigDecimal estNetFlow1D,
+                BigDecimal estNetFlow5D,
+                BigDecimal estNetFlow20D,
+                int streakDays,
+                BigDecimal turnoverAmount,
+                int historyDays,
+                String source) {
+            this(etfCode, etfName, exchange, category, categoryLabel, indexName, inCorePool,
+                    tradeDate, totalUnits, unitsDelta1D, refPrice, estNetFlow1D, estNetFlow5D, estNetFlow20D,
+                    streakDays, turnoverAmount, historyDays, source,
+                    VolumeQualityRules.classifyEtfBucket(etfCode, category, etfName, indexName),
+                    VolumeQualityRules.bucketLabel(
+                            VolumeQualityRules.classifyEtfBucket(etfCode, category, etfName, indexName)),
+                    VolumeQualityRules.isCoreSupportBroad(etfCode),
+                    null, null);
+        }
+    }
+
+    /** 三大资金属性桶汇总（行业与主题 ETF / 宽基护盘观察池 / 固收商品避险）。 */
+    public record EtfBucketSummary(
+            String bucket,
+            String bucketLabel,
+            int etfCount,
+            BigDecimal estNetFlow1D,
+            BigDecimal estNetFlow5D,
+            BigDecimal estNetFlow20D,
+            BigDecimal totalTurnover1D
+    ) {
+    }
+
+    /** 按任意历史交易日回放的 ETF 净流入/净流出排行榜视图（含三桶汇总与事后 T+1/T+5 涨跌对照）。 */
+    public record EtfDailyRankingView(
+            String tradeDate,
+            String latestAvailableDate,
+            String bucket,
+            String window,
+            int trackedCount,
+            int validFlowCount,
+            List<String> availableDates,
+            List<EtfBucketSummary> bucketSummaries,
+            List<EtfFlowItem> topInflows,
+            List<EtfFlowItem> topOutflows
+    ) {
+    }
+
+    /** 逐日量能成色与资金结构拆解记录（同时保留 T+0 指纹与 T+1 官方实锤）。 */
+    public record VolumeQualityDay(
+            String tradeDate,
+            BigDecimal totalAmount,
+            BigDecimal amountDelta,
+            BigDecimal vsMa20Ratio,
+            BigDecimal shPctChange,
+            BigDecimal upRatioPct,
+            BigDecimal hs300PctChange,
+            BigDecimal csi1000PctChange,
+            BigDecimal styleSpreadPct,
+            BigDecimal coreBroadTurnover,
+            BigDecimal coreBroadTurnoverSharePct,
+            BigDecimal coreBroadVsMa20,
+            BigDecimal coreBroadAvgPremiumPct,
+            BigDecimal broadEtfNetFlow,
+            BigDecimal sectorEtfNetFlow,
+            BigDecimal safeHavenEtfNetFlow,
+            BigDecimal marginNetBuy,
+            BigDecimal organicNetFlow,
+            String t0Code,
+            String t0Label,
+            String t0Tone,
+            String t0Summary,
+            String t1Code,
+            String t1Label,
+            String t1Tone,
+            String t1Summary,
+            String effectiveCode,
+            String effectiveLabel,
+            String effectiveTone,
+            String effectiveSummary,
+            boolean verifiedByT1
+    ) {
+    }
+
+    /** 区间量能成色与近 5/20 日资金接力演变总览。 */
+    public record VolumeQualityOverview(
+            VolumeQualityDay latest,
+            VolumeQualityDay latestVerified,
+            VolumeQualityRules.RelayTrend relay,
+            BigDecimal broadEtfNetFlow5D,
+            BigDecimal sectorEtfNetFlow5D,
+            BigDecimal safeHavenEtfNetFlow5D,
+            BigDecimal marginNetBuy5D,
+            BigDecimal organicNetFlow5D,
+            BigDecimal broadEtfNetFlow20D,
+            BigDecimal sectorEtfNetFlow20D,
+            BigDecimal safeHavenEtfNetFlow20D,
+            BigDecimal marginNetBuy20D,
+            BigDecimal organicNetFlow20D,
+            List<VolumeQualityDay> recentDays,
+            List<VolumeQualityDay> series
     ) {
     }
 
@@ -296,8 +413,19 @@ public final class MarketFlowDTO {
             SectorCrowdingOverview industryCrowding,
             SectorCrowdingOverview etfCategoryCrowding,
             LedgerStatus status,
-            String disclaimer
+            String disclaimer,
+            VolumeQualityOverview volumeQuality
     ) {
+        /** 向后兼容既有 6 参构造器。 */
+        public LedgerDashboard(
+                MarketOverview market,
+                EtfFlowOverview etfFlows,
+                SectorCrowdingOverview industryCrowding,
+                SectorCrowdingOverview etfCategoryCrowding,
+                LedgerStatus status,
+                String disclaimer) {
+            this(market, etfFlows, industryCrowding, etfCategoryCrowding, status, disclaimer, null);
+        }
     }
 
     public record SyncReport(

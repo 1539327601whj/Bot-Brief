@@ -1,6 +1,6 @@
 import type { EChartsOption } from 'echarts'
 import type { ChartColors } from '../../components/EChart'
-import type { MarketFlowPoint } from '../../api/marketFlow'
+import type { MarketFlowPoint, VolumeQualityDay } from '../../api/marketFlow'
 
 export type OverlayIndexKey = 'sh' | 'hs300' | 'csi1000'
 export type BarColorMode = 'index' | 'breadth'
@@ -875,6 +875,118 @@ export function buildSouthboundFlowOption(series: MarketFlowPoint[], c: ChartCol
         data: valid.map((p) => toYi(p.southboundSzNet, 2)),
         lineStyle: { color: c.teal, width: 1.5 },
         itemStyle: { color: c.teal },
+        ...STATIC_SERIES_PERF,
+      },
+    ],
+  }
+}
+
+/**
+ * 量能成色双轨演变图：对比「宽基护盘观察池净申赎」与「市场内生资金（行业主题 ETF + 融资净买入）」的逐日与 5 日累计走势，
+ * 直观区分“宽基独托”与“市场内生真资金接棒”。严格沿用静/动分层与 large: false 保障长区间 60fps。
+ */
+export function buildVolumeQualityDualTrackOption(
+  series: VolumeQualityDay[],
+  c: ChartColors,
+): EChartsOption {
+  const firstIdx = series.findIndex(
+    (d) => d.broadEtfNetFlow != null || d.sectorEtfNetFlow != null || d.marginNetBuy != null,
+  )
+  const slice = firstIdx >= 0 ? series.slice(firstIdx) : []
+  const isDense = slice.length > DENSE_SERIES_THRESHOLD
+  const dates = slice.map((d) => d.tradeDate)
+  const broadDaily = slice.map((d) => toYi(d.broadEtfNetFlow, 2))
+  const organicDaily = slice.map((d) => toYi(d.organicNetFlow, 2))
+  const broad5d = rollingSum(broadDaily, 5)
+  const organic5d = rollingSum(organicDaily, 5)
+
+  return {
+    animation: !isDense,
+    tooltip: { trigger: 'axis', transitionDuration: 0 },
+    axisPointer: { ...INTERACTIVE_AXIS_POINTER },
+    legend: {
+      data: ['宽基护盘池单日(亿)', '市场内生·行业+融资单日(亿)', '宽基5日累计(亿)', '内生5日累计(亿)'],
+      textStyle: { color: c.muted },
+      top: 0,
+      zlevel: INTERACTIVE_LAYER_ZLEVEL,
+    },
+    grid: { left: 60, right: 62, top: 38, bottom: 52, zlevel: STATIC_LAYER_ZLEVEL },
+    dataZoom: [
+      { type: 'inside', start: Math.max(0, slice.length > 90 ? Math.round(((slice.length - 90) / slice.length) * 100) : 0), end: 100 },
+      { type: 'slider', height: 18, bottom: 6, zlevel: INTERACTIVE_LAYER_ZLEVEL },
+    ],
+    xAxis: {
+      type: 'category',
+      data: dates,
+      zlevel: STATIC_LAYER_ZLEVEL,
+      axisPointer: { ...INTERACTIVE_AXIS_POINTER },
+      axisLabel: { color: c.muted },
+      axisLine: { lineStyle: { color: c.border } },
+    },
+    yAxis: [
+      {
+        type: 'value',
+        name: '单日(亿)',
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
+        nameTextStyle: { color: c.muted },
+        axisLabel: { color: c.muted },
+        splitLine: { lineStyle: { color: c.border } },
+      },
+      {
+        type: 'value',
+        name: '5日累计(亿)',
+        zlevel: STATIC_LAYER_ZLEVEL,
+        axisPointer: { zlevel: INTERACTIVE_LAYER_ZLEVEL },
+        nameTextStyle: { color: c.muted },
+        axisLabel: { color: c.muted },
+        splitLine: { show: false },
+      },
+    ],
+    series: [
+      {
+        name: '宽基护盘池单日(亿)',
+        type: 'bar',
+        barMaxWidth: isDense ? 5 : 11,
+        barGap: '15%',
+        large: false,
+        data: broadDaily.map((v) => ({
+          value: v,
+          itemStyle: { color: v != null && v >= 0 ? c.warning : c.subtle, opacity: 0.85 },
+        })),
+        ...STATIC_SERIES_PERF,
+      },
+      {
+        name: '市场内生·行业+融资单日(亿)',
+        type: 'bar',
+        barMaxWidth: isDense ? 5 : 11,
+        large: false,
+        data: organicDaily.map((v) => ({
+          value: v,
+          itemStyle: { color: v != null && v >= 0 ? c.up : c.down, opacity: 0.88 },
+        })),
+        ...STATIC_SERIES_PERF,
+      },
+      {
+        name: '宽基5日累计(亿)',
+        type: 'line',
+        yAxisIndex: 1,
+        showSymbol: false,
+        connectNulls: true,
+        data: broad5d,
+        lineStyle: { color: c.warning, width: 2, type: 'dashed' },
+        itemStyle: { color: c.warning },
+        ...STATIC_SERIES_PERF,
+      },
+      {
+        name: '内生5日累计(亿)',
+        type: 'line',
+        yAxisIndex: 1,
+        showSymbol: false,
+        connectNulls: true,
+        data: organic5d,
+        lineStyle: { color: c.accent, width: 2.2 },
+        itemStyle: { color: c.accent },
         ...STATIC_SERIES_PERF,
       },
     ],

@@ -476,6 +476,243 @@
   color: var(--accent-strong);
 }
 
+.mf-badge-organic {
+  border-color: var(--up-red);
+  background: var(--accent-soft);
+  color: var(--up-red);
+}
+
+/* 量能成色与资金归因监测卡 */
+.mf-vq-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mf-vq-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mf-vq-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px 13px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.mf-vq-tile-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mf-vq-tile-val {
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.mf-vq-tile-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mf-vq-tile-note {
+  font-size: 11.5px;
+  color: var(--text-subtle);
+  line-height: 1.45;
+}
+
+.mf-vq-relay-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.mf-vq-relay-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.mf-vq-relay-desc {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.mf-vq-day-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 6px;
+}
+
+.mf-vq-day-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mf-vq-day-chip.is-organic {
+  border-color: var(--up-red);
+}
+
+.mf-vq-day-chip.is-resonance {
+  border-color: var(--up-red);
+  background: var(--accent-soft);
+}
+
+.mf-vq-day-chip.is-support {
+  border-color: var(--warning);
+}
+
+.mf-vq-day-chip.is-exit {
+  border-color: var(--teal);
+}
+
+.mf-vq-day-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.mf-vq-day-tag {
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-elevated-2);
+  color: var(--text-subtle);
+}
+
+.mf-vq-day-lbl {
+  font-size: 11.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mf-vq-day-nums {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.mf-vq-table-toggle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+/* ETF 三分榜切换条 */
+.mf-bucket-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.mf-bucket-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.mf-bucket-btn:hover {
+  border-color: var(--accent);
+}
+
+.mf-bucket-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mf-bucket-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.mf-bucket-vals {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mf-subpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.mf-sub-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+@media (max-width: 1080px) {
+  .mf-vq-kpi-grid,
+  .mf-bucket-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .mf-vq-kpi-grid,
+  .mf-bucket-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
 .mf-empty {
   padding: 28px 16px;
   text-align: center;

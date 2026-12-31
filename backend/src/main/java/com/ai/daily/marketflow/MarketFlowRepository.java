@@ -394,6 +394,179 @@ public class MarketFlowRepository {
                 """, (rs, i) -> mapEtfFlowRow(rs), Date.valueOf(fromDate));
     }
 
+    /** 列出已有官方 ETF 份额净申赎数据的全部交易日（倒序），供历史排行榜日历回放使用。 */
+    public List<LocalDate> findDistinctEtfFlowDatesDesc(int limit) {
+        int safe = Math.max(10, Math.min(limit, 800));
+        try {
+            return jdbc.query("""
+                    SELECT DISTINCT trade_date
+                    FROM etf_share_flow_daily
+                    WHERE est_net_flow IS NOT NULL
+                    ORDER BY trade_date DESC
+                    LIMIT ?
+                    """, (rs, i) -> rs.getObject("trade_date", LocalDate.class), safe);
+        } catch (Exception e) {
+            log.debug("查询 ETF 净申赎可用历史日期跳过：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 查询截止至 {@code toDate} 的区间 ETF 份额净申赎记录（用于历史任意日回放 1D/5D/20D 排名与连续天数）。 */
+    public List<EtfShareFlowRow> findEtfShareFlowsBetween(LocalDate fromDate, LocalDate toDate) {
+        if (fromDate == null || toDate == null || fromDate.isAfter(toDate)) return List.of();
+        return jdbc.query("""
+                SELECT etf_code, trade_date, exchange, etf_name, total_units,
+                       units_delta, ref_price, est_net_flow, turnover_amount, source
+                FROM etf_share_flow_daily
+                WHERE trade_date BETWEEN ? AND ?
+                ORDER BY etf_code ASC, trade_date ASC
+                """, (rs, i) -> mapEtfFlowRow(rs), Date.valueOf(fromDate), Date.valueOf(toDate));
+    }
+
+    /**
+     * 轻量聚合区间内每只 ETF 每日估算净申赎（仅查 4 列，供宽基护盘池 / 行业主题 ETF / 避险 ETF 三桶历史演变快速回算）。
+     */
+    public record EtfDailyNetFlowLite(
+            String etfCode,
+            LocalDate tradeDate,
+            String etfName,
+            BigDecimal estNetFlow,
+            BigDecimal turnoverAmount
+    ) {
+    }
+
+    public List<EtfDailyNetFlowLite> findDailyEtfFlowsLiteSince(LocalDate fromDate) {
+        LocalDate safeFrom = fromDate == null ? LocalDate.of(2020, 1, 1) : fromDate;
+        try {
+            return jdbc.query("""
+                    SELECT etf_code, trade_date, etf_name, est_net_flow, turnover_amount
+                    FROM etf_share_flow_daily
+                    WHERE trade_date >= ? AND (est_net_flow IS NOT NULL OR turnover_amount IS NOT NULL)
+                    ORDER BY trade_date ASC
+                    """, (rs, i) -> new EtfDailyNetFlowLite(
+                    rs.getString("etf_code"),
+                    rs.getObject("trade_date", LocalDate.class),
+                    rs.getString("etf_name"),
+                    rs.getBigDecimal("est_net_flow"),
+                    rs.getBigDecimal("turnover_amount")
+            ), Date.valueOf(safeFrom));
+        } catch (Exception e) {
+            log.debug("轻量读取每日 ETF 净申赎明细跳过：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 按交易日汇总核心宽基观察池的日成交额（优先 {@code md_price_daily}，兜底 {@code etf_share_flow_daily.turnover_amount}
+     * 与 {@code market_quotes_kline_daily.close * volume * 100}），100% 零外呼。
+     */
+    public Map<LocalDate, BigDecimal> findDailyCoreBroadTurnover(Collection<String> etfCodes, LocalDate fromDate) {
+        Map<LocalDate, Map<String, BigDecimal>> byDateCode = new HashMap<>();
+        if (etfCodes == null || etfCodes.isEmpty()) return Map.of();
+        LocalDate safeFrom = fromDate == null ? LocalDate.of(2020, 1, 1) : fromDate;
+        List<String> clean = etfCodes.stream()
+                .filter(c -> c != null && c.trim().matches("[0-9]{6}"))
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (clean.isEmpty()) return Map.of();
+
+        // 1) md_price_daily 精确成交额
+        for (EtfDailyAmountBar bar : loadEtfDailyAmounts(clean, safeFrom)) {
+            if (bar.tradeDate() != null && bar.amount() != null && bar.amount().signum() > 0) {
+                byDateCode.computeIfAbsent(bar.tradeDate(), k -> new HashMap<>())
+                        .put(bar.etfCode(), bar.amount());
+            }
+        }
+
+        // 2) 兜底：market_quotes_kline_daily 按 close * volume * 100 估算（腾讯 ETF 日 K volume 为手=100份）
+        String ph = String.join(",", Collections.nCopies(clean.size(), "?"));
+        try {
+            List<Object> params = new ArrayList<>(clean.size() + 1);
+            for (String c : clean) params.add((c.startsWith("5") ? "sh" : "sz") + c);
+            params.add(Date.valueOf(safeFrom));
+            jdbc.query("SELECT symbol, trade_date, close_price, volume "
+                            + "FROM market_quotes_kline_daily WHERE symbol IN (" + ph + ") "
+                            + "AND trade_date >= ? AND close_price > 0 AND volume > 0",
+                    rs -> {
+                        String sym = rs.getString("symbol");
+                        LocalDate d = rs.getObject("trade_date", LocalDate.class);
+                        BigDecimal close = rs.getBigDecimal("close_price");
+                        BigDecimal vol = rs.getBigDecimal("volume");
+                        if (sym != null && sym.length() >= 8 && d != null && close != null && vol != null) {
+                            String code = sym.substring(2);
+                            BigDecimal estAmt = close.multiply(vol).multiply(BigDecimal.valueOf(100L));
+                            byDateCode.computeIfAbsent(d, k -> new HashMap<>()).putIfAbsent(code, estAmt);
+                        }
+                    }, params.toArray());
+        } catch (Exception e) {
+            log.debug("读取宽基 ETF 历史成交额兜底跳过：{}", e.getMessage());
+        }
+
+        // 3) 兜底：etf_share_flow_daily.turnover_amount
+        try {
+            List<Object> params = new ArrayList<>(clean.size() + 1);
+            params.addAll(clean);
+            params.add(Date.valueOf(safeFrom));
+            jdbc.query("SELECT etf_code, trade_date, turnover_amount "
+                            + "FROM etf_share_flow_daily WHERE etf_code IN (" + ph + ") "
+                            + "AND trade_date >= ? AND turnover_amount IS NOT NULL AND turnover_amount > 0",
+                    rs -> {
+                        String code = rs.getString("etf_code");
+                        LocalDate d = rs.getObject("trade_date", LocalDate.class);
+                        BigDecimal amt = rs.getBigDecimal("turnover_amount");
+                        if (code != null && d != null && amt != null && amt.signum() > 0) {
+                            byDateCode.computeIfAbsent(d, k -> new HashMap<>()).putIfAbsent(code, amt);
+                        }
+                    }, params.toArray());
+        } catch (Exception e) {
+            log.debug("读取宽基 ETF 份额表成交额兜底跳过：{}", e.getMessage());
+        }
+
+        Map<LocalDate, BigDecimal> out = new LinkedHashMap<>();
+        byDateCode.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(e -> {
+                    // 至少覆盖 5 只核心宽基才记入当日汇总，避免残缺日造成基线失真
+                    if (e.getValue().size() >= 5) {
+                        BigDecimal sum = e.getValue().values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+                        out.put(e.getKey(), sum);
+                    }
+                });
+        return out;
+    }
+
+    /**
+     * 批量加载指定 ETF 在 {@code baseDate} 及之后最多 12 个自然日内的收盘价（按日期升序），
+     * 供历史 ETF 净流入榜单零外呼计算次日（T+1）与后 5 交易日（T+5）真实涨跌幅。
+     */
+    public Map<String, List<Map.Entry<LocalDate, BigDecimal>>> loadEtfClosesFrom(
+            Collection<String> etfCodes, LocalDate baseDate) {
+        Map<String, java.util.TreeMap<LocalDate, BigDecimal>> byCode = new HashMap<>();
+        if (etfCodes == null || etfCodes.isEmpty() || baseDate == null) return Map.of();
+        LocalDate endDate = baseDate.plusDays(18);
+        Map<String, Map<LocalDate, EtfPriceRef>> refs = loadEtfPriceRefs(etfCodes, baseDate);
+        for (Map.Entry<String, Map<LocalDate, EtfPriceRef>> e : refs.entrySet()) {
+            java.util.TreeMap<LocalDate, BigDecimal> sorted = new java.util.TreeMap<>();
+            for (Map.Entry<LocalDate, EtfPriceRef> de : e.getValue().entrySet()) {
+                LocalDate d = de.getKey();
+                if (d != null && !d.isBefore(baseDate) && !d.isAfter(endDate)
+                        && de.getValue() != null && de.getValue().refPrice() != null
+                        && de.getValue().refPrice().signum() > 0) {
+                    sorted.put(d, de.getValue().refPrice());
+                }
+            }
+            if (!sorted.isEmpty()) {
+                byCode.put(e.getKey(), sorted);
+            }
+        }
+        Map<String, List<Map.Entry<LocalDate, BigDecimal>>> out = new HashMap<>(byCode.size());
+        for (Map.Entry<String, java.util.TreeMap<LocalDate, BigDecimal>> e : byCode.entrySet()) {
+            out.put(e.getKey(), new ArrayList<>(e.getValue().entrySet()));
+        }
+        return out;
+    }
+
     public List<EtfShareFlowRow> findEtfShareFlowHistory(String etfCode, int limit) {
         int safe = Math.max(5, Math.min(limit, 800));
         List<EtfShareFlowRow> desc = jdbc.query("""
