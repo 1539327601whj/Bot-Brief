@@ -666,4 +666,205 @@ class KlinePeValuationResolverTest {
         assertThat(gold.currentRoe()).isNull();
         assertThat(gold.pePbSignalCode()).isNull();
     }
+
+    @Test
+    void parsesCsindexCnindexTopConstituentsAndBatchRoeAndComputesWeightedHarmonicPbRoe() {
+        // 1) 中证 top10new 解析：保留 6 位 A 股权重、过滤 .HK 港股
+        Map<String, Object> csiBody = Map.of(
+                "code", "200",
+                "success", true,
+                "data", Map.of(
+                        "updateDate", "2026-12-30",
+                        "weightList", List.of(
+                                Map.of("securityCode", "300498", "securityName", "温氏股份", "weight", 10.08, "tradeDate", "20261230"),
+                                Map.of("securityCode", "002714", "securityName", "牧原股份", "preciseWeight", 9.88, "tradeDate", "20261230"),
+                                Map.of("securityCode", "1919.HK", "securityName", "中远海控H", "weight", 5.0, "tradeDate", "20261230")
+                        )
+                )
+        );
+        List<OffPoolIndexClient.ConstituentWeight> parsedCsi = OffPoolIndexClient.parseCsindexTop10(csiBody);
+        assertThat(parsedCsi).hasSize(2);
+        assertThat(parsedCsi).extracting(OffPoolIndexClient.ConstituentWeight::stockCode)
+                .containsExactly("300498", "002714");
+
+        // 2) 国证 sample-detail 解析：按权重降序截前 limit 只
+        Map<String, Object> cniBody = Map.of(
+                "code", 200,
+                "data", Map.of(
+                        "rows", List.of(
+                                Map.of("seccode", "300750", "secname", "宁德时代", "weight", "14.20", "dateStr", "2026-12-30"),
+                                Map.of("seccode", "002594", "secname", "比亚迪", "weight", "15.39", "dateStr", "2026-12-30"),
+                                Map.of("seccode", "002050", "secname", "三花智控", "weight", "7.12", "dateStr", "2026-12-30")
+                        )
+                )
+        );
+        List<OffPoolIndexClient.ConstituentWeight> parsedCni = CnindexValuationClient.parseTopConstituents(cniBody, 2);
+        assertThat(parsedCni).extracting(OffPoolIndexClient.ConstituentWeight::stockCode)
+                .containsExactly("002594", "300750");
+
+        // 3) 批量 RPT_LICO_FN_CPD 解析：按代码分组倒序，忽略未来公告期
+        Map<String, Object> roeBody = Map.of(
+                "success", true,
+                "result", Map.of(
+                        "data", List.of(
+                                Map.of("SECURITY_CODE", "300498", "REPORTDATE", "2026-09-30 00:00:00",
+                                        "NOTICE_DATE", "2026-10-25 00:00:00", "WEIGHTAVG_ROE", -12.87),
+                                Map.of("SECURITY_CODE", "300498", "REPORTDATE", "2025-12-31 00:00:00",
+                                        "NOTICE_DATE", "2026-04-15 00:00:00", "WEIGHTAVG_ROE", 8.10),
+                                Map.of("SECURITY_CODE", "002714", "REPORTDATE", "2026-09-30 00:00:00",
+                                        "NOTICE_DATE", "2026-10-28 00:00:00", "WEIGHTAVG_ROE", -11.60)
+                        )
+                )
+        );
+        Map<String, List<StockFinancialClient.StockRoeSnapshot>> parsedRoe =
+                StockFinancialClient.parseBatchLatestRoe(roeBody, LocalDate.of(2026, 12, 30));
+        assertThat(parsedRoe.get("300498")).hasSize(2);
+        assertThat(parsedRoe.get("300498").get(0).reportDate()).isEqualTo(LocalDate.of(2026, 9, 30));
+        assertThat(parsedRoe.get("300498").get(0).roe()).isEqualByComparingTo("-12.87");
+
+        // 4) 金融学标准调和平均 PB 验证：权 20(PB=2.0) + 权 20(PB=4.0) + 权 10(PB=1.0)
+        //    sum(w)=50, sum(w/pb)=10+5+10=25 -> harmonic PB = 50/25 = 2.00（而非算术均值 2.60）
+        List<OffPoolIndexClient.ConstituentWeight> cons = List.of(
+                new OffPoolIndexClient.ConstituentWeight("300498", "温氏股份", new BigDecimal("20"), LocalDate.of(2026, 12, 30)),
+                new OffPoolIndexClient.ConstituentWeight("002714", "牧原股份", new BigDecimal("20"), LocalDate.of(2026, 12, 30)),
+                new OffPoolIndexClient.ConstituentWeight("002311", "海大集团", new BigDecimal("10"), LocalDate.of(2026, 12, 30))
+        );
+        KlinePeValuationResolver.WeightedPbEstimate pbEst = KlinePeValuationResolver.computeWeightedHarmonicPb(
+                cons, Map.of(
+                        "300498", new BigDecimal("2.0"),
+                        "002714", new BigDecimal("4.0"),
+                        "002311", new BigDecimal("1.0")
+                ));
+        assertThat(pbEst).isNotNull();
+        assertThat(pbEst.pb()).isEqualByComparingTo("2.00");
+        assertThat(pbEst.coveredWeightPct()).isEqualByComparingTo("50.0");
+    }
+
+    @Test
+    void resolvesOffDanjuanCyclicalEtfPbHistoryLiveFallbackAndBatchRoe() {
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        MarketValuationHistoryService valSvc = mock(MarketValuationHistoryService.class);
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        OffPoolIndexClient offPool = mock(OffPoolIndexClient.class);
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        CnindexValuationClient cniClient = mock(CnindexValuationClient.class);
+        AltQuoteSource altQuote = mock(AltQuoteSource.class);
+        StockFinancialClient finClient = mock(StockFinancialClient.class);
+
+        KlinePeValuationResolver resolver = new KlinePeValuationResolver(
+                pool, valSvc, repo, offPool, cache,
+                null, null, null, cniClient, null, null, altQuote, finClient);
+        LocalDate today = LocalDate.now();
+        when(offPool.fetchDanjuanCatalog()).thenReturn(List.of());
+
+        // 场景 1：159865 养殖ETF国泰（中证 930707，蛋卷未收录）
+        //   - 本地 md_valuation_daily 已有前 3 大龙头 5 年日频 pb_mrq -> 直接合成 1/3/5 年 PB 分位
+        //   - 批量 RPT_LICO_FN_CPD 返回 2026Q3 负 ROE -> 年化加权 ROE < 0，且触发 低PB·低ROE 或 PE高·PB低 信号
+        List<RollingPercentile.Point> pigPe = new ArrayList<>();
+        for (LocalDate d = today.minusYears(5); !d.isAfter(today); d = d.plusDays(4)) {
+            pigPe.add(new RollingPercentile.Point(d, new BigDecimal("20.00")));
+        }
+        pigPe.set(pigPe.size() - 1, new RollingPercentile.Point(today, new BigDecimal("42.00")));
+        when(offPool.fetch(new OffPoolIndexResolver.Route(OffPoolIndexResolver.Source.CSINDEX, "930707", "中证口径")))
+                .thenReturn(OffPoolIndexClient.Result.ok(
+                        IndexFundPool.SOURCE_CSINDEX, "中证口径", IndexFundPool.METHOD_CSINDEX_ROLLING_10Y,
+                        "中证畜牧养殖", new BigDecimal("42.00"), new BigDecimal("95.0"), today, pigPe));
+
+        List<OffPoolIndexClient.ConstituentWeight> pigCons = List.of(
+                new OffPoolIndexClient.ConstituentWeight("300498", "温氏股份", new BigDecimal("25.0"), today),
+                new OffPoolIndexClient.ConstituentWeight("002714", "牧原股份", new BigDecimal("25.0"), today),
+                new OffPoolIndexClient.ConstituentWeight("002311", "海大集团", new BigDecimal("20.4"), today)
+        );
+        when(offPool.fetchCsindexTop10("930707")).thenReturn(pigCons);
+
+        List<WarehouseRows.ValuationPoint> pigPbRows = new ArrayList<>();
+        int k = 0;
+        for (LocalDate d = today.minusYears(5); d.isBefore(today); d = d.plusDays(5)) {
+            BigDecimal pbVal = BigDecimal.valueOf(2.60 + (k % 60) * 0.03);
+            for (String sc : List.of("300498", "002714", "002311")) {
+                pigPbRows.add(new WarehouseRows.ValuationPoint(
+                        "STOCK:" + sc, d, null, pbVal, null, null, null, null,
+                        CodeLookupService.SOURCE_VALUEANALYSIS, LocalDateTime.now()));
+            }
+            k++;
+        }
+        for (String sc : List.of("300498", "002714", "002311")) {
+            pigPbRows.add(new WarehouseRows.ValuationPoint(
+                    "STOCK:" + sc, today, null, new BigDecimal("2.10"), null, null, null, null,
+                    CodeLookupService.SOURCE_VALUEANALYSIS, LocalDateTime.now()));
+        }
+        when(repo.valuationSeriesBatch(
+                eq(List.of("STOCK:300498", "STOCK:002714", "STOCK:002311")),
+                eq(CodeLookupService.SOURCE_VALUEANALYSIS), any()))
+                .thenReturn(pigPbRows);
+        when(repo.financialsAvailableAsOfBatch(any(), any(), any())).thenReturn(List.of());
+        when(finClient.fetchBatchLatestRoe(eq(List.of("300498", "002714", "002311")))).thenReturn(Map.of(
+                "300498", List.of(new StockFinancialClient.StockRoeSnapshot("300498", LocalDate.of(2026, 9, 30), LocalDate.of(2026, 10, 25), new BigDecimal("-12.00"))),
+                "002714", List.of(new StockFinancialClient.StockRoeSnapshot("002714", LocalDate.of(2026, 9, 30), LocalDate.of(2026, 10, 28), new BigDecimal("-12.00"))),
+                "002311", List.of(new StockFinancialClient.StockRoeSnapshot("002311", LocalDate.of(2026, 9, 30), LocalDate.of(2026, 10, 24), new BigDecimal("9.00")))
+        ));
+
+        PeValuationSummary pig = resolver.resolveForInstrument(InstrumentCode.etf("159865", "SZ"), null, null);
+        assertThat(pig.valuationAnchorCode()).isEqualTo(ValuationAnchorRules.ANCHOR_PB_ROE);
+        assertThat(pig.currentPb()).isEqualByComparingTo("2.10");
+        assertThat(pig.pbWindows()).hasSize(4);
+        assertThat(pig.pbPercentile()).isLessThan(new BigDecimal("10.0"));
+        assertThat(pig.pbSourceLabel()).contains("前3大成分加权").contains("70%").contains("现权重回溯");
+        assertThat(pig.currentRoe()).isLessThan(BigDecimal.ZERO);
+        assertThat(pig.roeSourceLabel()).contains("前3大成分加权").contains("70%");
+        assertThat(pig.roeReportDate()).isEqualTo("2026-09-30");
+        assertThat(pig.pePbSignalCode()).isEqualTo(ValuationAnchorRules.SIGNAL_PE_HIGH_PB_LOW);
+
+        // 场景 2：冷启动（本地无 md_valuation_daily）的 516970 基建ETF（中证 399995）-> 立即走腾讯实时 PB + 批量 ROE 出数
+        when(offPool.fetchCsindexTop10("399995")).thenReturn(List.of(
+                new OffPoolIndexClient.ConstituentWeight("601668", "中国建筑", new BigDecimal("25.0"), today),
+                new OffPoolIndexClient.ConstituentWeight("601390", "中国中铁", new BigDecimal("20.0"), today),
+                new OffPoolIndexClient.ConstituentWeight("601669", "中国电建", new BigDecimal("15.6"), today)
+        ));
+        when(repo.valuationSeriesBatch(
+                eq(List.of("STOCK:601668", "STOCK:601390", "STOCK:601669")),
+                eq(CodeLookupService.SOURCE_VALUEANALYSIS), any()))
+                .thenReturn(List.of());
+        when(altQuote.fetchTencentQuotesBySymbols(eq(List.of("sh601668", "sh601390", "sh601669")))).thenReturn(Map.of(
+                "sh601668", new MarketDataClient.EtfQuote("601668", "中国建筑", BigDecimal.TEN, BigDecimal.ZERO,
+                        null, null, new BigDecimal("5.5"), new BigDecimal("0.50"), null, null, null, AltQuoteSource.PROVIDER_TENCENT, LocalDateTime.now()),
+                "sh601390", new MarketDataClient.EtfQuote("601390", "中国中铁", BigDecimal.TEN, BigDecimal.ZERO,
+                        null, null, new BigDecimal("6.0"), new BigDecimal("0.50"), null, null, null, AltQuoteSource.PROVIDER_TENCENT, LocalDateTime.now()),
+                "sh601669", new MarketDataClient.EtfQuote("601669", "中国电建", BigDecimal.TEN, BigDecimal.ZERO,
+                        null, null, new BigDecimal("7.0"), new BigDecimal("0.50"), null, null, null, AltQuoteSource.PROVIDER_TENCENT, LocalDateTime.now())
+        ));
+        when(finClient.fetchBatchLatestRoe(eq(List.of("601668", "601390", "601669")))).thenReturn(Map.of(
+                "601668", List.of(new StockFinancialClient.StockRoeSnapshot("601668", LocalDate.of(2025, 12, 31), LocalDate.of(2026, 4, 20), new BigDecimal("8.00"))),
+                "601390", List.of(new StockFinancialClient.StockRoeSnapshot("601390", LocalDate.of(2025, 12, 31), LocalDate.of(2026, 4, 20), new BigDecimal("7.00"))),
+                "601669", List.of(new StockFinancialClient.StockRoeSnapshot("601669", LocalDate.of(2025, 12, 31), LocalDate.of(2026, 4, 20), new BigDecimal("6.00")))
+        ));
+        PeValuationSummary infra = resolver.resolveForInstrument(InstrumentCode.etf("516970", "SH"), null, null);
+        assertThat(infra.valuationAnchorCode()).isEqualTo(ValuationAnchorRules.ANCHOR_PB_ROE);
+        assertThat(infra.currentPb()).isEqualByComparingTo("0.50");
+        assertThat(infra.pbSourceLabel()).contains("前3大成分加权").contains("61%");
+        assertThat(infra.currentRoe()).isGreaterThan(new BigDecimal("6.50"));
+
+        // 场景 3：国证 ETF（159755 国证电池 980032）-> 保留国证官网官方 PB，同时通过国证成分股补齐年化加权 ROE
+        when(cniClient.fetchCatalog()).thenReturn(Map.of(
+                "980032", new CnindexValuationClient.IndexValuation(
+                        "980032", "国证电池", "国证新能源车电池指数",
+                        new BigDecimal("25.50"), new BigDecimal("26.00"),
+                        new BigDecimal("2.42"), new BigDecimal("3500"), today)
+        ));
+        when(cniClient.fetchTopConstituents("980032", 10)).thenReturn(List.of(
+                new OffPoolIndexClient.ConstituentWeight("002594", "比亚迪", new BigDecimal("15.39"), today),
+                new OffPoolIndexClient.ConstituentWeight("300750", "宁德时代", new BigDecimal("14.20"), today),
+                new OffPoolIndexClient.ConstituentWeight("002050", "三花智控", new BigDecimal("7.12"), today)
+        ));
+        when(finClient.fetchBatchLatestRoe(eq(List.of("002594", "300750", "002050")))).thenReturn(Map.of(
+                "002594", List.of(new StockFinancialClient.StockRoeSnapshot("002594", LocalDate.of(2025, 12, 31), LocalDate.of(2026, 3, 25), new BigDecimal("22.00"))),
+                "300750", List.of(new StockFinancialClient.StockRoeSnapshot("300750", LocalDate.of(2025, 12, 31), LocalDate.of(2026, 3, 25), new BigDecimal("24.00"))),
+                "002050", List.of(new StockFinancialClient.StockRoeSnapshot("002050", LocalDate.of(2025, 12, 31), LocalDate.of(2026, 3, 25), new BigDecimal("16.00")))
+        ));
+        PeValuationSummary battery = resolver.resolveForInstrument(InstrumentCode.etf("159755", "SZ"), null, null);
+        assertThat(battery.currentPb()).isEqualByComparingTo("2.42");
+        assertThat(battery.pbSourceLabel()).isEqualTo("国证官网");
+        assertThat(battery.currentRoe()).isGreaterThan(new BigDecimal("20.00"));
+        assertThat(battery.roeSourceLabel()).contains("前3大成分加权");
+    }
 }

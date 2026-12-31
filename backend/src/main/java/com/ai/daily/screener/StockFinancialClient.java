@@ -13,6 +13,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,6 +49,10 @@ public class StockFinancialClient {
     static final String REPORT_MAIN = "RPT_F10_FINANCE_MAINFINADATA";
     static final String REPORT_BALANCE = "RPT_F10_FINANCE_GBALANCE";
     static final String REPORT_INCOME = "RPT_DMSK_FN_INCOME";
+    static final String REPORT_BATCH_ROE = "RPT_LICO_FN_CPD";
+
+    static final String BATCH_ROE_COLUMNS = "SECURITY_CODE,REPORTDATE,NOTICE_DATE,WEIGHTAVG_ROE";
+    static final int BATCH_ROE_PAGE_SIZE = 160;
 
     static final String MAIN_COLUMNS =
             "REPORT_DATE,NOTICE_DATE,TOTALOPERATEREVE,OPERATE_INCOME_PK,TOTALOPERATEREVETZ,OI_YOYRATIO_PK,"
@@ -78,6 +83,92 @@ public class StockFinancialClient {
         public boolean ok() {
             return reports != null && !reports.isEmpty();
         }
+    }
+
+    /** 批量官方财报加权 ROE 条目（来自抗封禁 {@code RPT_LICO_FN_CPD}）。 */
+    public record StockRoeSnapshot(
+            String stockCode,
+            LocalDate reportDate,
+            LocalDate announceDate,
+            BigDecimal roe
+    ) {}
+
+    static String batchRoeUrl(List<String> cleanCodes) {
+        StringBuilder inExpr = new StringBuilder();
+        for (int i = 0; i < cleanCodes.size(); i++) {
+            if (i > 0) inExpr.append(',');
+            inExpr.append("%22").append(cleanCodes.get(i)).append("%22");
+        }
+        return HOST + PATH
+                + "?reportName=" + REPORT_BATCH_ROE
+                + "&columns=" + BATCH_ROE_COLUMNS
+                + "&filter=(SECURITY_CODE%20in%20(" + inExpr + "))"
+                + "&sortColumns=REPORTDATE&sortTypes=-1"
+                + "&pageNumber=1&pageSize=" + BATCH_ROE_PAGE_SIZE
+                + "&source=WEB&client=WEB";
+    }
+
+    /**
+     * 单次 HTTP 批量拉取多只 A 股成分股最近多期官方加权 ROE（{@code RPT_LICO_FN_CPD}）。
+     * 触发限流时向上抛 {@link MarketDataException.MarketDataRateLimitedException} 供上层冷却，绝不自动重试。
+     */
+    public Map<String, List<StockRoeSnapshot>> fetchBatchLatestRoe(Collection<String> stockCodes) {
+        if (stockCodes == null || stockCodes.isEmpty()) {
+            return Map.of();
+        }
+        List<String> clean = stockCodes.stream()
+                .filter(c -> c != null && STOCK_CODE.matcher(c.trim()).matches())
+                .map(String::trim)
+                .distinct()
+                .limit(20)
+                .toList();
+        if (clean.isEmpty()) {
+            return Map.of();
+        }
+        LocalDate today = LocalDate.now(SHANGHAI);
+        try {
+            Map<String, Object> body = MarketDataClient.fetchJson(
+                    restTemplate, URI.create(batchRoeUrl(clean)), REFERER);
+            return parseBatchLatestRoe(body, today);
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            log.debug("批量拉取成分股官方 ROE 跳过 codes={}: {}", clean, MarketDataClient.shortReason(e));
+            return Map.of();
+        }
+    }
+
+    /** 解析 {@code RPT_LICO_FN_CPD} 批量加权 ROE 响应（按股票分组、报告期倒序，纯函数可单测）。 */
+    static Map<String, List<StockRoeSnapshot>> parseBatchLatestRoe(Map<String, Object> body, LocalDate today) {
+        if (body == null || Boolean.FALSE.equals(body.get("success"))) {
+            return Map.of();
+        }
+        LocalDate refToday = today == null ? LocalDate.now(SHANGHAI) : today;
+        Map<String, Map<LocalDate, StockRoeSnapshot>> byCodeDate = new LinkedHashMap<>();
+        for (Map<String, Object> row : StockValuationClient.resultRows(body)) {
+            Object rawCode = row.get("SECURITY_CODE");
+            String code = rawCode == null ? "" : String.valueOf(rawCode).trim();
+            if (!STOCK_CODE.matcher(code).matches()) continue;
+            LocalDate reportDate = StockValuationClient.tradeDate(row.get("REPORTDATE"));
+            if (reportDate == null || reportDate.isAfter(refToday) || reportTypeOf(reportDate) == null) continue;
+            BigDecimal roe = dec(row, "WEIGHTAVG_ROE");
+            if (roe == null) continue;
+            LocalDate announceDate = StockValuationClient.tradeDate(row.get("NOTICE_DATE"));
+            if (announceDate != null && announceDate.isAfter(refToday)) continue;
+            byCodeDate.computeIfAbsent(code, k -> new LinkedHashMap<>())
+                    .putIfAbsent(reportDate, new StockRoeSnapshot(code, reportDate, announceDate, roe));
+        }
+        Map<String, List<StockRoeSnapshot>> out = new LinkedHashMap<>(byCodeDate.size());
+        for (Map.Entry<String, Map<LocalDate, StockRoeSnapshot>> e : byCodeDate.entrySet()) {
+            List<StockRoeSnapshot> sorted = e.getValue().values().stream()
+                    .sorted(Comparator.comparing(StockRoeSnapshot::reportDate).reversed())
+                    .limit(8)
+                    .toList();
+            if (!sorted.isEmpty()) {
+                out.put(e.getKey(), sorted);
+            }
+        }
+        return out;
     }
 
     static String reportUrl(String reportName, String columns, String code) {

@@ -3290,7 +3290,11 @@ export default function MarketKlineTerminal({
                       </>
                     ) : (
                       <span className="mp-kterm-br-metric-sub">
-                        {peVal.currentPb != null ? '历史分位待累计' : '暂无免费 PB 源'}
+                        {peVal.currentPb != null
+                          ? peVal.pbSourceLabel?.includes('补齐中')
+                            ? '历史 PB 分位后台补齐中，稍后刷新可切多周期'
+                            : '历史分位待累计'
+                          : '暂无免费 PB 源'}
                       </span>
                     )}
                     <span className="mp-kterm-br-metric-src">

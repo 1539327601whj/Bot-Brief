@@ -1,8 +1,16 @@
 # 项目状态
 
-> 最后更新：2026-12-30
+> 最后更新：2026-12-31
 
 ## 当前阶段
+
+2026-12-31 · 完成「全站 K 线终端非蛋卷中证/国证行业 ETF（如养殖、基建、房地产、有色、化工、光伏、非银、国证电池等）PB、PB 多周期历史分位与 ROE 全覆盖补齐」：
+- **问题根因与探针实证**：此前指数/ETF 的 PB 与 ROE 仅覆盖蛋卷估值中心 63 只核心指数及国证官网当日 PB，导致 `159865 养殖ETF国泰 (930707)`、`516970 基建ETF广发 (399995)`、`512200 房地产ETF南方 (931775)`、`512400 有色金属`、`515790 光伏`、`159530 机器人` 等大量 `主看 PB+ROE` 强周期与行业 ETF 显示「暂无免费 PB/ROE 源」。经只读探针实测，中证官网 `index/weight/top10new/{code}`（18/18 覆盖，权重 46%～82%）与国证官网 `sample-detail/detail` 均免费返回最新精确成分股权重，腾讯批量行情可单次拿到成分股实时 PB，东财 `datacenter-web` 的 `RPT_LICO_FN_CPD` 可单次批量拿到多只成分股最新多期官方加权 ROE。
+- **后端四级严守同源解析链路**：
+  - [OffPoolIndexClient.java](backend/src/main/java/com/ai/daily/screener/OffPoolIndexClient.java) 新增 `fetchCsindexTop10`（24h 缓存，仅留 6 位 A 股成分并过滤港股）；[CnindexValuationClient.java](backend/src/main/java/com/ai/daily/screener/CnindexValuationClient.java) 新增 `fetchTopConstituents`；[StockFinancialClient.java](backend/src/main/java/com/ai/daily/screener/StockFinancialClient.java) 新增单次批量官方财报 ROE 接口 `fetchBatchLatestRoe`（`RPT_LICO_FN_CPD`，走东财 datacenter 冷却保护不自动重试）。
+  - [KlinePeValuationResolver.java](backend/src/main/java/com/ai/daily/screener/KlinePeValuationResolver.java) 保留蛋卷与国证官网原生口径最高优先级，对未覆盖 PB 或 ROE 的 A 股指数/ETF 新增「官方前十大成分股加权核算」：PB 采用金融学标准**权重调和平均**（`sum(w) / sum(w/PB)`），优先基于本地 `md_valuation_daily` 批量合成 1/3/5/10 年同源历史 PB 序列并解锁 `[PE | PB]` 原位切换；冷启动尚缺历史时立即由腾讯批量行情产出当日 PB 并由单线程后台执行器温和补齐成分股 10 年历史落库（350ms 间隔 + 冷却保护，绝不阻塞 K 线秒开）；ROE 优先查本地 `md_financial_report` 缺失时单次批量拉取 `RPT_LICO_FN_CPD`，逐股复用防 Q1 季节失真年化规则与 `|ROE|<=200%` 防畸变过滤，并如实标注「前N大成分加权(覆盖X%)」。
+  - [MarketKlineTerminal.tsx](frontend/src/components/MarketKlineTerminal.tsx) 细化成分股历史 PB 后台补齐中文案提示，清晰区分「历史 PB 分位后台补齐中，稍后刷新可切多周期」与「历史分位待累计」。
+- **验证**：扩展 [KlinePeValuationResolverTest.java](backend/src/test/java/com/ai/daily/screener/KlinePeValuationResolverTest.java) 覆盖解析、调和平均 PB、养殖/基建/国证电池全链路场景，后端定向 4 组单测 **49/49 PASS**；前端 `npm run test` **48/48 PASS**、`npm run build` + `check-chunk-cycles`（**50 chunks / 0 cycles**）通过。
 
 2026-12-30 · 完成「成交量与真实资金流账本（`/market-flow`）3 年 / 5 年 / 全历史渲染卡顿根治与区间切换瘦身」全栈优化：
 - **性能根因定位（Chrome Canvas2D 2× DPR 实测）**：原 `marketFlowCharts.ts` 在 `series.length > 500` 时开启 `large: true, largeThreshold: 500`，使 3 年（750 日）/ 5 年（1250 日）/ 全部（1280 日）落入 `500 < N < 3000` 区间：ECharts `BarView` `LargePath` 将上千根柱子通过 `ctx.rect` 塞进单条巨型 Path 一次性 `ctx.fill()`，在 Chromium Skia 非零环绕光栅化下触发超线性悬崖（1250 日单帧光栅化达 **507.8 ms / <2 FPS**、首帧 **588 ms**），且因未达 `progressive: 3000` 独立分层阈值导致鼠标每移动 1 像素更新十字准星就全量重绘底层柱图，同时吞掉单柱红绿涨跌色。

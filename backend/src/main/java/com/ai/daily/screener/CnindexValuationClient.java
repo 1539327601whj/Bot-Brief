@@ -45,6 +45,8 @@ public class CnindexValuationClient {
             "https://www.cnindex.com.cn/index/indexList?channelCode=-1&rows=2000&pageNum=1";
     static final String QUERY_DAY_URL =
             "https://www.cnindex.com.cn/index/queryDay";
+    static final String SAMPLE_DETAIL_URL =
+            "https://www.cnindex.com.cn/sample-detail/detail?indexcode=";
     static final String REFERER = "https://www.cnindex.com.cn/module/index-series.html?act_menu=1";
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
@@ -81,6 +83,61 @@ public class CnindexValuationClient {
         LocalDate tradeDate = fetchQueryDayQuietly();
         Map<String, Object> body = getJson(URI.create(INDEX_LIST_URL));
         return parseCatalog(body, tradeDate);
+    }
+
+    /**
+     * 拉取国证指数官网最新前 N 大 A 股成分股权重（{@code /sample-detail/detail?indexcode={code}}）。
+     * 触发限流时向上抛 {@link MarketDataException.MarketDataRateLimitedException}，其余异常温和返回空列表。
+     */
+    public List<OffPoolIndexClient.ConstituentWeight> fetchTopConstituents(String indexCode, int limit) {
+        String code = indexCode == null ? "" : indexCode.trim().toUpperCase(Locale.ROOT);
+        if (!code.matches("[0-9A-Z]{6}")) {
+            return List.of();
+        }
+        try {
+            Map<String, Object> body = getJson(URI.create(SAMPLE_DETAIL_URL + code));
+            return parseTopConstituents(body, limit);
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            log.debug("拉取国证指数成分权重跳过 code={}: {}", code, MarketDataClient.shortReason(e));
+            return List.of();
+        }
+    }
+
+    /** 解析国证 {@code /sample-detail/detail} 中的 A 股成分股权重（按权重降序取前 {@code limit} 只，纯函数可单测）。 */
+    @SuppressWarnings("unchecked")
+    static List<OffPoolIndexClient.ConstituentWeight> parseTopConstituents(Map<String, Object> body, int limit) {
+        if (body == null) return List.of();
+        Object dataObj = body.get("data");
+        if (!(dataObj instanceof Map<?, ?> dataMap)) return List.of();
+        Object rowsObj = dataMap.get("rows");
+        if (!(rowsObj instanceof List<?> rows) || rows.isEmpty()) return List.of();
+        int safeLimit = Math.max(1, Math.min(limit, 20));
+        Map<String, OffPoolIndexClient.ConstituentWeight> byCode = new LinkedHashMap<>();
+        for (Object item : rows) {
+            if (!(item instanceof Map<?, ?> rawMap)) continue;
+            Map<String, Object> row = (Map<String, Object>) rawMap;
+            String secCode = text(row.get("seccode"));
+            if (secCode == null || !secCode.matches("\\d{6}")) continue;
+            BigDecimal weight = positiveOrNull(MarketDataClient.dec(row.get("weight")));
+            if (weight == null) continue;
+            LocalDate tradeDate = null;
+            String dateStr = text(row.get("dateStr"));
+            if (dateStr != null && dateStr.length() >= 10 && dateStr.substring(0, 10).matches("\\d{4}-\\d{2}-\\d{2}")) {
+                try {
+                    tradeDate = LocalDate.parse(dateStr.substring(0, 10));
+                } catch (RuntimeException ignored) {
+                    tradeDate = null;
+                }
+            }
+            byCode.putIfAbsent(secCode, new OffPoolIndexClient.ConstituentWeight(
+                    secCode, text(row.get("secname")), weight, tradeDate));
+        }
+        return byCode.values().stream()
+                .sorted(java.util.Comparator.comparing(OffPoolIndexClient.ConstituentWeight::weightPct).reversed())
+                .limit(safeLimit)
+                .toList();
     }
 
     private LocalDate fetchQueryDayQuietly() {

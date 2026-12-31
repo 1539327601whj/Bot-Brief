@@ -63,8 +63,11 @@ public class OffPoolIndexClient {
             "https://www.csindex.com.cn/csindex-home/index-list/query-index-item";
     static final String CSINDEX_BASIC_INFO_URL =
             "https://www.csindex.com.cn/csindex-home/indexInfo/index-basic-info/";
+    static final String CSINDEX_TOP10_URL =
+            "https://www.csindex.com.cn/csindex-home/index/weight/top10new/";
     static final String CSINDEX_REFERER = "https://www.csindex.com.cn/";
     private static final Pattern CSINDEX_CODE = Pattern.compile("[0-9A-Za-z]{6}");
+    private static final Pattern ASHARE_STOCK_CODE = Pattern.compile("\\d{6}");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** 中证官网的 {@code tradeDate} 是**紧凑的 YYYYMMDD**（{@code 20110628}），不是 ISO。 */
@@ -527,6 +530,91 @@ public class OffPoolIndexClient {
     // ------------------------------------------------------------------
 
     public record CsindexMatch(String indexCode, String indexName) {}
+
+    /** 官方指数成分股权重条目（仅保留有效 6 位 A 股代码，供前十大成分加权 PB/ROE 核算）。 */
+    public record ConstituentWeight(
+            String stockCode,
+            String stockName,
+            BigDecimal weightPct,
+            LocalDate tradeDate
+    ) {}
+
+    /**
+     * 拉取中证官网指定指数的最新前十大成分股权重（{@code index/weight/top10new/{code}}，纯 JSON）。
+     * 触发限流时向上抛 {@link MarketDataException.MarketDataRateLimitedException}，其余异常返回空列表。
+     */
+    public List<ConstituentWeight> fetchCsindexTop10(String csindexCode) {
+        String code = csindexCode == null ? "" : csindexCode.trim().toUpperCase(Locale.ROOT);
+        if (!CSINDEX_CODE.matcher(code).matches()) {
+            return List.of();
+        }
+        try {
+            Map<String, Object> body = MarketDataClient.fetchJson(
+                    restTemplate, URI.create(CSINDEX_TOP10_URL + code), CSINDEX_REFERER);
+            return parseCsindexTop10(body);
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            throw e;
+        } catch (Exception e) {
+            log.debug("拉取中证前十大成分权重跳过 code={}: {}", code, MarketDataClient.shortReason(e));
+            return List.of();
+        }
+    }
+
+    /** 解析中证 {@code index/weight/top10new} 响应中的 A 股成分股权重列表（纯函数可单测）。 */
+    @SuppressWarnings("unchecked")
+    static List<ConstituentWeight> parseCsindexTop10(Map<String, Object> body) {
+        if (body == null || !"200".equals(String.valueOf(body.get("code")))
+                || Boolean.FALSE.equals(body.get("success"))) {
+            return List.of();
+        }
+        Object dataObj = body.get("data");
+        if (!(dataObj instanceof Map<?, ?> dataMap)) {
+            return List.of();
+        }
+        Map<String, Object> dm = (Map<String, Object>) dataMap;
+        LocalDate updateDate = parseIsoOrCompactDate(dm.get("updateDate"));
+        Object listObj = dm.get("weightList");
+        if (!(listObj instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        Map<String, ConstituentWeight> byCode = new LinkedHashMap<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> rawMap)) continue;
+            Map<String, Object> row = (Map<String, Object>) rawMap;
+            String stockCode = text(row.get("securityCode"));
+            if (stockCode == null || !ASHARE_STOCK_CODE.matcher(stockCode).matches()) {
+                continue;
+            }
+            BigDecimal weight = MarketDataClient.dec(row.get("preciseWeight"));
+            if (weight == null || weight.signum() <= 0) {
+                weight = MarketDataClient.dec(row.get("weight"));
+            }
+            if (weight == null || weight.signum() <= 0) continue;
+            LocalDate rowDate = parseIsoOrCompactDate(row.get("tradeDate"));
+            byCode.putIfAbsent(stockCode, new ConstituentWeight(
+                    stockCode,
+                    text(row.get("securityName")),
+                    weight,
+                    rowDate != null ? rowDate : updateDate));
+        }
+        return List.copyOf(byCode.values());
+    }
+
+    private static LocalDate parseIsoOrCompactDate(Object raw) {
+        String s = text(raw);
+        if (s == null) return null;
+        if (CSINDEX_DAY.matcher(s).matches()) {
+            return csindexDay(s);
+        }
+        if (s.length() >= 10 && s.substring(0, 10).matches("\\d{4}-\\d{2}-\\d{2}")) {
+            try {
+                return LocalDate.parse(s.substring(0, 10), ISO_DAY);
+            } catch (RuntimeException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
 
     public record DanjuanCatalogEntry(
             String indexCode,
