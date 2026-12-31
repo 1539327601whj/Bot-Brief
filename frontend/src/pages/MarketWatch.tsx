@@ -4,6 +4,7 @@ import MarketMarkdown from '../components/MarketMarkdown'
 import PreMarketBriefingPanel from '../components/PreMarketBriefingPanel'
 import IntradayBriefingPanel from '../components/IntradayBriefingPanel'
 import UsOvernightPanel from '../components/UsOvernightPanel'
+import SignalTrackingPanel from '../components/SignalTrackingPanel'
 import SectorMoneyFlowPanel, { type SectorLeaderTarget } from '../components/SectorMoneyFlowPanel'
 import PersonalWatchStrip from '../components/PersonalWatchStrip'
 import MarketWatchPushSettingsModal, {
@@ -129,7 +130,7 @@ const CATEGORY_TABS = [
 
 type CategoryFilter = (typeof CATEGORY_TABS)[number]['key']
 type SignalFilter = 'ALL' | PulseSignal | 'LOW_VALUATION' | 'LOW_PRICE_ONLY'
-type MarketWatchView = 'overview' | 'us-overnight' | 'premarket' | 'intraday'
+type MarketWatchView = 'overview' | 'us-overnight' | 'premarket' | 'intraday' | 'signal-track'
 
 function isPeValuationLowCard(card: EtfPulseCard): boolean {
   const q = card.quadrant
@@ -168,7 +169,15 @@ function isTradingHoursBeijing(): boolean {
 }
 
 function parseWatchView(raw: string | null): MarketWatchView {
-  if (raw === 'us-overnight' || raw === 'premarket' || raw === 'intraday' || raw === 'overview') return raw
+  if (
+    raw === 'us-overnight' ||
+    raw === 'premarket' ||
+    raw === 'intraday' ||
+    raw === 'signal-track' ||
+    raw === 'overview'
+  ) {
+    return raw
+  }
   return 'overview'
 }
 
@@ -341,14 +350,30 @@ function TrackBucketRow({ title, stats }: { title: string; stats: SignalBucketSt
         T+1 收涨：{stats.settledT1Count > 0 && stats.t1PositiveRatePct !== null ? `${stats.t1PositiveRatePct}%` : '待结算'}
       </span>
       <span className={trendClass(stats.t1MedianReturnPct)}>
-        T+1 中位：{stats.settledT1Count > 0 ? signedNum(stats.t1MedianReturnPct, 2, '%') : '--'}
+        T+1：{stats.settledT1Count > 0 ? signedNum(stats.t1MedianReturnPct, 2, '%') : '--'}
       </span>
       <span className={trendClass(stats.t3MedianReturnPct)}>
-        T+3 中位：{stats.settledT3Count > 0 ? signedNum(stats.t3MedianReturnPct, 2, '%') : '--'}
+        T+3：{stats.settledT3Count > 0 ? signedNum(stats.t3MedianReturnPct, 2, '%') : '--'}
       </span>
       <span className={trendClass(stats.t5MedianReturnPct)}>
-        T+5 中位：{stats.settledT5Count > 0 ? signedNum(stats.t5MedianReturnPct, 2, '%') : '--'}
+        T+5：{stats.settledT5Count > 0 ? signedNum(stats.t5MedianReturnPct, 2, '%') : '--'}
       </span>
+      {(stats.settledT10Count ?? 0) > 0 && (
+        <span className={trendClass(stats.t10MedianReturnPct)}>
+          T+10：{signedNum(stats.t10MedianReturnPct, 2, '%')}
+        </span>
+      )}
+      {(stats.settledT20Count ?? 0) > 0 && (
+        <span className={trendClass(stats.t20MedianReturnPct)}>
+          T+20：{signedNum(stats.t20MedianReturnPct, 2, '%')}
+          {stats.t20MedianExcessPct != null ? `（超额${signedNum(stats.t20MedianExcessPct, 1, '%')}）` : ''}
+        </span>
+      )}
+      {(stats.settledT60Count ?? 0) > 0 && (
+        <span className={trendClass(stats.t60MedianReturnPct)}>
+          T+60：{signedNum(stats.t60MedianReturnPct, 2, '%')}
+        </span>
+      )}
     </div>
   )
 }
@@ -1464,6 +1489,20 @@ export default function MarketWatch() {
             <span className="mp-view-tab-sub">实时精选要闻 · 盘中态势 · 盘前兑现</span>
           </span>
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeView === 'signal-track'}
+          className={`mp-view-tab is-signal-track ${activeView === 'signal-track' ? 'is-active' : ''}`}
+          onClick={() => handleSelectView('signal-track')}
+        >
+          <span className="mp-view-tab-icon" aria-hidden="true">📈</span>
+          <span className="mp-view-tab-body">
+            <span className="mp-view-tab-title">信号跟踪复盘</span>
+            <span className="mp-view-tab-sub">T+1~T+60多周期 · 沪深300超额 · 估值分组</span>
+          </span>
+        </button>
       </nav>
 
       {toastMsg && (
@@ -1481,8 +1520,13 @@ export default function MarketWatch() {
         </div>
       )}
 
-      {/* ============ 美股隔夜 / 盘前 / 盘中独立视图共享：顶部紧凑实时大盘速览条 ============ */}
-      {(activeView === 'us-overnight' || activeView === 'premarket' || activeView === 'intraday') && ov && ov.indices.length > 0 && (
+      {/* ============ 美股隔夜 / 盘前 / 盘中 / 信号复盘独立视图共享：顶部紧凑实时大盘速览条 ============ */}
+      {(activeView === 'us-overnight' ||
+        activeView === 'premarket' ||
+        activeView === 'intraday' ||
+        activeView === 'signal-track') &&
+        ov &&
+        ov.indices.length > 0 && (
         <div className="mp-compact-ticker" aria-label="实时大盘速览条">
           <div className="mp-compact-ticker-items">
             {ov.indices.slice(0, 4).map(idx => (
@@ -1569,6 +1613,14 @@ export default function MarketWatch() {
           isAdmin={isAdmin}
           isDemo={isDemo}
           onNotify={setToastMsg}
+          onError={setErrorMsg}
+          onOpenKline={(code, title, items) => setTerminalSession({ code, title, items })}
+        />
+      )}
+
+      {/* ============ 视图四：行业/ETF 利好利空多周期验证复盘看板 ============ */}
+      {activeView === 'signal-track' && (
+        <SignalTrackingPanel
           onError={setErrorMsg}
           onOpenKline={(code, title, items) => setTerminalSession({ code, title, items })}
         />
@@ -2659,14 +2711,23 @@ export default function MarketWatch() {
                                     有效样本达到 {card.trackRecord.minRequiredSamples ?? 20}{' '}
                                     期前暂不展示胜率结论，避免小样本或门禁前旧记录误导。
                                   </span>
-                                  <button
-                                    type="button"
-                                    className="mp-audit-btn"
-                                    disabled={journalAuditLoading}
-                                    onClick={() => void handleLoadJournalAudit()}
-                                  >
-                                    {journalAuditLoading ? '体检中…' : '全库只读自检'}
-                                  </button>
+                                  <div className="mp-track-foot-actions">
+                                    <button
+                                      type="button"
+                                      className="mp-audit-btn"
+                                      onClick={() => handleSelectView('signal-track')}
+                                    >
+                                      多周期复盘看板 →
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="mp-audit-btn"
+                                      disabled={journalAuditLoading}
+                                      onClick={() => void handleLoadJournalAudit()}
+                                    >
+                                      {journalAuditLoading ? '体检中…' : '全库只读自检'}
+                                    </button>
+                                  </div>
                                 </div>
                                 {journalAudit && (
                                   <div className="mp-track-audit-note">

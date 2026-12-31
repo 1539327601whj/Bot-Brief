@@ -8,6 +8,7 @@ import com.ai.daily.screener.MarketPulseDTO.JournalAuditView;
 import com.ai.daily.screener.MarketPulseDTO.PulseSnapshot;
 import com.ai.daily.screener.MarketPulseDTO.RefreshRequest;
 import com.ai.daily.screener.MarketPulseDTO.ReportPreviewView;
+import com.ai.daily.screener.MarketPulseDTO.SignalTrackingDashboardView;
 import com.ai.daily.screener.MarketWatchPushSettingsDTO.PushSettingsView;
 import com.ai.daily.screener.MarketWatchPushSettingsDTO.UpdatePushSettingsRequest;
 import com.ai.daily.screener.SectorMoneyFlowDTO.ArchiveResult;
@@ -132,6 +133,21 @@ public class MarketPulseController {
         } catch (RuntimeException e) {
             log.error("只读核查回测账本失败", e);
             return Result.error(500, "读取账本自检信息失败：" + e.getMessage());
+        }
+    }
+
+    @GetMapping("/signal-tracking")
+    public Result<SignalTrackingDashboardView> signalTracking(
+            @RequestParam(value = "includeLegacy", defaultValue = "false") boolean includeLegacy) {
+        if (!SecurityUtils.canReadPublicDigest()) {
+            return Result.error(403, "信号多周期跟踪复盘看板仅管理员和公开 Demo 可见");
+        }
+        try {
+            boolean demoReadOnly = !SecurityUtils.isAdmin();
+            return Result.ok(marketPulseService.signalTrackingDashboard(includeLegacy, demoReadOnly));
+        } catch (RuntimeException e) {
+            log.error("读取信号多周期跟踪复盘看板失败", e);
+            return Result.error(500, "读取信号多周期跟踪复盘失败：" + e.getMessage());
         }
     }
 

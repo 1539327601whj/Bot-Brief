@@ -32,8 +32,19 @@ public class MarketPulseSchemaRepairRunner implements ApplicationRunner {
             log.warn("补建 ETF 消息面历史回测账本表: {}", table);
             jdbcTemplate.execute(MarketPulseSchemaRepair.createSql(table));
         }
-        if (!missing.isEmpty()) {
-            log.info("ETF 消息面历史回测账本表已补齐 {}", missing);
+
+        // 若表已存在，幂等补齐 V34 新增多周期/超额/估值区间/板块列
+        List<String> cols = jdbcTemplate.queryForList(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'market_pulse_signal_journal'",
+                String.class);
+        List<String> missingCols = MarketPulseSchemaRepair.missingColumns(cols);
+        for (String col : missingCols) {
+            log.warn("补建 market_pulse_signal_journal 增量列: {}", col);
+            jdbcTemplate.execute(MarketPulseSchemaRepair.addColumnSql(col));
+        }
+        if (!missing.isEmpty() || !missingCols.isEmpty()) {
+            log.info("ETF 消息面历史回测账本表结构已补齐 tables={} cols={}", missing, missingCols);
         }
     }
 }

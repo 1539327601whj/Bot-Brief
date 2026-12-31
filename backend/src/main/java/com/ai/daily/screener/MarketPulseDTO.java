@@ -530,7 +530,148 @@ public final class MarketPulseDTO {
             int settledT3Count,
             BigDecimal t3MedianReturnPct,
             int settledT5Count,
-            BigDecimal t5MedianReturnPct
+            BigDecimal t5MedianReturnPct,
+            int settledT10Count,
+            BigDecimal t10MedianReturnPct,
+            int settledT20Count,
+            BigDecimal t20MedianReturnPct,
+            int settledT60Count,
+            BigDecimal t60MedianReturnPct,
+            BigDecimal t1MedianExcessPct,
+            BigDecimal t3MedianExcessPct,
+            BigDecimal t5MedianExcessPct,
+            BigDecimal t10MedianExcessPct,
+            BigDecimal t20MedianExcessPct,
+            BigDecimal t60MedianExcessPct
+    ) {
+        /** 兼容既有 9 参构造器。 */
+        public SignalBucketStats(
+                String signal,
+                int triggerCount,
+                int settledT1Count,
+                BigDecimal t1PositiveRatePct,
+                BigDecimal t1MedianReturnPct,
+                int settledT3Count,
+                BigDecimal t3MedianReturnPct,
+                int settledT5Count,
+                BigDecimal t5MedianReturnPct) {
+            this(signal, triggerCount, settledT1Count, t1PositiveRatePct, t1MedianReturnPct,
+                    settledT3Count, t3MedianReturnPct, settledT5Count, t5MedianReturnPct,
+                    0, null, 0, null, 0, null,
+                    null, null, null, null, null, null);
+        }
+    }
+
+    /** 单个验证时间窗（T+1 / T+3 / T+5 / T+10 / T+20 / T+60）的客观统计单元（含相对沪深300超额）。 */
+    public record HorizonPerformanceCell(
+            int tradingDays,
+            String label,
+            String horizonGroup,            // SHORT (1/3/5) / SWING (10/20) / MID (60)
+            int settledCount,
+            int excessSettledCount,
+            BigDecimal directionHitRatePct, // 利好：收益>0占比；利空：收益<0占比
+            BigDecimal positiveRatePct,     // 绝对收涨占比
+            BigDecimal beatBenchmarkRatePct,// 利好：超额>0占比；利空：超额<0占比（跑输沪深300确认利空）
+            BigDecimal medianReturnPct,     // 中位绝对涨跌幅%
+            BigDecimal medianExcessPct,     // 中位相对沪深300超额收益%
+            boolean sampleReliable          // 已结算期数是否达到可靠门槛
+    ) {
+    }
+
+    /** 某类信号（利好 / 利空）在 6 个验证周期的完整表现行。 */
+    public record SignalHorizonRow(
+            String signalType,
+            String signalLabel,
+            int triggerCount,
+            List<HorizonPerformanceCell> horizons
+    ) {
+    }
+
+    /** 按信号发出当日估值/位置区间拆解的对照分组（验证「低估区利好 vs 高估区利好」差异）。 */
+    public record ValuationZoneBreakdown(
+            String zoneKey,                 // LOW / MID / HIGH / UNKNOWN
+            String zoneLabel,
+            int totalCount,
+            SignalHorizonRow bullish,
+            SignalHorizonRow bearish
+    ) {
+    }
+
+    /** 按行业/板块汇总的信号验证表现。 */
+    public record SectorTrackBreakdown(
+            String sectorName,
+            int etfCount,
+            int totalSignals,
+            SignalHorizonRow bullish,
+            SignalHorizonRow bearish
+    ) {
+    }
+
+    /** 按单只 ETF 汇总的信号验证表现。 */
+    public record EtfTrackBreakdown(
+            String etfCode,
+            String etfName,
+            String sectorName,
+            int totalSignals,
+            SignalHorizonRow bullish,
+            SignalHorizonRow bearish
+    ) {
+    }
+
+    /** 单条历史信号逐笔跟踪明细行。 */
+    public record SignalJournalEntryView(
+            Long id,
+            String signalDate,
+            String etfCode,
+            String etfName,
+            String sectorName,
+            String signalType,
+            String signalLabel,
+            int sentimentScore,
+            BigDecimal basePrice,
+            String valuationZone,
+            String valuationBasis,
+            BigDecimal valuationPercentile,
+            String leadNewsTitle,
+            String leadNewsTier,
+            boolean legacy,
+            BigDecimal t1ReturnPct,
+            BigDecimal t3ReturnPct,
+            BigDecimal t5ReturnPct,
+            BigDecimal t10ReturnPct,
+            BigDecimal t20ReturnPct,
+            BigDecimal t60ReturnPct,
+            BigDecimal t1ExcessPct,
+            BigDecimal t3ExcessPct,
+            BigDecimal t5ExcessPct,
+            BigDecimal t10ExcessPct,
+            BigDecimal t20ExcessPct,
+            BigDecimal t60ExcessPct
+    ) {
+    }
+
+    /** 「行业/ETF 利好利空多周期验证复盘看板」完整响应契约（T+1/3/5/10/20/60 + 沪深300超额 + 估值分组）。 */
+    public record SignalTrackingDashboardView(
+            String ruleVersion,
+            String cleanCutoffDate,
+            int minRequiredSamples,
+            int targetObservationDays,
+            String benchmarkCode,
+            String benchmarkName,
+            String methodologyNote,
+            boolean includeLegacy,
+            int totalRowsInScope,
+            int cleanRowsCount,
+            int cleanTradingDays,
+            int legacyRowsCount,
+            java.util.Map<String, Integer> settledCountsByHorizon,
+            SignalHorizonRow overallBullish,
+            SignalHorizonRow overallBearish,
+            List<ValuationZoneBreakdown> valuationBreakdowns,
+            List<SectorTrackBreakdown> sectorBreakdowns,
+            List<EtfTrackBreakdown> etfBreakdowns,
+            List<SignalJournalEntryView> recentEntries,
+            String disclaimer
     ) {
     }
 

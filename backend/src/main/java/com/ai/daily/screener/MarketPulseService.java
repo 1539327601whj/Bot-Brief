@@ -1071,6 +1071,27 @@ public class MarketPulseService {
         return journalService.auditJournalReadOnly();
     }
 
+    /**
+     * 获取「行业/ETF 利好利空多周期验证复盘看板」：
+     * 零外呼复用本地已收盘同源日线（含沪深300ETF 510300 基准）自动回填到期周期，
+     * 返回 T+1/3/5/10/20/60 绝对涨跌、相对沪深300超额、估值区间对照、行业板块与逐笔台账。
+     */
+    public MarketPulseDTO.SignalTrackingDashboardView signalTrackingDashboard(
+            boolean includeLegacy, boolean demoReadOnly) {
+        if (journalService == null) {
+            return MarketPulseJournalService.buildTrackingDashboard(
+                    List.of(), MarketPulseJournalService.CLEAN_JOURNAL_CUTOFF_DATE, includeLegacy);
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        List<String> trackedCodes = new ArrayList<>(journalService.listTrackedEtfCodes());
+        if (!trackedCodes.contains(MarketPulseJournalService.BENCHMARK_ETF_CODE)) {
+            trackedCodes.add(MarketPulseJournalService.BENCHMARK_ETF_CODE);
+        }
+        Map<String, List<PricePositionCalculator.Bar>> closedSeries =
+                loadClosedLocalEtfSeries(trackedCodes, now);
+        return journalService.loadTrackingDashboard(closedSeries, includeLegacy, !demoReadOnly);
+    }
+
     /** 向后兼容布尔入口：仅正式归档落库成功时返回 true。 */
     public boolean archiveDailyReport(String runId) {
         return archiveDailyReportWithOutcome(runId).saved();
@@ -1171,6 +1192,18 @@ public class MarketPulseService {
             int journalCount = 0;
             if (journalService != null) {
                 journalCount = journalService.recordSignalsIfAbsent(today, eligibleJournalCards);
+                // 收盘归档顺手用本地已收盘日线自动结算历史上新到期的 T+1~T+60 与相对沪深300超额
+                try {
+                    List<String> trackedCodes = new ArrayList<>(journalService.listTrackedEtfCodes());
+                    if (!trackedCodes.contains(MarketPulseJournalService.BENCHMARK_ETF_CODE)) {
+                        trackedCodes.add(MarketPulseJournalService.BENCHMARK_ETF_CODE);
+                    }
+                    Map<String, List<PricePositionCalculator.Bar>> closedForSettle =
+                            loadClosedLocalEtfSeries(trackedCodes, now);
+                    journalService.loadTrackingDashboard(closedForSettle, true, true);
+                } catch (Exception e) {
+                    log.debug("收盘归档后自动结算历史多周期信号跳过：{}", e.getMessage());
+                }
             }
             lastFinalizedArchiveDate = today;
 

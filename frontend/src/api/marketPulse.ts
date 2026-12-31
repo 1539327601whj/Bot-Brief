@@ -145,6 +145,117 @@ export interface SignalBucketStats {
   t3MedianReturnPct: number | null
   settledT5Count: number
   t5MedianReturnPct: number | null
+  settledT10Count?: number
+  t10MedianReturnPct?: number | null
+  settledT20Count?: number
+  t20MedianReturnPct?: number | null
+  settledT60Count?: number
+  t60MedianReturnPct?: number | null
+  t1MedianExcessPct?: number | null
+  t3MedianExcessPct?: number | null
+  t5MedianExcessPct?: number | null
+  t10MedianExcessPct?: number | null
+  t20MedianExcessPct?: number | null
+  t60MedianExcessPct?: number | null
+}
+
+export interface HorizonPerformanceCell {
+  tradingDays: number
+  label: string
+  horizonGroup: 'SHORT' | 'SWING' | 'MID' | string
+  settledCount: number
+  excessSettledCount: number
+  directionHitRatePct: number | null
+  positiveRatePct: number | null
+  beatBenchmarkRatePct: number | null
+  medianReturnPct: number | null
+  medianExcessPct: number | null
+  sampleReliable: boolean
+}
+
+export interface SignalHorizonRow {
+  signalType: 'BULLISH' | 'BEARISH' | 'WAIT' | string
+  signalLabel: string
+  triggerCount: number
+  horizons: HorizonPerformanceCell[]
+}
+
+export interface ValuationZoneBreakdown {
+  zoneKey: 'LOW' | 'MID' | 'HIGH' | 'UNKNOWN' | string
+  zoneLabel: string
+  totalCount: number
+  bullish: SignalHorizonRow
+  bearish: SignalHorizonRow
+}
+
+export interface SectorTrackBreakdown {
+  sectorName: string
+  etfCount: number
+  totalSignals: number
+  bullish: SignalHorizonRow
+  bearish: SignalHorizonRow
+}
+
+export interface EtfTrackBreakdown {
+  etfCode: string
+  etfName: string
+  sectorName: string
+  totalSignals: number
+  bullish: SignalHorizonRow
+  bearish: SignalHorizonRow
+}
+
+export interface SignalJournalEntryView {
+  id: number | null
+  signalDate: string
+  etfCode: string
+  etfName: string
+  sectorName: string
+  signalType: 'BULLISH' | 'BEARISH' | 'WAIT' | string
+  signalLabel: string
+  sentimentScore: number
+  basePrice: number | null
+  valuationZone: 'LOW' | 'MID' | 'HIGH' | 'UNKNOWN' | string
+  valuationBasis: 'PE_PERCENTILE' | 'PRICE_1Y' | 'NONE' | string
+  valuationPercentile: number | null
+  leadNewsTitle: string | null
+  leadNewsTier: string | null
+  legacy: boolean
+  t1ReturnPct: number | null
+  t3ReturnPct: number | null
+  t5ReturnPct: number | null
+  t10ReturnPct: number | null
+  t20ReturnPct: number | null
+  t60ReturnPct: number | null
+  t1ExcessPct: number | null
+  t3ExcessPct: number | null
+  t5ExcessPct: number | null
+  t10ExcessPct: number | null
+  t20ExcessPct: number | null
+  t60ExcessPct: number | null
+}
+
+export interface SignalTrackingDashboardView {
+  ruleVersion: string
+  cleanCutoffDate: string
+  minRequiredSamples: number
+  targetObservationDays: number
+  benchmarkCode: string
+  benchmarkName: string
+  methodologyNote: string
+  includeLegacy: boolean
+  totalRowsInScope: number
+  cleanRowsCount: number
+  cleanTradingDays: number
+  legacyRowsCount: number
+  settledCountsByHorizon: Record<string, number>
+  overallBullish: SignalHorizonRow
+  overallBearish: SignalHorizonRow
+  valuationBreakdowns: ValuationZoneBreakdown[]
+  sectorBreakdowns: SectorTrackBreakdown[]
+  etfBreakdowns: EtfTrackBreakdown[]
+  recentEntries: SignalJournalEntryView[]
+  disclaimer: string
 }
 
 export interface SignalTrackRecordView {
@@ -357,6 +468,14 @@ export async function previewDailyMarketPulse(customCodes: string[] = []) {
 export async function fetchMarketPulseJournalAudit() {
   const res = await api.get<{ code: number; message?: string; data?: JournalAuditView }>(
     '/market-pulse/journal-audit',
+  )
+  return res.data
+}
+
+export async function fetchMarketPulseSignalTracking(includeLegacy = false) {
+  const res = await api.get<{ code: number; message?: string; data?: SignalTrackingDashboardView }>(
+    '/market-pulse/signal-tracking',
+    { params: { includeLegacy } },
   )
   return res.data
 }
