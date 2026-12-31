@@ -135,6 +135,7 @@ interface Props {
   focusPendingCode?: string | null
   onToggleFocus?: (item: FocusTogglePayload) => void
   onStrikeSaved?: (updatedWatchlist: WatchlistItemView[]) => void
+  onKlineLoaded?: (view: GlobalBenchmarkKlineView, assetType?: QuoteAssetType) => void
   onSelectCode: (code: string, extraItem?: KlineSidebarItem) => void
   onClose?: () => void
 }
@@ -302,6 +303,7 @@ export default function MarketKlineTerminal({
   focusPendingCode = null,
   onToggleFocus,
   onStrikeSaved,
+  onKlineLoaded,
   onSelectCode,
   onClose,
 }: Props) {
@@ -563,6 +565,7 @@ export default function MarketKlineTerminal({
         const hit = cacheRef.current.get(identity.key)
         if (hit && Date.now() - hit.fetchedAt < ttlMs) {
           setLoadedRecord({ key: identity.key, view: hit.data })
+          onKlineLoaded?.(hit.data, identity.assetType)
           setError('')
           setLoading(false)
           if (!silent) {
@@ -588,6 +591,7 @@ export default function MarketKlineTerminal({
         if (res.code === 200 && res.data) {
           cacheRef.current.set(identity.key, { data: res.data, fetchedAt: Date.now() })
           setLoadedRecord({ key: identity.key, view: res.data })
+          onKlineLoaded?.(res.data, identity.assetType)
           setError('')
           if (!silent) setHoverIndex(null)
         } else if (!silent) {
@@ -606,7 +610,7 @@ export default function MarketKlineTerminal({
         if (!silent && reqSeq === loadReqSeqRef.current) setLoading(false)
       }
     },
-    [],
+    [onKlineLoaded],
   )
 
   useEffect(() => {
@@ -2004,8 +2008,18 @@ export default function MarketKlineTerminal({
                 (activeKey && rowId && rowId.key === activeKey) ||
                   (!activeKey && b.code.trim().toUpperCase() === (activeCode ?? '').trim().toUpperCase()),
               )
-              const bScale = b.priceScale ?? (b.code === 'fx_susdcnh' ? 4 : b.assetType === 'ETF' ? 3 : 2)
-              const tone = pctTone(b.pctChange)
+              const cachedLive = rowId
+                ? (loadedRecord?.key === rowId.key
+                  ? loadedRecord.view
+                  : cacheRef.current.get(rowId.key)?.data ?? null)
+                : null
+              const rowPrice = b.price ?? cachedLive?.latestPrice ?? null
+              const rowPct = b.pctChange ?? cachedLive?.latestPctChange ?? null
+              const rowName = b.name && b.name.trim() !== b.code.trim()
+                ? b.name
+                : (cachedLive?.name || b.name)
+              const bScale = b.priceScale ?? cachedLive?.priceScale ?? (b.code === 'fx_susdcnh' ? 4 : b.assetType === 'ETF' ? 3 : 2)
+              const tone = pctTone(rowPct)
               const rowFocusable = Boolean(onToggleFocus && rowId?.bareEquityCode && isFocusableEquityCode(rowId.bareEquityCode, b.assetType))
               const rowFocused = Boolean(focusedCodes?.has(normCode))
               const rowFocusPending = focusPendingCode?.toUpperCase() === normCode
@@ -2036,13 +2050,13 @@ export default function MarketKlineTerminal({
                           type="button"
                           className={`mp-kterm-sb-star ${rowFocused ? 'is-focused' : ''}`}
                           disabled={rowFocusPending}
-                          title={rowFocused ? `取消重点关注 ${b.name}` : `加入重点关注 ${b.name}`}
-                          aria-label={rowFocused ? `取消重点关注 ${b.name}` : `加入重点关注 ${b.name}`}
+                          title={rowFocused ? `取消重点关注 ${rowName}` : `加入重点关注 ${rowName}`}
+                          aria-label={rowFocused ? `取消重点关注 ${rowName}` : `加入重点关注 ${rowName}`}
                           onClick={e => {
                             e.stopPropagation()
                             onToggleFocus?.({
                               code: b.code,
-                              name: b.name,
+                              name: rowName,
                               assetType: b.assetType,
                             })
                           }}
@@ -2050,16 +2064,16 @@ export default function MarketKlineTerminal({
                           {rowFocused ? '★' : '☆'}
                         </button>
                       )}
-                      <span className="mp-kterm-sb-name">{b.name}</span>
+                      <span className="mp-kterm-sb-name">{rowName}</span>
                       {b.badge && <span className="mp-kterm-sb-badge">{b.badge}</span>}
                     </div>
                     <span className="mp-kterm-sb-code">{b.subtitle || b.code}</span>
                   </div>
                   <span className={`mp-kterm-sb-price ${tone}`}>
-                    {formatPrice(b.price, bScale)}
+                    {formatPrice(rowPrice, bScale)}
                   </span>
                   <span className={`mp-kterm-sb-pct ${tone}`}>
-                    {formatSignedPct(b.pctChange)}
+                    {formatSignedPct(rowPct)}
                   </span>
                 </div>
               )

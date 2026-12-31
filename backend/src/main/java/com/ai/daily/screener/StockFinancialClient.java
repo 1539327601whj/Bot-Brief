@@ -50,8 +50,10 @@ public class StockFinancialClient {
     static final String REPORT_BALANCE = "RPT_F10_FINANCE_GBALANCE";
     static final String REPORT_INCOME = "RPT_DMSK_FN_INCOME";
     static final String REPORT_BATCH_ROE = "RPT_LICO_FN_CPD";
+    static final String REPORT_HK_BATCH_ROE = "RPT_HKF10_FN_MAININDICATOR";
 
     static final String BATCH_ROE_COLUMNS = "SECURITY_CODE,REPORTDATE,NOTICE_DATE,WEIGHTAVG_ROE";
+    static final String HK_BATCH_ROE_COLUMNS = "SECURITY_CODE,REPORT_DATE,ROE_YEARLY,ROE_AVG";
     static final int BATCH_ROE_PAGE_SIZE = 160;
 
     static final String MAIN_COLUMNS =
@@ -72,6 +74,7 @@ public class StockFinancialClient {
 
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
     private static final Pattern STOCK_CODE = Pattern.compile("\\d{6}");
+    private static final Pattern HK_CODE = Pattern.compile("\\d{5}");
 
     private final RestTemplate restTemplate;
 
@@ -166,6 +169,71 @@ public class StockFinancialClient {
                     .toList();
             if (!sorted.isEmpty()) {
                 out.put(e.getKey(), sorted);
+            }
+        }
+        return out;
+    }
+
+    static String hkBatchRoeUrl(List<String> cleanHkCodes) {
+        StringBuilder inExpr = new StringBuilder();
+        for (int i = 0; i < cleanHkCodes.size(); i++) {
+            if (i > 0) inExpr.append(',');
+            inExpr.append("%22").append(cleanHkCodes.get(i)).append("%22");
+        }
+        return HOST + PATH
+                + "?reportName=" + REPORT_HK_BATCH_ROE
+                + "&columns=" + HK_BATCH_ROE_COLUMNS
+                + "&filter=(SECURITY_CODE%20in%20(" + inExpr + "))"
+                + "&sortColumns=REPORT_DATE&sortTypes=-1"
+                + "&pageNumber=1&pageSize=80"
+                + "&source=WEB&client=WEB";
+    }
+
+    /**
+     * 单次 HTTP 批量拉取多只 5 位港股成分股的最新官方年化 ROE（{@code RPT_HKF10_FN_MAININDICATOR}）。
+     * 优先取官方已年化的 {@code ROE_YEARLY}；触发限流向上抛异常记冷却，绝不自动重试。
+     */
+    public Map<String, StockRoeSnapshot> fetchBatchHkLatestRoe(Collection<String> hkCodes) {
+        if (hkCodes == null || hkCodes.isEmpty()) return Map.of();
+        List<String> clean = hkCodes.stream()
+                .filter(c -> c != null && HK_CODE.matcher(c.trim()).matches())
+                .map(String::trim)
+                .distinct()
+                .limit(20)
+                .toList();
+        if (clean.isEmpty()) return Map.of();
+        LocalDate today = LocalDate.now(SHANGHAI);
+        try {
+            Map<String, Object> body = MarketDataClient.fetchJson(
+                    restTemplate, URI.create(hkBatchRoeUrl(clean)), "https://emweb.securities.eastmoney.com/");
+            return parseBatchHkLatestRoe(body, today);
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            log.debug("批量拉取港股成分股官方 ROE 跳过 codes={}: {}", clean, MarketDataClient.shortReason(e));
+            return Map.of();
+        }
+    }
+
+    /** 解析 {@code RPT_HKF10_FN_MAININDICATOR} 港股官方年化 ROE（纯函数可单测）。 */
+    static Map<String, StockRoeSnapshot> parseBatchHkLatestRoe(Map<String, Object> body, LocalDate today) {
+        if (body == null || Boolean.FALSE.equals(body.get("success"))) return Map.of();
+        LocalDate refToday = today == null ? LocalDate.now(SHANGHAI) : today;
+        Map<String, StockRoeSnapshot> out = new LinkedHashMap<>();
+        for (Map<String, Object> row : StockValuationClient.resultRows(body)) {
+            Object rawCode = row.get("SECURITY_CODE");
+            String code = rawCode == null ? "" : String.valueOf(rawCode).trim();
+            if (!HK_CODE.matcher(code).matches()) continue;
+            LocalDate reportDate = StockValuationClient.tradeDate(row.get("REPORT_DATE"));
+            if (reportDate == null || reportDate.isAfter(refToday)) continue;
+            BigDecimal roe = dec(row, "ROE_YEARLY");
+            if (roe == null && reportDate.getMonthValue() == 12) {
+                roe = dec(row, "ROE_AVG");
+            }
+            if (roe == null) continue;
+            StockRoeSnapshot existing = out.get(code);
+            if (existing == null || reportDate.isAfter(existing.reportDate())) {
+                out.put(code, new StockRoeSnapshot(code, reportDate, null, roe.setScale(2, RoundingMode.HALF_UP)));
             }
         }
         return out;

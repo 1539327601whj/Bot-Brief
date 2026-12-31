@@ -4,6 +4,15 @@
 
 ## 当前阶段
 
+2026-12-31 · 完成「全站 K 线终端港股通/恒生系及非目录 ETF、未入仓 A 股个股 PB/ROE 补齐 + 左侧搜索置顶标的实时价与当日涨跌幅同步回填」：
+- **问题根因与探针实证**：① 在行情页检索目录外标的（如 `513920 港股通央企红利ETF华安`）时，置顶列表条目仅含搜索元信息（`price=null, pctChange=null`），右侧 K 线已拉回实时价与涨跌幅但左侧列表未同步回填，一直显示 `-- / --`；② 港股通/恒生系及非中证/非国证 ETF 未命中前四级指数估值路径，导致 PB 与 ROE 留空；③ 未入仓 A 股个股本地 `md_financial_report` 无数据时仅读库未按需拉取官方 ROE，且 `liveQuote.pb()` 缺失时无腾讯 PB 兜底。实测天天基金 F10 `jjcc`（隔离档案域，6/6 港股 ETF 命中）、腾讯港股批量行情 `[58]`（10/10 含实时 PB）与东财 `RPT_HKF10_FN_MAININDICATOR`（10/10 含官方年化 `ROE_YEARLY`）稳定免费可用，如 `513920` 实算前十大港股持仓加权调和 PB `0.69`、加权年化 ROE `12.41%`。
+- **后端补齐**：
+  - [OffPoolIndexClient.java](backend/src/main/java/com/ai/daily/screener/OffPoolIndexClient.java) 新增 `fetchFundTop10Holdings` 与纯函数 `parseFundTop10Holdings`（按表头精确定位「占净值比例」列，兼容 5 位港股与 6 位 A 股代码）。
+  - [AltQuoteSource.java](backend/src/main/java/com/ai/daily/screener/AltQuoteSource.java) 新增 `fetchTencentHkPbMap` 与 `parseTencentHkPbQuotes`（读取腾讯港股 `[58]` PB 与 `[30]` 日期）；[StockFinancialClient.java](backend/src/main/java/com/ai/daily/screener/StockFinancialClient.java) 新增 `fetchBatchHkLatestRoe` 与 `parseBatchHkLatestRoe`（`RPT_HKF10_FN_MAININDICATOR`，走东财 datacenter 冷却保护不自动重试）。
+  - [KlinePeValuationResolver.java](backend/src/main/java/com/ai/daily/screener/KlinePeValuationResolver.java) 为未入仓 A 股个股新增腾讯 PB 兜底与按需单次官方 ROE 补齐（12h 缓存 + 冷却保护）；在 ETF 链路新增第 5 级「基金前十大股票持仓加权」兜底，按 A 股/港股分流核算调和平均 PB 与年化加权 ROE 并如实标注覆盖权重（如 `前10大港股持仓加权(覆盖30%)`）。
+- **前端回填**：[MarketKlineTerminal.tsx](frontend/src/components/MarketKlineTerminal.tsx) 新增 `onKlineLoaded` 回调并在左侧列表渲染中以已加载/缓存的 K 线最新价与涨跌幅即时回填缺失行；[MarketQuotesPage.tsx](frontend/src/pages/marketQuotes/MarketQuotesPage.tsx) 接入 `handleKlineLoaded` 同步更新 `pinnedItems`（严格区分 `INDEX` 与个股/ETF 代码避免 `SH000001` 与 `000001` 冲突）。
+- **验证**：扩展 [KlinePeValuationResolverTest.java](backend/src/test/java/com/ai/daily/screener/KlinePeValuationResolverTest.java) 覆盖 F10 持仓解析、腾讯港股 PB、东财港股 ROE、`513920` 端到端估值与未入仓个股按需补齐；后端定向单测与前端 `npm run test` / `npm run build` 全绿通过。
+
 2026-12-31 · 完成「行业 / ETF 利好利空多周期事后验证复盘看板（T+1~T+60 + 沪深300超额收益 + 信号日估值区间与板块拆解）」全栈升级：
 - **表结构幂等扩展（V34）**：新增 [V34__market_pulse_journal_multi_horizon.sql](backend/sql/V34__market_pulse_journal_multi_horizon.sql) 并同步至 [init.sql](backend/sql/init.sql)、[MarketPulseSchemaRepair.java](backend/src/main/java/com/ai/daily/config/MarketPulseSchemaRepair.java) 与 [MarketPulseSchemaRepairRunner.java](backend/src/main/java/com/ai/daily/config/MarketPulseSchemaRepairRunner.java)，启动自动幂等补齐 `market_pulse_signal_journal` 的 `t10/t20/t60_return_pct`、`t1/t3/t5/t10/t20/t60_excess_pct`（相对沪深300ETF `510300` 超额收益）、`valuation_zone`、`valuation_basis`、`valuation_percentile` 与 `sector_name` 共 13 列。
 - **后端多周期结算与复盘聚合**：

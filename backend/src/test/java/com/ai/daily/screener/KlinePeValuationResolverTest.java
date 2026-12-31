@@ -867,4 +867,110 @@ class KlinePeValuationResolverTest {
         assertThat(battery.currentRoe()).isGreaterThan(new BigDecimal("20.00"));
         assertThat(battery.roeSourceLabel()).contains("前3大成分加权");
     }
+
+    @Test
+    void parsesFundHoldingsHkPbHkRoeAndResolvesHkEtfAndOffPoolStockValuation() {
+        // 1) 天天基金 F10 季报持仓解析：精确按表头定位「占净值比例」，不被「涨跌幅」% 干扰，支持 5 位港股与 6 位 A 股
+        String fundHtml = "var apidata={ content:\"<div class='box'><h4>截止至：<font class='px12'>2026-09-30</font></h4>"
+                + "<table class='w782 comm tzxq'><thead><tr>"
+                + "<th>序号</th><th>股票代码</th><th>股票名称</th><th>最新价</th><th>涨跌幅</th><th>相关资讯</th><th>占净值比例</th><th>持股数</th><th>持仓市值</th>"
+                + "</tr></thead><tbody>"
+                + "<tr><td>1</td><td><a>01919</a></td><td><a>中远海控</a></td><td>14.20</td><td>+2.50%</td><td>变动</td><td>10.00%</td><td>890</td><td>12655</td></tr>"
+                + "<tr><td>2</td><td><a>03877</a></td><td><a>中国船舶租赁</a></td><td>2.10</td><td>-1.10%</td><td>变动</td><td>10.00%</td><td>500</td><td>1050</td></tr>"
+                + "<tr><td>3</td><td><a>00998</a></td><td><a>中信银行</a></td><td>6.30</td><td>+0.80%</td><td>变动</td><td>10.00%</td><td>700</td><td>4410</td></tr>"
+                + "</tbody></table></div>\"};";
+        List<OffPoolIndexClient.ConstituentWeight> parsedHoldings = OffPoolIndexClient.parseFundTop10Holdings(fundHtml);
+        assertThat(parsedHoldings).hasSize(3);
+        assertThat(parsedHoldings).extracting(OffPoolIndexClient.ConstituentWeight::stockCode)
+                .containsExactly("01919", "03877", "00998");
+        assertThat(parsedHoldings.get(0).weightPct()).isEqualByComparingTo("10.00");
+        assertThat(parsedHoldings.get(0).tradeDate()).isEqualTo(LocalDate.of(2026, 9, 30));
+
+        // 2) 腾讯港股 PB 解析（字段 [58] PB + [30] 日期）
+        String[] fields = new String[60];
+        java.util.Arrays.fill(fields, "");
+        fields[1] = "中远海控";
+        fields[30] = "2026/12/31 12:00:00";
+        fields[58] = "0.76";
+        String hkBody = "v_hk01919=\"" + String.join("~", fields) + "\";";
+        Map<String, AltQuoteSource.HkPbQuote> parsedHkPb = new java.util.LinkedHashMap<>();
+        AltQuoteSource.parseTencentHkPbQuotes(hkBody, parsedHkPb);
+        assertThat(parsedHkPb).containsKey("01919");
+        assertThat(parsedHkPb.get("01919").pb()).isEqualByComparingTo("0.76");
+        assertThat(parsedHkPb.get("01919").asOfDate()).isEqualTo(LocalDate.of(2026, 12, 31));
+
+        // 3) 东财港股 RPT_HKF10_FN_MAININDICATOR 批量年化 ROE 解析
+        Map<String, Object> hkRoeBody = Map.of(
+                "success", true,
+                "result", Map.of(
+                        "data", List.of(
+                                Map.of("SECURITY_CODE", "01919", "REPORT_DATE", "2026-06-30 00:00:00",
+                                        "ROE_YEARLY", 14.50, "ROE_AVG", 7.25),
+                                Map.of("SECURITY_CODE", "01919", "REPORT_DATE", "2025-12-31 00:00:00",
+                                        "ROE_YEARLY", 11.00, "ROE_AVG", 11.00),
+                                Map.of("SECURITY_CODE", "03877", "REPORT_DATE", "2025-12-31 00:00:00",
+                                        "ROE_AVG", 12.00)
+                        )
+                )
+        );
+        Map<String, StockFinancialClient.StockRoeSnapshot> parsedHkRoe =
+                StockFinancialClient.parseBatchHkLatestRoe(hkRoeBody, LocalDate.of(2026, 12, 31));
+        assertThat(parsedHkRoe.get("01919").roe()).isEqualByComparingTo("14.50");
+        assertThat(parsedHkRoe.get("03877").roe()).isEqualByComparingTo("12.00");
+
+        // 4) 端到端：港股通央企红利ETF（513920）通过前十大港股持仓兜底输出加权调和 PB 与官方年化 ROE
+        IndexFundPool pool = new IndexFundPool(new ClassPathResource("screener/index-pool.json"));
+        MarketValuationHistoryService valSvc = mock(MarketValuationHistoryService.class);
+        WarehouseRepository repo = mock(WarehouseRepository.class);
+        OffPoolIndexClient offPool = mock(OffPoolIndexClient.class);
+        ScreenerCache cache = new ScreenerCache(15, 20, 60, 10);
+        AltQuoteSource altQuote = mock(AltQuoteSource.class);
+        StockFinancialClient finClient = mock(StockFinancialClient.class);
+
+        KlinePeValuationResolver resolver = new KlinePeValuationResolver(
+                pool, valSvc, repo, offPool, cache,
+                null, null, null, null, null, null, altQuote, finClient);
+        LocalDate today = LocalDate.now();
+        when(offPool.fetchDanjuanCatalog()).thenReturn(List.of());
+        when(offPool.fetchFundTop10Holdings("513920")).thenReturn(parsedHoldings);
+        when(altQuote.fetchTencentHkPbMap(eq(List.of("01919", "03877", "00998")))).thenReturn(Map.of(
+                "01919", new AltQuoteSource.HkPbQuote("01919", new BigDecimal("1.00"), today),
+                "03877", new AltQuoteSource.HkPbQuote("03877", new BigDecimal("0.50"), today),
+                "00998", new AltQuoteSource.HkPbQuote("00998", new BigDecimal("1.00"), today)
+        ));
+        when(finClient.fetchBatchHkLatestRoe(eq(List.of("01919", "03877", "00998")))).thenReturn(Map.of(
+                "01919", new StockFinancialClient.StockRoeSnapshot("01919", LocalDate.of(2026, 6, 30), null, new BigDecimal("14.00")),
+                "03877", new StockFinancialClient.StockRoeSnapshot("03877", LocalDate.of(2026, 6, 30), null, new BigDecimal("12.00")),
+                "00998", new StockFinancialClient.StockRoeSnapshot("00998", LocalDate.of(2026, 6, 30), null, new BigDecimal("10.00"))
+        ));
+
+        // 调和 PB = 30 / (10/1 + 10/0.5 + 10/1) = 30 / 40 = 0.75；加权 ROE = (14+12+10)/3 = 12.00%
+        PeValuationSummary hkDivEtf = resolver.resolveForInstrument(InstrumentCode.etf("513920", "SH"), null, null);
+        assertThat(hkDivEtf.currentPb()).isEqualByComparingTo("0.75");
+        assertThat(hkDivEtf.pbSourceLabel()).contains("前3大港股持仓加权").contains("30%");
+        assertThat(hkDivEtf.currentRoe()).isEqualByComparingTo("12.00");
+        assertThat(hkDivEtf.roeSourceLabel()).contains("前3大港股持仓加权").contains("30%");
+
+        // 5) 端到端：未入仓 A 股个股（002156）本地无估值/财报且无 liveQuote.pb -> 腾讯 PB 兜底 + 按需单次拉取官方 ROE 且命中缓存
+        when(repo.valuationSeries(eq("STOCK:002156"), eq(CodeLookupService.SOURCE_VALUEANALYSIS), any()))
+                .thenReturn(List.of());
+        when(repo.financialsAvailableAsOf(eq("002156"), any(), eq(8))).thenReturn(List.of());
+        when(altQuote.fetchTencentQuotesBySymbols(eq(List.of("sz002156")))).thenReturn(Map.of(
+                "sz002156", new MarketDataClient.EtfQuote("002156", "通富微电", new BigDecimal("28.50"), BigDecimal.ONE,
+                        null, null, new BigDecimal("42.00"), new BigDecimal("2.85"), null, null, null,
+                        AltQuoteSource.PROVIDER_TENCENT, LocalDateTime.now())
+        ));
+        when(finClient.fetchBatchLatestRoe(eq(List.of("002156")))).thenReturn(Map.of(
+                "002156", List.of(new StockFinancialClient.StockRoeSnapshot(
+                        "002156", LocalDate.of(2025, 12, 31), LocalDate.of(2026, 4, 20), new BigDecimal("9.65")))
+        ));
+        PeValuationSummary stock1 = resolver.resolveForInstrument(InstrumentCode.stock("002156", "SZ"), null, null);
+        PeValuationSummary stock2 = resolver.resolveForInstrument(InstrumentCode.stock("002156", "SZ"), null, null);
+        assertThat(stock1.currentPb()).isEqualByComparingTo("2.85");
+        assertThat(stock1.pbSourceLabel()).isEqualTo("腾讯实时行情");
+        assertThat(stock1.currentRoe()).isEqualByComparingTo("9.65");
+        assertThat(stock1.roeSourceLabel()).isEqualTo("东财财报(年报)");
+        assertThat(stock2.currentRoe()).isEqualByComparingTo("9.65");
+        verify(finClient, times(1)).fetchBatchLatestRoe(eq(List.of("002156")));
+    }
 }

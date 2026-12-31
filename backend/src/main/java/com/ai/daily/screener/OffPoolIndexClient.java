@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -68,6 +69,18 @@ public class OffPoolIndexClient {
     static final String CSINDEX_REFERER = "https://www.csindex.com.cn/";
     private static final Pattern CSINDEX_CODE = Pattern.compile("[0-9A-Za-z]{6}");
     private static final Pattern ASHARE_STOCK_CODE = Pattern.compile("\\d{6}");
+    private static final Pattern HK_STOCK_CODE = Pattern.compile("\\d{5}");
+    static final String FUND_HOLDINGS_URL =
+            "https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc&topline=10&code=";
+    static final String FUND_HOLDINGS_REFERER_PREFIX = "https://fundf10.eastmoney.com/ccmx_";
+    private static final Pattern FUND_HOLDINGS_TABLE =
+            Pattern.compile("<table[^>]*class=['\"]w782 comm tzxq['\"][^>]*>(.*?)</table>", Pattern.DOTALL);
+    private static final Pattern FUND_HOLDINGS_DATE =
+            Pattern.compile("截止至[：:]\\s*<font[^>]*>(\\d{4}-\\d{2}-\\d{2})</font>");
+    private static final Pattern HTML_TR = Pattern.compile("<tr[^>]*>(.*?)</tr>", Pattern.DOTALL);
+    private static final Pattern HTML_TH = Pattern.compile("<th[^>]*>(.*?)</th>", Pattern.DOTALL);
+    private static final Pattern HTML_TD = Pattern.compile("<td[^>]*>(.*?)</td>", Pattern.DOTALL);
+    private static final Pattern HTML_TAG = Pattern.compile("<[^>]+>");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** 中证官网的 {@code tradeDate} 是**紧凑的 YYYYMMDD**（{@code 20110628}），不是 ISO。 */
@@ -598,6 +611,131 @@ public class OffPoolIndexClient {
                     rowDate != null ? rowDate : updateDate));
         }
         return List.copyOf(byCode.values());
+    }
+
+    /**
+     * 拉取天天基金 F10 公开季报前十大股票持仓明细（{@code fundf10.eastmoney.com}，隔离档案域，非 {@code clist}），
+     * 供港股通/恒生系（5 位港股代码）及未入中证/国证成分目录的场内 ETF（如 513920）核算前十大持仓加权 PB 与 ROE。
+     */
+    public List<ConstituentWeight> fetchFundTop10Holdings(String etfCode) {
+        String code = etfCode == null ? "" : etfCode.trim();
+        if (!ASHARE_STOCK_CODE.matcher(code).matches()) {
+            return List.of();
+        }
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.set("Referer", FUND_HOLDINGS_REFERER_PREFIX + code + ".html");
+            headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+            headers.set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8");
+            ResponseEntity<byte[]> resp = restTemplate.exchange(
+                    URI.create(FUND_HOLDINGS_URL + code),
+                    HttpMethod.GET,
+                    new HttpEntity<>(headers),
+                    byte[].class);
+            byte[] raw = resp.getBody();
+            if (raw == null || raw.length == 0) {
+                return List.of();
+            }
+            return parseFundTop10Holdings(new String(raw, StandardCharsets.UTF_8));
+        } catch (HttpStatusCodeException e) {
+            if (e.getStatusCode().value() == 429 || e.getStatusCode().value() == 403) {
+                throw new MarketDataException.MarketDataRateLimitedException(
+                        "拉取基金前十大持仓触发限流（HTTP " + e.getStatusCode().value() + "）");
+            }
+            log.debug("拉取基金前十大持仓失败 etf={}: {}", code, e.getMessage());
+            return List.of();
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            throw e;
+        } catch (Exception e) {
+            log.debug("拉取基金前十大持仓跳过 etf={}: {}", code, MarketDataClient.shortReason(e));
+            return List.of();
+        }
+    }
+
+    /**
+     * 解析天天基金 F10 {@code type=jjcc&topline=10} 响应中的最新一期前十大股票持仓（纯函数可单测）。
+     * 同时支持 6 位 A 股代码与 5 位港股代码，并通过表头精确定位「占净值比例」列，绝不误读「涨跌幅」。
+     */
+    static List<ConstituentWeight> parseFundTop10Holdings(String html) {
+        if (html == null || html.isBlank()) {
+            return List.of();
+        }
+        LocalDate reportDate = null;
+        Matcher dateMatcher = FUND_HOLDINGS_DATE.matcher(html);
+        if (dateMatcher.find()) {
+            reportDate = parseIsoOrCompactDate(dateMatcher.group(1));
+        }
+        Matcher tableMatcher = FUND_HOLDINGS_TABLE.matcher(html);
+        if (!tableMatcher.find()) {
+            return List.of();
+        }
+        String tableBody = tableMatcher.group(1);
+        Matcher trMatcher = HTML_TR.matcher(tableBody);
+        int codeCol = 1;
+        int nameCol = 2;
+        int weightCol = 6;
+        boolean headerParsed = false;
+        Map<String, ConstituentWeight> byCode = new LinkedHashMap<>();
+
+        while (trMatcher.find()) {
+            String rowHtml = trMatcher.group(1);
+            if (!headerParsed && rowHtml.contains("<th")) {
+                List<String> headers = extractHtmlCells(HTML_TH, rowHtml);
+                for (int i = 0; i < headers.size(); i++) {
+                    String h = headers.get(i);
+                    if (h.contains("代码")) codeCol = i;
+                    else if (h.contains("名称")) nameCol = i;
+                    else if (h.contains("占净值")) weightCol = i;
+                }
+                headerParsed = true;
+                continue;
+            }
+            List<String> tds = extractHtmlCells(HTML_TD, rowHtml);
+            if (tds.size() <= Math.max(codeCol, nameCol)) {
+                continue;
+            }
+            String stockCode = tds.get(codeCol).trim();
+            if (!ASHARE_STOCK_CODE.matcher(stockCode).matches()
+                    && !HK_STOCK_CODE.matcher(stockCode).matches()) {
+                continue;
+            }
+            String stockName = tds.get(nameCol).trim();
+            String weightCell = weightCol < tds.size() ? tds.get(weightCol) : null;
+            if (weightCell == null || !weightCell.endsWith("%")) {
+                weightCell = null;
+                for (int i = Math.max(5, nameCol + 1); i < tds.size(); i++) {
+                    if (tds.get(i).endsWith("%")) {
+                        weightCell = tds.get(i);
+                        break;
+                    }
+                }
+            }
+            if (weightCell == null) {
+                continue;
+            }
+            BigDecimal weight = MarketDataClient.dec(weightCell.substring(0, weightCell.length() - 1).trim());
+            if (weight == null || weight.signum() <= 0 || weight.compareTo(new BigDecimal("100")) > 0) {
+                continue;
+            }
+            byCode.putIfAbsent(stockCode, new ConstituentWeight(
+                    stockCode,
+                    stockName.isEmpty() ? null : stockName,
+                    weight,
+                    reportDate));
+        }
+        return List.copyOf(byCode.values());
+    }
+
+    private static List<String> extractHtmlCells(Pattern cellPattern, String rowHtml) {
+        List<String> out = new ArrayList<>();
+        Matcher m = cellPattern.matcher(rowHtml);
+        while (m.find()) {
+            String plain = HTML_TAG.matcher(m.group(1)).replaceAll("")
+                    .replace("&nbsp;", " ")
+                    .trim();
+            out.add(plain);
+        }
+        return out;
     }
 
     private static LocalDate parseIsoOrCompactDate(Object raw) {

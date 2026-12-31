@@ -70,6 +70,7 @@ public class KlinePeValuationResolver {
     private static final int FULL_10Y_BUFFER_DAYS = 45;
     private static final int MIN_CONSTITUENT_COUNT = 3;
     private static final BigDecimal MIN_ASHARE_WEIGHT_PCT = new BigDecimal("25");
+    private static final BigDecimal MIN_FUND_HOLDING_WEIGHT_PCT = new BigDecimal("15");
     private static final BigDecimal MIN_HISTORY_COVERAGE_RATIO = new BigDecimal("0.60");
     private static final BigDecimal MIN_ROE_COVERAGE_RATIO = new BigDecimal("0.50");
     private static final BigDecimal MAX_ABS_ROE_PCT = new BigDecimal("200");
@@ -284,6 +285,8 @@ public class KlinePeValuationResolver {
     private final Map<String, CachedConstituents> constituentWeightCache = new ConcurrentHashMap<>();
     private final Map<String, CachedRoeSnapshots> constituentRoeCache = new ConcurrentHashMap<>();
     private final Map<String, CachedPbQuote> constituentPbQuoteCache = new ConcurrentHashMap<>();
+    private final Map<String, CachedRoeSnapshots> hkRoeCache = new ConcurrentHashMap<>();
+    private final Map<String, CachedPbQuote> hkPbQuoteCache = new ConcurrentHashMap<>();
     private final Map<String, LocalDateTime> stockAttemptAt = new ConcurrentHashMap<>();
     private final Map<String, LocalDate> cnindexPersistedDate = new ConcurrentHashMap<>();
     private final ExecutorService constituentPbBackfillExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -1690,15 +1693,24 @@ public class KlinePeValuationResolver {
                     ? liveQuote.quoteTime().toLocalDate().toString()
                     : today.toString();
             pbSourceLabel = "腾讯实时行情";
+        } else if (instrument.rawCode() != null && instrument.rawCode().trim().matches("\\d{6}")) {
+            Map<String, CachedPbQuote> pbMap = fetchTencentPbMapCached(List.of(instrument.rawCode().trim()), today);
+            CachedPbQuote q = pbMap.get(instrument.rawCode().trim());
+            if (q != null && q.pb() != null) {
+                currentPb = q.pb().setScale(2, RoundingMode.HALF_UP);
+                pbAsOfDate = (q.asOfDate() == null ? today : q.asOfDate()).toString();
+                pbSourceLabel = "腾讯实时行情";
+            }
         }
 
         BigDecimal currentRoe = null;
         String roeSourceLabel = null;
         String roeReportDate = null;
-        if (warehouseRepository != null && instrument.rawCode() != null && !instrument.rawCode().isBlank()) {
+        String bareCode = instrument.rawCode() == null ? "" : instrument.rawCode().trim();
+        if (warehouseRepository != null && !bareCode.isEmpty()) {
             try {
                 List<WarehouseRows.FinancialReport> reports =
-                        warehouseRepository.financialsAvailableAsOf(instrument.rawCode().trim(), today, 8);
+                        warehouseRepository.financialsAvailableAsOf(bareCode, today, 8);
                 StockRoePick pick = selectStockRoe(reports);
                 if (pick != null) {
                     currentRoe = pick.roe();
@@ -1706,7 +1718,16 @@ public class KlinePeValuationResolver {
                     roeReportDate = pick.reportDate().toString();
                 }
             } catch (Exception e) {
-                log.debug("读取本地个股财报 ROE 跳过 code={}: {}", instrument.rawCode(), e.getMessage());
+                log.debug("读取本地个股财报 ROE 跳过 code={}: {}", bareCode, e.getMessage());
+            }
+        }
+        // 未入仓 A 股个股按需单次调用抗封禁 RPT_LICO_FN_CPD 补齐官方 ROE（带 12h 缓存与冷却保护）
+        if (currentRoe == null && bareCode.matches("\\d{6}")) {
+            StockRoePick onDemand = resolveSingleStockRoeOnDemand(bareCode, today);
+            if (onDemand != null) {
+                currentRoe = onDemand.roe();
+                roeSourceLabel = onDemand.sourceLabel();
+                roeReportDate = onDemand.reportDate().toString();
             }
         }
 
@@ -1814,7 +1835,8 @@ public class KlinePeValuationResolver {
         boolean isCnindex = CnindexValuationClient.SOURCE_CNINDEX.equals(base.source())
                 || (catalogEntry != null && MarketQuotesEtfCatalog.PE_CNINDEX.equals(catalogEntry.peSource()));
 
-        return applyIndexPbRoeAndAnchor(base, anchor, candidateCodes, isCnindex, today);
+        String etfCode = instrument.isEtf() ? instrument.rawCode() : null;
+        return applyIndexPbRoeAndAnchor(base, anchor, candidateCodes, isCnindex, etfCode, today);
     }
 
     private PeValuationSummary enrichGlobalValuation(PeValuationSummary base, String symbol) {
@@ -1833,7 +1855,7 @@ public class KlinePeValuationResolver {
         if ("hkHSI".equals(symbol)) {
             candidateCodes.add("HKHSI");
         }
-        return applyIndexPbRoeAndAnchor(base, anchor, candidateCodes, false, LocalDate.now(SHANGHAI));
+        return applyIndexPbRoeAndAnchor(base, anchor, candidateCodes, false, null, LocalDate.now(SHANGHAI));
     }
 
     private PeValuationSummary applyIndexPbRoeAndAnchor(
@@ -1841,6 +1863,7 @@ public class KlinePeValuationResolver {
             ValuationAnchorRules.Anchor anchor,
             Set<String> candidateCodes,
             boolean isCnindex,
+            @Nullable String etfCode,
             LocalDate today) {
         BigDecimal currentPb = null;
         String pbAsOfDate = null;
@@ -1981,6 +2004,58 @@ public class KlinePeValuationResolver {
             }
         }
 
+        // 5) 通用基金前十大股票持仓兜底（覆盖港股通/恒生红利/恒生医疗/创新药及任意非中证非国证场内 ETF，如 513920）
+        if ((currentPb == null || currentRoe == null) && etfCode != null && etfCode.trim().matches("\\d{6}")) {
+            List<ConstituentWeight> fundHoldings = fetchFundTop10HoldingsCached(etfCode.trim());
+            List<ConstituentWeight> aHoldings = fundHoldings.stream()
+                    .filter(cw -> cw.stockCode() != null && cw.stockCode().matches("\\d{6}")).toList();
+            List<ConstituentWeight> hkHoldings = fundHoldings.stream()
+                    .filter(cw -> cw.stockCode() != null && cw.stockCode().matches("\\d{5}")).toList();
+
+            if (hasSufficientConstituents(aHoldings, MIN_FUND_HOLDING_WEIGHT_PCT)) {
+                if (currentPb == null) {
+                    ConstituentPbOutcome pbOut = resolveConstituentWeightedPb(aHoldings, today, MIN_FUND_HOLDING_WEIGHT_PCT);
+                    if (pbOut != null) {
+                        currentPb = pbOut.currentPb();
+                        pbAsOfDate = pbOut.asOfDate();
+                        pbPercentile = pbOut.percentile();
+                        pbPercentileLabel = pbOut.percentileLabel();
+                        pbSourceLabel = pbOut.sourceLabel().replace("成分加权", "持仓加权");
+                        pbWindows = pbOut.windows();
+                    }
+                }
+                if (currentRoe == null) {
+                    WeightedRoeEstimate roeEst = resolveConstituentWeightedRoe(aHoldings, today, MIN_FUND_HOLDING_WEIGHT_PCT);
+                    if (roeEst != null) {
+                        currentRoe = roeEst.roe();
+                        roeReportDate = roeEst.latestReportDate() == null ? null : roeEst.latestReportDate().toString();
+                        roeSourceLabel = String.format(Locale.ROOT,
+                                "前%d大持仓加权(覆盖%.0f%%)",
+                                aHoldings.size(), roeEst.coveredWeightPct().doubleValue());
+                    }
+                }
+            } else if (hasSufficientConstituents(hkHoldings, MIN_FUND_HOLDING_WEIGHT_PCT)) {
+                if (currentPb == null) {
+                    ConstituentPbOutcome hkPb = resolveHkHoldingsWeightedPb(hkHoldings, today);
+                    if (hkPb != null) {
+                        currentPb = hkPb.currentPb();
+                        pbAsOfDate = hkPb.asOfDate();
+                        pbSourceLabel = hkPb.sourceLabel();
+                    }
+                }
+                if (currentRoe == null) {
+                    WeightedRoeEstimate hkRoe = resolveHkHoldingsWeightedRoe(hkHoldings, today);
+                    if (hkRoe != null) {
+                        currentRoe = hkRoe.roe();
+                        roeReportDate = hkRoe.latestReportDate() == null ? null : hkRoe.latestReportDate().toString();
+                        roeSourceLabel = String.format(Locale.ROOT,
+                                "前%d大港股持仓加权(覆盖%.0f%%)",
+                                hkHoldings.size(), hkRoe.coveredWeightPct().doubleValue());
+                    }
+                }
+            }
+        }
+
         GlobalBenchmarkKlineDTO.PeHorizonWindow peAnchorWin = ValuationAnchorRules.pickAnchorWindow(base.windows());
         BigDecimal pePct = peAnchorWin == null ? null : peAnchorWin.percentile();
         ValuationAnchorRules.CrossSignal signal = ValuationAnchorRules.evaluateCrossSignal(
@@ -2015,6 +2090,11 @@ public class KlinePeValuationResolver {
     }
 
     static boolean hasSufficientAshareConstituents(@Nullable List<ConstituentWeight> constituents) {
+        return hasSufficientConstituents(constituents, MIN_ASHARE_WEIGHT_PCT);
+    }
+
+    static boolean hasSufficientConstituents(
+            @Nullable List<ConstituentWeight> constituents, BigDecimal minWeightPct) {
         if (constituents == null || constituents.size() < MIN_CONSTITUENT_COUNT) {
             return false;
         }
@@ -2024,7 +2104,203 @@ public class KlinePeValuationResolver {
                 weightSum = weightSum.add(cw.weightPct());
             }
         }
-        return weightSum.compareTo(MIN_ASHARE_WEIGHT_PCT) >= 0;
+        return weightSum.compareTo(minWeightPct) >= 0;
+    }
+
+    @Nullable
+    private StockRoePick resolveSingleStockRoeOnDemand(String stockCode, LocalDate today) {
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        CachedRoeSnapshots hit = constituentRoeCache.get(stockCode);
+        List<StockFinancialClient.StockRoeSnapshot> snapshots = null;
+        if (hit != null && Duration.between(hit.at(), now).toHours() < CONSTITUENT_ROE_CACHE_HOURS) {
+            snapshots = hit.items();
+        } else if (stockFinancialClient != null
+                && (screenerCache == null
+                || (!screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER)
+                && !screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)))) {
+            try {
+                Map<String, List<StockFinancialClient.StockRoeSnapshot>> fetched =
+                        stockFinancialClient.fetchBatchLatestRoe(List.of(stockCode));
+                snapshots = fetched.getOrDefault(stockCode, List.of());
+                if (constituentRoeCache.size() >= LIVE_CACHE_MAX * 4) {
+                    constituentRoeCache.clear();
+                }
+                constituentRoeCache.put(stockCode, new CachedRoeSnapshots(snapshots, now));
+            } catch (MarketDataException.MarketDataRateLimitedException e) {
+                if (screenerCache != null) {
+                    screenerCache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER);
+                }
+                log.warn("按需拉取个股 ROE 触发东财 datacenter 冷却 code={}", stockCode);
+            } catch (Exception e) {
+                log.debug("按需拉取个股 ROE 跳过 code={}: {}", stockCode, e.getMessage());
+            }
+        }
+        if (snapshots == null || snapshots.isEmpty()) return null;
+        return selectStockRoe(toFinancialReports(snapshots, now));
+    }
+
+    private List<ConstituentWeight> fetchFundTop10HoldingsCached(String etfCode) {
+        String cacheKey = "fundf10:" + etfCode;
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        CachedConstituents hit = constituentWeightCache.get(cacheKey);
+        if (hit != null) {
+            long ttlMinutes = hit.ok() ? CONSTITUENT_WEIGHT_CACHE_HOURS * 60 : LIVE_CACHE_FAIL_MINUTES;
+            if (Duration.between(hit.at(), now).toMinutes() < ttlMinutes) {
+                return hit.items();
+            }
+        }
+        if (offPoolIndexClient == null) return List.of();
+        try {
+            List<ConstituentWeight> fetched = offPoolIndexClient.fetchFundTop10Holdings(etfCode);
+            CachedConstituents entry = new CachedConstituents(
+                    fetched == null ? List.of() : List.copyOf(fetched), now, fetched != null && !fetched.isEmpty());
+            if (constituentWeightCache.size() >= LIVE_CACHE_MAX) {
+                constituentWeightCache.clear();
+            }
+            constituentWeightCache.put(cacheKey, entry);
+            return entry.items();
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            log.warn("拉取基金前十大持仓触发限流 etf={}", etfCode);
+            return hit == null ? List.of() : hit.items();
+        } catch (Exception e) {
+            log.debug("拉取基金前十大持仓跳过 etf={}: {}", etfCode, e.getMessage());
+            return hit == null ? List.of() : hit.items();
+        }
+    }
+
+    @Nullable
+    private ConstituentPbOutcome resolveHkHoldingsWeightedPb(List<ConstituentWeight> hkHoldings, LocalDate today) {
+        List<String> hkCodes = hkHoldings.stream().map(ConstituentWeight::stockCode).toList();
+        Map<String, CachedPbQuote> quoted = fetchTencentHkPbMapCached(hkCodes, today);
+        Map<String, BigDecimal> pbByCode = new LinkedHashMap<>();
+        LocalDate latestDate = null;
+        for (Map.Entry<String, CachedPbQuote> e : quoted.entrySet()) {
+            if (e.getValue() != null && e.getValue().pb() != null) {
+                pbByCode.put(e.getKey(), e.getValue().pb());
+                if (e.getValue().asOfDate() != null
+                        && (latestDate == null || e.getValue().asOfDate().isAfter(latestDate))) {
+                    latestDate = e.getValue().asOfDate();
+                }
+            }
+        }
+        WeightedPbEstimate est = computeWeightedHarmonicPb(hkHoldings, pbByCode, MIN_FUND_HOLDING_WEIGHT_PCT);
+        if (est == null) return null;
+        String srcLabel = String.format(Locale.ROOT,
+                "前%d大港股持仓加权(覆盖%.0f%%)", hkHoldings.size(), est.coveredWeightPct().doubleValue());
+        return new ConstituentPbOutcome(
+                est.pb(),
+                (latestDate == null ? today : latestDate).toString(),
+                null, null, srcLabel, List.of());
+    }
+
+    private Map<String, CachedPbQuote> fetchTencentHkPbMapCached(List<String> hkCodes, LocalDate today) {
+        Map<String, CachedPbQuote> result = new LinkedHashMap<>();
+        if (hkCodes == null || hkCodes.isEmpty()) return result;
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        List<String> missing = new ArrayList<>();
+        for (String c : hkCodes) {
+            CachedPbQuote hit = hkPbQuoteCache.get(c);
+            if (hit != null && Duration.between(hit.at(), now).toMinutes() < CONSTITUENT_PB_QUOTE_CACHE_MINUTES) {
+                result.put(c, hit);
+            } else {
+                missing.add(c);
+            }
+        }
+        if (missing.isEmpty() || altQuoteSource == null
+                || (screenerCache != null && screenerCache.inCooldown(AltQuoteSource.PROVIDER_TENCENT))) {
+            return result;
+        }
+        try {
+            Map<String, AltQuoteSource.HkPbQuote> fetched = altQuoteSource.fetchTencentHkPbMap(missing);
+            if (hkPbQuoteCache.size() >= LIVE_CACHE_MAX * 4) {
+                hkPbQuoteCache.clear();
+            }
+            for (Map.Entry<String, AltQuoteSource.HkPbQuote> e : fetched.entrySet()) {
+                AltQuoteSource.HkPbQuote q = e.getValue();
+                if (q != null && q.pb() != null) {
+                    CachedPbQuote item = new CachedPbQuote(q.pb(), q.asOfDate() == null ? today : q.asOfDate(), now);
+                    hkPbQuoteCache.put(e.getKey(), item);
+                    result.put(e.getKey(), item);
+                }
+            }
+        } catch (MarketDataException.MarketDataRateLimitedException e) {
+            if (screenerCache != null) screenerCache.enterCooldown(AltQuoteSource.PROVIDER_TENCENT);
+        } catch (Exception e) {
+            log.debug("批量拉取港股实时 PB 跳过: {}", e.getMessage());
+        }
+        return result;
+    }
+
+    @Nullable
+    private WeightedRoeEstimate resolveHkHoldingsWeightedRoe(List<ConstituentWeight> hkHoldings, LocalDate today) {
+        List<String> hkCodes = hkHoldings.stream().map(ConstituentWeight::stockCode).toList();
+        LocalDateTime now = LocalDateTime.now(SHANGHAI);
+        Map<String, StockFinancialClient.StockRoeSnapshot> byCode = new LinkedHashMap<>();
+        List<String> missing = new ArrayList<>();
+        for (String c : hkCodes) {
+            CachedRoeSnapshots hit = hkRoeCache.get(c);
+            if (hit != null && Duration.between(hit.at(), now).toHours() < CONSTITUENT_ROE_CACHE_HOURS) {
+                if (!hit.items().isEmpty()) byCode.put(c, hit.items().get(0));
+            } else {
+                missing.add(c);
+            }
+        }
+        if (!missing.isEmpty() && stockFinancialClient != null
+                && (screenerCache == null
+                || (!screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER)
+                && !screenerCache.inCooldown(MarketDataClient.PROVIDER_EASTMONEY)))) {
+            try {
+                Map<String, StockFinancialClient.StockRoeSnapshot> fetched =
+                        stockFinancialClient.fetchBatchHkLatestRoe(missing);
+                if (hkRoeCache.size() >= LIVE_CACHE_MAX * 4) {
+                    hkRoeCache.clear();
+                }
+                for (String c : missing) {
+                    StockFinancialClient.StockRoeSnapshot snap = fetched.get(c);
+                    hkRoeCache.put(c, new CachedRoeSnapshots(snap == null ? List.of() : List.of(snap), now));
+                    if (snap != null) byCode.put(c, snap);
+                }
+            } catch (MarketDataException.MarketDataRateLimitedException e) {
+                if (screenerCache != null) screenerCache.enterCooldown(MarketDataClient.PROVIDER_EASTMONEY_DATACENTER);
+            } catch (Exception e) {
+                log.debug("批量拉取港股官方 ROE 跳过: {}", e.getMessage());
+            }
+        }
+        return computeWeightedHkAnnualizedRoe(hkHoldings, byCode);
+    }
+
+    @Nullable
+    static WeightedRoeEstimate computeWeightedHkAnnualizedRoe(
+            List<ConstituentWeight> hkHoldings,
+            @Nullable Map<String, StockFinancialClient.StockRoeSnapshot> byCode) {
+        if (!hasSufficientConstituents(hkHoldings, MIN_FUND_HOLDING_WEIGHT_PCT) || byCode == null || byCode.isEmpty()) {
+            return null;
+        }
+        BigDecimal totalWeight = BigDecimal.ZERO;
+        BigDecimal coveredWeight = BigDecimal.ZERO;
+        BigDecimal weightedSum = BigDecimal.ZERO;
+        LocalDate latestDate = null;
+        int matched = 0;
+        for (ConstituentWeight cw : hkHoldings) {
+            if (cw == null || cw.weightPct() == null || cw.weightPct().signum() <= 0) continue;
+            totalWeight = totalWeight.add(cw.weightPct());
+            StockFinancialClient.StockRoeSnapshot snap = byCode.get(cw.stockCode());
+            if (snap == null || snap.roe() == null || snap.roe().abs().compareTo(MAX_ABS_ROE_PCT) > 0) continue;
+            coveredWeight = coveredWeight.add(cw.weightPct());
+            weightedSum = weightedSum.add(cw.weightPct().multiply(snap.roe()));
+            matched++;
+            if (snap.reportDate() != null && (latestDate == null || snap.reportDate().isAfter(latestDate))) {
+                latestDate = snap.reportDate();
+            }
+        }
+        if (matched < MIN_CONSTITUENT_COUNT || coveredWeight.signum() <= 0) return null;
+        BigDecimal minReq = totalWeight.multiply(MIN_ROE_COVERAGE_RATIO).max(MIN_FUND_HOLDING_WEIGHT_PCT);
+        if (coveredWeight.compareTo(minReq) < 0) return null;
+        return new WeightedRoeEstimate(
+                weightedSum.divide(coveredWeight, 2, RoundingMode.HALF_UP),
+                latestDate,
+                coveredWeight.setScale(1, RoundingMode.HALF_UP),
+                matched);
     }
 
     private List<ConstituentWeight> fetchIndexTopConstituentsCached(String indexSixCode, boolean isCnindex) {
@@ -2073,6 +2349,12 @@ public class KlinePeValuationResolver {
 
     @Nullable
     private ConstituentPbOutcome resolveConstituentWeightedPb(List<ConstituentWeight> constituents, LocalDate today) {
+        return resolveConstituentWeightedPb(constituents, today, MIN_ASHARE_WEIGHT_PCT);
+    }
+
+    @Nullable
+    private ConstituentPbOutcome resolveConstituentWeightedPb(
+            List<ConstituentWeight> constituents, LocalDate today, BigDecimal minWeightPct) {
         List<String> stockCodes = constituents.stream().map(ConstituentWeight::stockCode).toList();
         List<String> instrumentKeys = stockCodes.stream().map(c -> "STOCK:" + c).toList();
 
@@ -2087,7 +2369,7 @@ public class KlinePeValuationResolver {
         }
 
         List<String> missingOrThinCodes = findConstituentsNeedingPbBackfill(stockCodes, batchRows, today);
-        WeightedPbHistoryResult hist = buildWeightedHarmonicPbSeries(constituents, batchRows);
+        WeightedPbHistoryResult hist = buildWeightedHarmonicPbSeries(constituents, batchRows, minWeightPct);
 
         if (hist != null && hist.points().size() >= 20) {
             List<RollingPercentile.Point> pts = hist.points();
@@ -2129,7 +2411,7 @@ public class KlinePeValuationResolver {
                 }
             }
         }
-        WeightedPbEstimate liveEst = computeWeightedHarmonicPb(constituents, livePbMap);
+        WeightedPbEstimate liveEst = computeWeightedHarmonicPb(constituents, livePbMap, minWeightPct);
         if (liveEst != null) {
             String suffix = backfillScheduled ? "·分位补齐中" : "";
             String srcLabel = String.format(Locale.ROOT,
@@ -2324,6 +2606,12 @@ public class KlinePeValuationResolver {
 
     @Nullable
     private WeightedRoeEstimate resolveConstituentWeightedRoe(List<ConstituentWeight> constituents, LocalDate today) {
+        return resolveConstituentWeightedRoe(constituents, today, MIN_ASHARE_WEIGHT_PCT);
+    }
+
+    @Nullable
+    private WeightedRoeEstimate resolveConstituentWeightedRoe(
+            List<ConstituentWeight> constituents, LocalDate today, BigDecimal minWeightPct) {
         List<String> stockCodes = constituents.stream().map(ConstituentWeight::stockCode).toList();
         Map<String, List<WarehouseRows.FinancialReport>> reportsByCode = new LinkedHashMap<>();
 
@@ -2387,7 +2675,7 @@ public class KlinePeValuationResolver {
             }
         }
 
-        return computeWeightedAnnualizedRoe(constituents, reportsByCode);
+        return computeWeightedAnnualizedRoe(constituents, reportsByCode, minWeightPct);
     }
 
     private static List<WarehouseRows.FinancialReport> toFinancialReports(
@@ -2413,7 +2701,13 @@ public class KlinePeValuationResolver {
     @Nullable
     static WeightedPbEstimate computeWeightedHarmonicPb(
             List<ConstituentWeight> constituents, Map<String, BigDecimal> pbByCode) {
-        if (!hasSufficientAshareConstituents(constituents) || pbByCode == null || pbByCode.isEmpty()) {
+        return computeWeightedHarmonicPb(constituents, pbByCode, MIN_ASHARE_WEIGHT_PCT);
+    }
+
+    @Nullable
+    static WeightedPbEstimate computeWeightedHarmonicPb(
+            List<ConstituentWeight> constituents, Map<String, BigDecimal> pbByCode, BigDecimal minWeightPct) {
+        if (!hasSufficientConstituents(constituents, minWeightPct) || pbByCode == null || pbByCode.isEmpty()) {
             return null;
         }
         BigDecimal totalConsWeight = BigDecimal.ZERO;
@@ -2432,7 +2726,7 @@ public class KlinePeValuationResolver {
         if (matched < MIN_CONSTITUENT_COUNT || invSum.signum() <= 0) {
             return null;
         }
-        BigDecimal minReqWeight = totalConsWeight.multiply(MIN_HISTORY_COVERAGE_RATIO).max(MIN_ASHARE_WEIGHT_PCT);
+        BigDecimal minReqWeight = totalConsWeight.multiply(MIN_HISTORY_COVERAGE_RATIO).max(minWeightPct);
         if (coveredWeight.compareTo(minReqWeight) < 0) {
             return null;
         }
@@ -2446,7 +2740,15 @@ public class KlinePeValuationResolver {
     @Nullable
     static WeightedPbHistoryResult buildWeightedHarmonicPbSeries(
             List<ConstituentWeight> constituents, @Nullable List<WarehouseRows.ValuationPoint> batchRows) {
-        if (!hasSufficientAshareConstituents(constituents) || batchRows == null || batchRows.isEmpty()) {
+        return buildWeightedHarmonicPbSeries(constituents, batchRows, MIN_ASHARE_WEIGHT_PCT);
+    }
+
+    @Nullable
+    static WeightedPbHistoryResult buildWeightedHarmonicPbSeries(
+            List<ConstituentWeight> constituents,
+            @Nullable List<WarehouseRows.ValuationPoint> batchRows,
+            BigDecimal minWeightPct) {
+        if (!hasSufficientConstituents(constituents, minWeightPct) || batchRows == null || batchRows.isEmpty()) {
             return null;
         }
         TreeMap<LocalDate, Map<String, BigDecimal>> byDate = new TreeMap<>();
@@ -2465,7 +2767,7 @@ public class KlinePeValuationResolver {
         BigDecimal latestCovered = null;
         int latestMatched = 0;
         for (Map.Entry<LocalDate, Map<String, BigDecimal>> e : byDate.entrySet()) {
-            WeightedPbEstimate est = computeWeightedHarmonicPb(constituents, e.getValue());
+            WeightedPbEstimate est = computeWeightedHarmonicPb(constituents, e.getValue(), minWeightPct);
             if (est != null) {
                 points.add(new RollingPercentile.Point(e.getKey(), est.pb()));
                 latestCovered = est.coveredWeightPct();
@@ -2485,7 +2787,15 @@ public class KlinePeValuationResolver {
     static WeightedRoeEstimate computeWeightedAnnualizedRoe(
             List<ConstituentWeight> constituents,
             @Nullable Map<String, List<WarehouseRows.FinancialReport>> reportsByCode) {
-        if (!hasSufficientAshareConstituents(constituents) || reportsByCode == null || reportsByCode.isEmpty()) {
+        return computeWeightedAnnualizedRoe(constituents, reportsByCode, MIN_ASHARE_WEIGHT_PCT);
+    }
+
+    @Nullable
+    static WeightedRoeEstimate computeWeightedAnnualizedRoe(
+            List<ConstituentWeight> constituents,
+            @Nullable Map<String, List<WarehouseRows.FinancialReport>> reportsByCode,
+            BigDecimal minWeightPct) {
+        if (!hasSufficientConstituents(constituents, minWeightPct) || reportsByCode == null || reportsByCode.isEmpty()) {
             return null;
         }
         BigDecimal totalConsWeight = BigDecimal.ZERO;
@@ -2511,7 +2821,7 @@ public class KlinePeValuationResolver {
         if (matched < MIN_CONSTITUENT_COUNT || coveredWeight.signum() <= 0) {
             return null;
         }
-        BigDecimal minReqWeight = totalConsWeight.multiply(MIN_ROE_COVERAGE_RATIO).max(MIN_ASHARE_WEIGHT_PCT);
+        BigDecimal minReqWeight = totalConsWeight.multiply(MIN_ROE_COVERAGE_RATIO).max(minWeightPct);
         if (coveredWeight.compareTo(minReqWeight) < 0) {
             return null;
         }

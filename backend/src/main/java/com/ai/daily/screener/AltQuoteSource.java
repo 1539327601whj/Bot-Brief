@@ -450,6 +450,58 @@ public class AltQuoteSource {
         }
     }
 
+    /**
+     * 批量取港股 5 位代码的腾讯实时市净率 PB（字段 [58]）与行情日期（字段 [30]），
+     * 供港股通/恒生 ETF（如 513920 / 513630 / 513060）前十大港股持仓加权 PB 核算使用。
+     */
+    public record HkPbQuote(String hkCode, BigDecimal pb, LocalDate asOfDate) {}
+
+    public Map<String, HkPbQuote> fetchTencentHkPbMap(java.util.Collection<String> hkCodes) {
+        if (hkCodes == null || hkCodes.isEmpty()) return Map.of();
+        List<String> syms = hkCodes.stream()
+                .filter(c -> c != null && c.trim().matches("\\d{5}"))
+                .map(c -> "hk" + c.trim())
+                .distinct()
+                .limit(20)
+                .toList();
+        if (syms.isEmpty()) return Map.of();
+        Map<String, HkPbQuote> out = new LinkedHashMap<>();
+        String body = getDecoded(URI.create(TENCENT_QUOTE_URL + String.join(",", syms)),
+                TENCENT_REFERER, gbk());
+        parseTencentHkPbQuotes(body, out);
+        return out;
+    }
+
+    /** 解析腾讯港股批量报价中的 PB（字段 [58]）与日期（字段 [30]，纯函数可单测）。 */
+    static void parseTencentHkPbQuotes(String body, Map<String, HkPbQuote> out) {
+        if (body == null || body.isBlank()) return;
+        for (String statement : body.split(";")) {
+            int eq = statement.indexOf('=');
+            if (eq < 0) continue;
+            String key = statement.substring(0, eq).trim();
+            if (!key.startsWith("v_hk")) continue;
+            String hkCode = key.substring(4).trim();
+            if (!hkCode.matches("\\d{5}")) continue;
+            String payload = unquote(statement.substring(eq + 1));
+            if (payload.isEmpty()) continue;
+            String[] f = payload.split("~", -1);
+            if (f.length <= 58) continue;
+            BigDecimal pb = positiveOrNull(MarketDataClient.parseDecimal(at(f, 58)));
+            if (pb == null || pb.compareTo(OffPoolIndexClient.PB_MAX) > 0) continue;
+            LocalDate asOf = null;
+            String rawDate = at(f, 30);
+            if (rawDate != null && rawDate.length() >= 10) {
+                String norm = rawDate.substring(0, 10).replace('/', '-');
+                try {
+                    asOf = LocalDate.parse(norm);
+                } catch (RuntimeException ignored) {
+                    // optional
+                }
+            }
+            out.put(hkCode, new HkPbQuote(hkCode, pb, asOf));
+        }
+    }
+
     /** 从腾讯的 {@code data.<sym>.qfqday} 里取日线行。 */
     @SuppressWarnings("unchecked")
     static List<?> tencentKlineRows(String body, String symbol) {

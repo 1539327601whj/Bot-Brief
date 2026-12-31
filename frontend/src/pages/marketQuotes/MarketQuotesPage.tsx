@@ -5,6 +5,7 @@ import MarketKlineTerminal, {
   type KlineSidebarItem,
 } from '../../components/MarketKlineTerminal'
 import { useAuth } from '../../context/AuthContext'
+import type { GlobalBenchmarkKlineView } from '../../api/marketPulse'
 import {
   fetchMarketQuotesBoard,
   fetchMarketQuotesSectorSnapshot,
@@ -705,6 +706,46 @@ export default function MarketQuotesPage() {
     )
   }
 
+  const handleKlineLoaded = useCallback((view: GlobalBenchmarkKlineView, assetType?: QuoteAssetType) => {
+    const sym = (view.symbol || '').trim().toUpperCase()
+    const isIndexView = assetType === 'INDEX'
+    const bare = isIndexView ? sym : sym.replace(/^(?:SH|SZ|BJ)/, '')
+    if (!sym) return
+    setPinnedItems(prev => {
+      if (prev.length === 0) return prev
+      let changed = false
+      const next = prev.map(item => {
+        const ic = item.code.trim().toUpperCase()
+        const isIndexItem = item.assetType === 'INDEX'
+        const matched = isIndexView || isIndexItem
+          ? isIndexView === isIndexItem && ic === sym
+          : ic === sym || ic.replace(/^(?:SH|SZ|BJ)/, '') === bare
+        if (!matched) return item
+        const nextPrice = view.latestPrice ?? item.price ?? null
+        const nextPct = view.latestPctChange ?? item.pctChange ?? null
+        const nextName = view.name && view.name.trim() ? view.name.trim() : item.name
+        const nextScale = view.priceScale ?? item.priceScale
+        if (
+          nextPrice === item.price &&
+          nextPct === item.pctChange &&
+          nextName === item.name &&
+          nextScale === item.priceScale
+        ) {
+          return item
+        }
+        changed = true
+        return {
+          ...item,
+          name: nextName,
+          price: nextPrice,
+          pctChange: nextPct,
+          priceScale: nextScale,
+        }
+      })
+      return changed ? next : prev
+    })
+  }, [])
+
   const handleSelectCode = useCallback(
     (code: string, extraItem?: KlineSidebarItem) => {
       const normalized = code.trim()
@@ -1331,6 +1372,7 @@ export default function MarketQuotesPage() {
                     setWatchlist(updated)
                   }
             }
+            onKlineLoaded={handleKlineLoaded}
             onSelectCode={handleSelectCode}
           />
         </div>
